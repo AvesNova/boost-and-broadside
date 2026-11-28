@@ -1048,12 +1048,21 @@ def _trigger(state, ahead, enemies, enemy_slot, enemy_weight, read) -> Tensor:
     cost = read("fire_worth", 1) * _lay(c["shield_rate"] * c["tick_length"], 1)
     shield = _at(enemies.shield, enemy_slot)
     scored = (enemy_weight > 0.0).float()
-    expected = _expected_value_trigger(
-        error, distance, half_width, sideways, hit, cost, shield, ahead, read
-    )
-    gated = _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read)
     rule = read("fire_rule", 1)  # 0 the gated trigger (the default), 1 the expected-value one
-    chance = in_range * scored * (rule * expected + (1.0 - rule) * gated)
+    if isinstance(rule, (int, float)):  # one rule for every ship (a number): only that one
+        if rule == 0.0:
+            fired = _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read)
+        else:
+            fired = _expected_value_trigger(
+                error, distance, half_width, sideways, hit, cost, shield, ahead, read
+            )
+    else:  # per-ship rows (personas, the evaluation's table): both, mixed by the row
+        expected = _expected_value_trigger(
+            error, distance, half_width, sideways, hit, cost, shield, ahead, read
+        )
+        gated = _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read)
+        fired = rule * expected + (1.0 - rule) * gated
+    chance = in_range * scored * fired
     # The gun at the shot's tick: the game's count down after the pending tick (the store's
     # block on the pending shot left out).
     pending_shot = (state.pending[..., 2] == 1) & (state.cooldown == 0)
