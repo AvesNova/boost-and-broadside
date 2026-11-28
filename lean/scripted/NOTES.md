@@ -90,14 +90,35 @@ label is a function of the observation. The sandbox flies against it (`World(opp
    stick.
 8. Stick = softmax(scores / tau_me); flight = stick x power; fire = the trigger now, for the
    shot on the next tick (review 2026-11-28 finding 4): aimed (`aim`), ranged and lined up from
-   `after_pending`'s pose against the enemies one tick on (straight), the gun read at that tick
-   (aim gate
-   at the lead point in target sizes x `fire_tolerance`, the size from the game's hit width; range gate; the expected hit (damage x hit chance) worth `fire_worth`
-   ticks of shield recharge or his whole shield; never through a team-mate; the gun ready).
-   The hit chance (with the deflector a centred shot always does full damage, so the worth must
-   weigh the chance of landing within the narrow width) = erf(half width / (sqrt 2 sigma)),
-   sigma = flight time x sqrt(spread^2 + (`lead_error` x 0.5 x his sustained turn
-   acceleration x flight time)^2); `lead_error` 0.25 is a reasoned choice, not tuned.
+   `after_pending`'s pose against the enemies one tick on (straight), the gun read at that tick.
+   Both rules share the hit chance (with the deflector a centred shot always does full damage,
+   so the worth must weigh the chance of landing within the narrow width) = erf(half width /
+   (sqrt 2 sigma)), sigma = flight time x sqrt(spread^2 + (`lead_error` x 0.5 x his sustained
+   turn acceleration x flight time)^2) (`lead_error` 0.25 a reasoned choice, not tuned), the
+   expected hit = damage x chance, its cost `fire_worth` ticks of my shield recharge, the soft
+   range gate (`fire_range`, `fire_range_scale`) and the hard gun-ready gate (a game rule).
+   `fire_rule` picks the rest (item 20, 2026-11-29):
+   - 0, the **gated** trigger (`_gated_trigger`, the default): the aim gate at the lead point in
+     target sizes (the full angular hit width, at least `target_size_minimum`, 1 deg, which
+     binds beyond ~270 m) x `fire_tolerance` (logistic in log error, `fire_aim_scale`); worth it
+     and "never through a team-mate" hard.
+   - 1, the **expected-value** trigger (`_expected_value_trigger`): the window about the lead
+     point, half-width in metres (half the hit width + `fire_uncertainty` x sigma) x
+     `fire_tolerance`, as an angle at the distance (no minimum; same logistic); worth it =
+     max(sigmoid(log(hit / cost) / s), sigmoid(log(hit / his shield) / s)), 0 for a hit that
+     does nothing; a team-mate ahead and nearer than the enemy blocks by sigmoid(log(his
+     clearance from the line / `ally_clearance` hit radii) / s) (`_mate_clear`); s =
+     `fire_gate_scale` (0.25). At k = 0 its window is about half the gated one at the same
+     tolerance; at 500 m k = 2 is about the gated window at tolerance 1.
+   The default (the BC teacher, item 20): `fire_rule` 0, `fire_tolerance` 10 (`fire_uncertainty`
+   4 for rule 1). Measured (mirrors and a round robin of 11 variants, 4v4 and 1v1, fields, fog,
+   zone; docs/rewrite/sections/trigger-20-progress.md): Elo rises with the window for both
+   rules (the gun fires every tick and a miss costs only the firing tick's thrust cut: hits per
+   shot fall, hits per minute rise); gated t6 / t3 / t10 lead (4v4 1105 / 1099 / 1086, 1v1 1040
+   / 1039 / 1042, against the expected-value k 1 at 1000); the best expected-value variant (k 4,
+   tolerance 4) is about 20 below at both sizes. Tolerance 10 is the widest window within ~20
+   Elo of the best (most tolerant of a student's timing). It sprays: about 232 shots and 18
+   bullet hits per ship-minute at 4v4 (hits per shot 0.08; tolerance 1: 61 and 16, 0.27).
    `store_crowd` (the default, 1 with `store_weight` 0.5; 0 is off) scales the store weight
    by (1 + k) / (1 + k x the scored enemies within 2 gun ranges). The hit's worth,
    here and in the pair tables' gun, is the game's hit model through one call
@@ -138,7 +159,7 @@ error against the direct functions and the path check: progress.md (round 3, ste
 order, the yardstick and full tensor rows alike, randomness only from sampling, one call for
 both teams, the paths against the game's tick, the nose spring's closed form, the collapse's
 limits, roam and cutoff, dead reckoning, no goal point, turning toward an enemy, the gun (tail
-and nose cone, team-mate in the line, aimed and ready after the pending tick, which equals the
+and nose cone, team-mate in the line (hard and soft), the hit chance under both rules, the expected-value window against k, aimed and ready after the pending tick, which equals the
 game's tick), collision avoidance, the edge, stickiness, the kernel
 against its twin (CUDA), the power from the own-ship terms, games against the chaser and the persona population (slow).
 

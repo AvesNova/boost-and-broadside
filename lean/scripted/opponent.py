@@ -1052,7 +1052,7 @@ def _trigger(state, ahead, enemies, enemy_slot, enemy_weight, read) -> Tensor:
         error, distance, half_width, sideways, hit, cost, shield, ahead, read
     )
     gated = _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read)
-    rule = read("fire_rule", 1)  # 1 the expected-value trigger (item 20), 0 the gated one
+    rule = read("fire_rule", 1)  # 0 the gated trigger (the default), 1 the expected-value one
     chance = in_range * scored * (rule * expected + (1.0 - rule) * gated)
     # The gun at the shot's tick: the game's count down after the pending tick (the store's
     # block on the pending shot left out).
@@ -1085,8 +1085,8 @@ def _expected_value_trigger(error, distance, half_width, sideways, hit, cost, sh
 
 
 def _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read):
-    """The trigger before item 20 (kept for the item's measurement): the aim gate at the lead
-    point in target sizes (the full angular hit width, clamped below by
+    """The gated trigger (the default, `fire_rule` 0; the rule before item 20): the aim gate
+    at the lead point in target sizes (the full angular hit width, clamped below by
     `target_size_minimum`) x `fire_tolerance`; worth it and the team-mate's line hard."""
     size = maximum(2.0 * torch.atan(half_width / distance), read("target_size_minimum", 1))
     size = size.clamp_max(math.radians(45.0))

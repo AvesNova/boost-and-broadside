@@ -18,3 +18,11 @@ Branch `trigger-20` (from `core` 5a88e603). Design (author 2026-11-29 ~00:00): q
   only the firing tick's thrust cut, so wider windows trade hits per shot for more hits.
 - 03:33 step 2 (`bnb-20-step2`, ETA 04:05, worst 04:20): the best k (4) at fire_tolerance 2,
   and, since Elo rose with the window, 4 and 8; mirrors, then each against every agent.
+- 04:01 step 2 done (coordinator's combined Elo, 4v4 / 1v1, new k1 = 1000): old t6 1105.3 /
+  1039.7, old t3 1098.7 / 1039.3, old t10 1086.4 / 1042.2, new k4-t4 1084.0 / 1019.8, new
+  k4-t2 1072.4 / 1013.6, new k4-t8 1057.0 / 1015.7, new k4 1054.6 / 1005.1, old t1 1054.5 /
+  1011.0, new k2 1026.9 / 1002.2, new k1 1000 / 1000, new k0 950.9 / 995.0.
+- 04:05 decision (coordinator): teacher = the gated rule at fire_tolerance 10; both rules kept
+  (`fire_rule` a real setting). Defaults fire_rule 0, fire_tolerance 10, fire_uncertainty 4.
+  lean/scripted quick tier 33 passed, 1 skipped; ruff clean. Act-step timing and the CUDA
+  kernel test running in `bnb-20-speed` (log data/trigger-20-speed.log).
