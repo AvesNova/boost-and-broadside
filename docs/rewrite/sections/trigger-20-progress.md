@@ -26,3 +26,4 @@ Branch `trigger-20` (from `core` 5a88e603). Design (author 2026-11-29 ~00:00): q
   (`fire_rule` a real setting). Defaults fire_rule 0, fire_tolerance 10, fire_uncertainty 4.
   lean/scripted quick tier 33 passed, 1 skipped; ruff clean. Act-step timing and the CUDA
   kernel test running in `bnb-20-speed` (log data/trigger-20-speed.log).
+- 04:08 the trigger computes only the selected rule when fire_rule is one number for every ship (the yardstick path); per-ship rows (the evaluation's table, the training league's rows) compute both. First timing (both rules always): act 7.04 ms core, 7.64 ms branch, 7.06 core again; CUDA kernel test passed. Second timing (single-rule path) in bnb-20-speed2 (data/trigger-20-speed2.log).
