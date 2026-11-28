@@ -416,15 +416,74 @@ def test_fires_at_a_tail_in_range_and_never_inside_his_nose_cone():
     assert float(choice_of(off).fire[0, 0]) > 0.5
 
 
-def test_the_trigger_weighs_the_hit_chance():
+@pytest.mark.parametrize("rule", [0.0, 1.0])
+def test_the_trigger_weighs_the_hit_chance(rule):
     """Dead astern near the gun's range, nose on: it fires with the default spread; with a wide
     spread (the game's hit widths unchanged) the expected hit is below its fire worth and it
-    holds fire (the hit chance, round 4)."""
+    holds fire (the hit chance, round 4). The gated rule (fire_rule 0) steps; the
+    expected-value rule (fire_rule 1, item 20) falls smoothly with the spread."""
+    config = ScriptedConfig().replace(fire_rule=rule)
     distance = 0.9 * card_values()["gun_range"]
     astern = placed(ship(), ship(x=distance))
-    assert float(choice_of(astern).fire[0, 0]) > 0.5
-    wide = astern.replace(constants=core.with_hit_model(astern.constants, bullet_spread=60.0))
-    assert float(choice_of(wide).fire[0, 0]) < 0.05
+    assert float(choice_of(astern, config=config).fire[0, 0]) > 0.5
+    fires = []
+    for spread in (20.0, 40.0, 60.0, 90.0):
+        constants = core.with_hit_model(astern.constants, bullet_spread=spread)
+        fires.append(
+            float(choice_of(astern.replace(constants=constants), config=config).fire[0, 0])
+        )
+    assert all(later <= earlier for earlier, later in zip(fires, fires[1:], strict=False))
+    assert fires[-1] < 0.05
+    if rule == 1.0:
+        assert all(later < earlier for earlier, later in zip(fires, fires[1:], strict=False))
+
+
+def test_the_expected_value_trigger_window_grows_with_the_uncertainty():
+    """Item 20: the aim window's half-width is (half the hit width + fire_uncertainty x sigma)
+    x fire_tolerance metres at the target, so an aim error that holds fire at k = 0 fires at a
+    larger k, and the fire probability rises smoothly with k; the gated rule (fire_rule 0, the
+    default) ignores k."""
+    distance = 0.6 * card_values()["gun_range"]
+    off = 0.012  # radians off the lead point (the target's half width is ~4 mrad here)
+    astern = placed(ship(heading=off), ship(x=distance))
+    rule = {"fire_rule": 1.0, "fire_tolerance": 1.0}
+    fires = [
+        float(
+            choice_of(astern, config=ScriptedConfig().replace(**rule, fire_uncertainty=k)).fire[
+                0, 0
+            ]
+        )
+        for k in (0.0, 1.0, 2.0, 4.0)
+    ]
+    assert fires[0] < 0.1 and fires[-1] > 0.5
+    assert all(later > earlier for earlier, later in zip(fires, fires[1:], strict=False))
+    gated = [
+        float(
+            choice_of(
+                astern, config=ScriptedConfig().replace(fire_rule=0.0, fire_uncertainty=k)
+            ).fire[0, 0]
+        )
+        for k in (0.0, 4.0)
+    ]
+    assert gated[0] == gated[1]
+
+
+def test_a_team_mate_near_the_line_blocks_softly():
+    """Item 20: a team-mate ahead of me and nearer than the enemy blocks by his clearance from
+    the line of fire: half at `ally_clearance` hit radii, more on the line, less farther out,
+    smoothly (the expected-value rule, fire_rule 1)."""
+    config = ScriptedConfig().replace(fire_rule=1.0)
+    distance = 0.6 * card_values()["gun_range"]
+    clearance = ScriptedConfig().values["ally_clearance"] * card_values()["hit_radius"]
+    teams = (0, 0, 1)
+    fires = []
+    for across in (0.5, 1.0, 2.0, 4.0):
+        state = placed(
+            ship(), ship(x=0.5 * distance, y=across * clearance), ship(x=distance), teams=teams
+        )
+        fires.append(float(choice_of(state, config=config).fire[0, 0]))
+    assert all(later > earlier for earlier, later in zip(fires, fires[1:], strict=False))
+    assert fires[0] < 0.1 and fires[-1] > 0.5
 
 
 @pytest.mark.parametrize("fields", [0, 4])
@@ -449,14 +508,15 @@ def test_the_pending_tick_is_the_games_tick(fields):
 def test_the_trigger_aims_from_the_pose_after_the_pending_tick():
     """The shot leaves on the next tick: a nose on the lead point now but turning off it over
     the pending tick holds fire; one turning onto it fires."""
+    config = ScriptedConfig().replace(fire_tolerance=1.0)  # a window narrower than the turn
     distance = 0.9 * card_values()["gun_range"]
     rate = torch.tensor([[2.0, 0.0]])
     turning = placed(ship(), ship(x=distance)).replace(nose_rate=rate)
     ahead = after_pending(turning)
     turned = math.atan2(float(ahead.heading_sin[0, 0]), float(ahead.heading_cos[0, 0]))
-    assert float(choice_of(turning).fire[0, 0]) < 0.1
+    assert float(choice_of(turning, config=config).fire[0, 0]) < 0.1
     onto = placed(ship(heading=-turned), ship(x=distance)).replace(nose_rate=rate)
-    assert float(choice_of(onto).fire[0, 0]) > 0.5
+    assert float(choice_of(onto, config=config).fire[0, 0]) > 0.5
 
 
 def test_the_gun_is_ready_on_the_shots_tick():
@@ -481,7 +541,7 @@ def test_never_shoots_through_a_team_mate():
     clear = placed(ship(), ship(y=300.0), ship(x=distance), teams=teams)
     assert float(choice_of(clear).fire[0, 0]) > 0.5
     blocked = placed(ship(), ship(x=0.5 * distance), ship(x=distance), teams=teams)
-    assert float(choice_of(blocked).fire[0, 0]) == 0.0
+    assert float(choice_of(blocked).fire[0, 0]) < 1e-6
 
 
 def test_avoids_a_head_on_collision():

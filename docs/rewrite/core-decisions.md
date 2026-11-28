@@ -1233,3 +1233,27 @@ docs/rewrite/sections/zone-13-progress.md and zone-13/tables.md.
   deaths by the boundary 15.0% / 3.6%; kills per game-minute 0.96 / 6.14 (item 12, cut at
   60 s: 0.43 / 5.68).
 - Not now: battle-royale stages (hold, then shrink to a random circle inside the current one).
+
+## The scripted trigger: two rules, the yardstick at the gated rule's tolerance 10 (decided 2026-11-29 ~04:05, coordinator under the author's overnight authority; author's design go-ahead ~00:00; branch `trigger-20`, queue item 20)
+
+- **Two triggers, one setting** (`fire_rule`): 0 the gated rule (hard worth and team-mate
+  gates, the aim window in target sizes x `fire_tolerance`, at least `target_size_minimum`);
+  1 the expected-value rule (the window's half-width (half the hit width + `fire_uncertainty`
+  x the shot's sideways sigma) x `fire_tolerance` metres at the target; worth it, the kill
+  case and the team-mate's clearance as logistics in log ratios, softness `fire_gate_scale`
+  0.25). Both keep the one-tick-ahead geometry, the soft range and the hard gun-ready gate.
+  Details: lean/scripted/NOTES.md (step 8).
+- **The yardstick changes**: `ScriptedConfig()` is now `fire_rule` 0, `fire_tolerance` 10
+  (`fire_uncertainty` 4 for rule 1). It was the gated rule at tolerance 1; on item 20's store
+  (round robin, fields, fog, zone) tolerance 10 is +32 Elo at 4v4 and +31 at 1v1 over it. So
+  1000 Elo (the scripted anchor) now names a stronger agent: ratings against the old yardstick
+  do not carry over.
+- **Why** (measured, docs/rewrite/sections/trigger-20-progress.md): Elo rises with the window
+  for both rules (the gun fires every tick; a miss costs only the firing tick's thrust cut).
+  Best: gated tolerance 6 (4v4 1105, 1v1 1040, against expected-value k 1 = 1000); the best
+  expected-value variant (k 4, tolerance 4) is -21 / -20 below it. The teacher is the widest
+  window within ~20 Elo of the best (-19 at 4v4, best at 1v1): gated tolerance 10, the most
+  tolerant of a BC student's timing.
+- Not changed: the league's placeholder personas (lean/learn/config.py) still set
+  `fire_tolerance` about 1 (their own rows, so they keep the old tight window); the persona
+  box for `fire_tolerance` (log, width 0.3) is now centred on 10.
