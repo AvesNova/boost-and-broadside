@@ -40,7 +40,11 @@ Every observed ship-field pair is used (774,500). Splits are on held-out views.
 | E4 | Same probes with the offset forced to 0 | trunk unchanged (code 0.04, x, y ≈ 0, \|pos\| 0.97) |
 | E6 | A fresh field head on the **frozen** trunk and memory, 2,000 steps: product combine | 909 m; \|d\| < 500: 1,428 against 2,146; inside 1,615 against 2,752 |
 | E6 | Same, **rotary combine**: u rotated by the ship's rotary angles, v by the field's, pair = conj(R_s u)·(R_f v) as real and imaginary parts, then the same RMSNorm, GELU and last layer | **267 m; \|d\| < 500: 191; inside 303; far 276** |
-| E5 | Whole model trained on the field loss alone, from the checkpoint (CPU, 12 views x 24 ticks, Adam 3e-4) | see the E5 section below |
+| E5 | Whole model on the field loss alone (CPU, 12 of 48 views x 24 ticks per step, Adam 3e-4; stopped at step 900, overfitting its 24 training maps: training loss still falling, held-out flat) | from the checkpoint with the offset: 1,228 → 794 m (near 1,222); from the checkpoint with **zero offset**: → 460 m by step 500 (near 618-700); **head only** with the trunk frozen, from the checkpoint: 1,222 m, no progress; **fresh init** with the offset: → 552 m (near 1,012) |
+
+E5 says the same thing from the other side. At full weight the field loss can teach the
+whole model, but it has to rebuild the shared frame inside the trunk. That is slow with the
+offset, faster without it, and impossible for the head alone on the frozen trunk.
 
 E6 is the decisive one. The trunk and the memory are the same in both rows; only the combine
 differs. Read in the trunk's relative frame, the frozen BC representation already gives the

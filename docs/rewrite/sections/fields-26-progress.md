@@ -41,3 +41,8 @@
   (|d|<500 191, inside 303, far 276). The trunk knows the field geometry in its own relative
   (rotary) frame; the head's field path reads it in a frame the trunk does not keep. Cause found.
 - 18:12 Findings written (fields-26.md); scripts and logs in fields-26/. Waiting on E5 (ETA 18:40, worst 18:50).
+- 18:14 E5 stopped at step 900 (held-out error flat from ~step 500 while the training loss
+  still fell: 24 training maps, it overfits; another 600 steps would add nothing). Offset
+  1,228 -> 794 m; zero offset -> 460 m (step 500 429); head only 1,222 (no progress); fresh init
+  with the offset 552. Added to the findings. Done; next: the author decides on the rotary
+  field combine.
