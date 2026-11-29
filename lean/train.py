@@ -512,6 +512,18 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--envs", type=int, default=None, help="default: LearnConfig.environments")
     parser.add_argument(
+        "--segments-per-update",
+        type=int,
+        default=None,
+        help="default: LearnConfig.segments_per_update (with --envs, the update's shape)",
+    )
+    parser.add_argument(
+        "--league-spare-slots",
+        type=int,
+        default=None,
+        help="default: LearnConfig.league_spare_slots",
+    )
+    parser.add_argument(
         "--bc-updates", type=int, default=None, help="default: LearnConfig.bc_updates"
     )
     parser.add_argument(
@@ -590,6 +602,12 @@ def main() -> None:
             config = dataclasses.replace(
                 config, gradient_diagnostics_every=arguments.gradient_diagnostics_every
             )
+        # The update's shape for experiment arms (kept in the checkpoint's LearnConfig, so a
+        # resume keeps it): e.g. 8,192 environments x 1 segment = the same 1,048,576 ticks.
+        if arguments.segments_per_update is not None:
+            config = dataclasses.replace(config, segments_per_update=arguments.segments_per_update)
+        if arguments.league_spare_slots is not None:
+            config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
