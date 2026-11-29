@@ -32,12 +32,14 @@ from lean.learn.rollout import (  # noqa: E402
 )
 
 
+@torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=("bc", "rl"), default="rl")
     parser.add_argument("--fill", action="store_true")
     parser.add_argument("--ticks", type=int, default=48)
     parser.add_argument("--label", default="")
+    parser.add_argument("--profile", action="store_true")
     arguments = parser.parse_args()
     device = torch.device("cuda")
     config = LearnConfig(diagnostics_every=0)
@@ -124,8 +126,7 @@ def main() -> None:
             carry,
             scripted_action,
             None,
-            compiled.slot_actions,
-            compiled.merge_league,
+            *NETWORKS(compiled),
         )
         new_state, new_carry, records = timed(
             "advance",
@@ -186,8 +187,7 @@ def main() -> None:
                 carry,
                 scripted_action,
                 None,
-                compiled.slot_actions,
-                compiled.merge_league,
+                *NETWORKS(compiled),
             )
             torch.cuda.synchronize()
             times.append(time.perf_counter() - start)
@@ -204,39 +204,39 @@ def main() -> None:
                 carry,
                 scripted_action,
                 None,
-                compiled.slot_actions,
-                compiled.merge_league,
+                *NETWORKS(compiled),
             )
         enqueue = (time.perf_counter() - start) / 10
         torch.cuda.synchronize()
         row["network_actions_enqueue_ms"] = round(1000 * enqueue, 2)
-        # One slot call alone.
-        _, slot, parameters, buffers = league.table.slots[0]
-        from lean.learn.rollout import Network
+        if arguments.profile:
+            from torch.profiler import ProfilerActivity, profile
 
-        network_ = Network(league.template, parameters, buffers, config.bf16)
-        times = []
-        for _ in range(30):
-            torch.cuda.synchronize()
-            start = time.perf_counter()
-            compiled.slot_actions(
-                network_, slot, league.table.positions, decision.views, carry, None
+            with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+                for _ in range(10):
+                    league_actions(
+                        config,
+                        opponent,
+                        decision.views,
+                        carry,
+                        scripted_action,
+                        None,
+                        *NETWORKS(compiled),
+                    )
+                torch.cuda.synchronize()
+            print(
+                prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=30),
+                flush=True,
             )
-            torch.cuda.synchronize()
-            times.append(time.perf_counter() - start)
-        row["slot_call_ms"] = round(1000 * statistics.median(times[5:]), 3)
-        torch.cuda.synchronize()
-        start = time.perf_counter()
-        for _ in range(20):
-            compiled.slot_actions(
-                network_, slot, league.table.positions, decision.views, carry, None
-            )
-        row["slot_call_enqueue_ms"] = round(1000 * (time.perf_counter() - start) / 20, 3)
-        torch.cuda.synchronize()
-        row["slot_call_queued_ms"] = round(1000 * (time.perf_counter() - start) / 20, 3)
     print("ROW", json.dumps(row), flush=True)
     with open(f"{bench.DATA}/league_tick.jsonl", "a") as file:
         file.write(json.dumps(row) + "\n")
+
+
+def NETWORKS(compiled):  # noqa: N802
+    if hasattr(compiled, "league_networks"):
+        return (compiled.league_networks,)
+    return (compiled.slot_actions, compiled.merge_league)
 
 
 def bench_table(game_config, state, carry):

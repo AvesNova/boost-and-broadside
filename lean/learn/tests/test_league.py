@@ -29,15 +29,14 @@ from lean.learn.pool import (
     RETIRED,
     SCRIPTED,
     UNIFORM,
-    NetworkTable,
     SnapshotSchedule,
     member_draws,
     member_routes,
     retained,
 )
-from lean.learn.rollout import network_actions, scripted_rows, slot_actions
+from lean.learn.rollout import network_actions, scripted_rows
 from lean.learn.tests.setting import StepRecorder, add_snapshots, loaded_slots, place, small
-from lean.model.agent import seat_view, split_weights, stepper_weights
+from lean.model.agent import seat_view
 from lean.scripted.opponent import explain
 
 ENVS = 8  # 4 self-play, 4 league
@@ -553,7 +552,7 @@ def test_opponents_are_redrawn_only_at_reset():
 
 
 def test_routing_gives_each_environment_its_own_members_step():
-    """network_actions runs each network slot once on its own W rows; each league
+    """network_actions runs every network slot on its own W rows in one batched call; each league
     environment must get the carry its own member's step gives (as if it ran alone), a member
     held by two slots the same from both, and scripted environments keep their carry and take
     the scripted action."""
@@ -587,7 +586,7 @@ def test_routing_gives_each_environment_its_own_members_step():
     table = league.table
     assert table.positions.shape[0] == league.width == 8  # C = L in the tests' setting
     networks = [index for index, source in enumerate(league.slot_source) if source is not None]
-    assert [entry[0] for entry in table.slots] == networks
+    assert table.slots == networks
     views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
     scripted_action = torch.full((8, state.exists.shape[1], 3), 1)  # the league environments
     action, new_carry = network_actions(config, league, views, carry, scripted_action, generator)
@@ -606,11 +605,11 @@ def test_routing_gives_each_environment_its_own_members_step():
         )
 
 
-def test_skipping_the_empty_slots_changes_no_move():
-    """The table runs only the network slots holding weights; the merge fills the others
-    with zero fillers. The league side's move must equal the one from running every slot
-    (the empty and scripted ones on the live policy's weights): the same actions and carry,
-    bitwise, with each slot's sampling seeded by its slot (the random stream is per call)."""
+def test_the_free_slots_fillers_change_no_move():
+    """The batched call runs all S network slots, a slot holding no weights on a filler (the
+    first listed slot's); no league environment reads a free slot's rows. The league side's
+    move must not depend on the fillers: with every free slot's stacked weights replaced by
+    noise, the same actions and carry, bitwise, from the same random stream."""
     torch.manual_seed(0)
     config, game_config, policy, opponent, state, carry, generator = small(16, league=True)
     league = opponent.league
@@ -622,41 +621,28 @@ def test_skipping_the_empty_slots_changes_no_move():
         carry, opponent=torch.randn_like(carry.opponent), reset=torch.zeros_like(carry.reset)
     )
     league.prepare(8, carry.slot)
-    skipped = league.table
-    assert len(skipped.slots) < skipped.count == league.slot_count
-    every = NetworkTable(
-        [
-            (
-                index,
-                torch.tensor(index),
-                *split_weights(
-                    league.template,
-                    league.slot_weights[index]
-                    if bool(league.slot_network[index])
-                    else stepper_weights(policy),  # the free slots
-                ),
+    table = league.table
+    assert len(table.slots) < table.count == league.slot_count
+    free = torch.tensor([index not in table.slots for index in range(table.count)])
+    noisy = dataclasses.replace(
+        table,
+        parameters={
+            name: torch.where(
+                free.view(-1, *[1] * (value.dim() - 1)), torch.randn_like(value), value
             )
-            for index in range(league.slot_count)
-        ],
-        skipped.positions,
-        skipped.count,
+            for name, value in table.parameters.items()
+        },
     )
     views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
     scripted_action = torch.full((8, state.exists.shape[1], 3), 1)  # the league environments
-
-    def seeded(network_, slot, positions, views, carry, generator):
-        generator.manual_seed(int(slot))
-        return slot_actions(network_, slot, positions, views, carry, generator)
-
     moves = []
-    for table in (skipped, every):
-        league.table = table
-        moves.append(
-            network_actions(config, league, views, carry, scripted_action, generator, seeded)
-        )
-    (action, new_carry), (every_action, every_carry) = moves
-    assert torch.equal(action, every_action)
-    assert torch.equal(new_carry, every_carry)
+    for each in (table, noisy):
+        league.table = each
+        generator.manual_seed(5)
+        moves.append(network_actions(config, league, views, carry, scripted_action, generator))
+    (action, new_carry), (noisy_action, noisy_carry) = moves
+    assert torch.equal(action, noisy_action)
+    assert torch.equal(new_carry, noisy_carry)
     assert not torch.equal(new_carry[:, 1], carry.opponent[:, 1])  # the networks ran
 
 

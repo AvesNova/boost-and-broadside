@@ -10,5 +10,5 @@ mkdir -p "$data/perf29/logs"
 systemd-run --user --slice=bnb.slice --unit "$unit" -p WorkingDirectory="$PWD" -p RuntimeMaxSec=3600 \
   --setenv=PYTHONPATH=. --setenv=PATH="$PATH" --setenv=WANDB_MODE=disabled \
   -p StandardOutput=append:"$log" -p StandardError=append:"$log" \
-  /usr/bin/flock "$data/gpu.lock" bash -c "uv run --no-sync python $*"
+  /usr/bin/flock "$data/gpu.lock" bash -c "${PYTHON:-uv run --no-sync python} $*"
 echo "$log"

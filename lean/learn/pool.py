@@ -74,7 +74,7 @@ import math
 from pathlib import Path
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
 from torch.nn import functional
 
 from lean.contract import random_keywords
@@ -172,21 +172,31 @@ def persona_rows(personas) -> tuple[str, ...]:
     return tuple(name for name in PARAMETERS if name in SAMPLED or name in named)
 
 
+def linear_weights(template_: nn.Module) -> set[str]:
+    """The names of the template's nn.Linear weights and biases: autocast casts them to its
+    dtype at every call (its matmuls), so a bf16 copy gives the same values."""
+    return {
+        f"{module_name}.{name}"
+        for module_name, module in template_.named_modules()
+        if isinstance(module, nn.Linear)
+        for name, _ in module.named_parameters(recurse=False)
+    }
+
+
 @dataclasses.dataclass
 class NetworkTable:
-    """One segment's network table (League.prepare): the network slots holding weights, each
-    as (index, slot, parameters, buffers) with `index` the slot's int and `slot` the same as a
-    0-d long tensor (a tensor, so that one compiled graph serves every slot); `positions` (W,)
-    arange of the rows a slot runs on (W = C, fixed for the run); `count` S, the merge's
-    entries. `fillers` (built by the segment's first tick, lean.learn.rollout.network_actions):
-    per slot not in `slots`, a zero action and carry shaped as a slot's output, so the merge
-    always takes S entries of the same shapes (one graph) though only the listed slots run; no
-    row reads a filler (the merge reads network slots only)."""
+    """One segment's network table (League.prepare): `slots` the network slots holding weights
+    (their indices); every one of the S slots' weights stacked, `parameters` and `buffers`
+    {name: (S, ...)} by the template's names (a slot holding none takes the first listed
+    slot's, a filler no row reads), so the batched league call (lean.learn.rollout.
+    league_networks) has one shape for the run; `positions` (W,) arange of the rows a slot runs
+    on (W = C, fixed for the run); `count` S."""
 
-    slots: list[tuple[int, Tensor, dict[str, Tensor], dict[str, Tensor]]]
+    slots: list[int]
+    parameters: dict[str, Tensor]
+    buffers: dict[str, Tensor]
     positions: Tensor
     count: int
-    fillers: dict[int, tuple[Tensor, Tensor]] | None = None
 
 
 class League:
@@ -216,6 +226,10 @@ class League:
         self.floor = config.league_floor
         self.decay = config.league_decay
         self.capacity_factor = config.league_capacity_factor
+        # The networks' matmul weights stacked in bf16 when they run under bf16 autocast on a
+        # GPU (lean.model.agent.precision): the values autocast would cast them to at every
+        # call, cast once per segment (prepare).
+        self.bf16 = config.bf16 and self.device.type == "cuda"
         self.schedule = SnapshotSchedule(
             config.league_snapshot_steps, config.league_snapshot_period
         )
@@ -672,15 +686,24 @@ class League:
                 f"league slots {over} hold {[rows[index] for index in over]} rows, more than "
                 f"the table width {width} (level 2 never deals past it)"
             )
-        slots = [
-            (
-                index,
-                torch.tensor(index, device=self.device),
-                *split_weights(self.template, self.slot_weights[index]),
-            )
-            for index in networks
+        filler = self.slot_weights[networks[0]]
+        held = [
+            filler if self.slot_weights[index] is None else self.slot_weights[index]
+            for index in range(self.slot_count)
         ]
-        self.table = NetworkTable(slots, torch.arange(width, device=self.device), self.slot_count)
+        linear = linear_weights(self.template) if self.bf16 else set()
+        stacked = {
+            name: torch.stack([weights[name] for weights in held]).to(
+                torch.bfloat16 if name in linear else filler[name].dtype
+            )
+            for name in filler
+        }
+        self.table = NetworkTable(
+            networks,
+            *split_weights(self.template, stacked),
+            torch.arange(width, device=self.device),
+            self.slot_count,
+        )
 
     def summary(self) -> dict:
         """Host numbers for the update's line: loaded network slots by kind, closing and

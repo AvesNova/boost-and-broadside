@@ -73,11 +73,11 @@ def _backward_chunked(
         g_in = tl.load(grad + offset, mask=mask, other=0.0)
         product, total = tl.associative_scan((following, g_in), 0, _compose, reverse=True)
         g = product * carried[None, :] + total
-        previous = tl.load(
-            states + offset - channels, mask=(tick > 0) & mask, other=0.0
-        ) + tl.where(tick == 0, 1.0, 0.0) * tl.load(initial + columns, mask=valid, other=0.0)[
-            None, :
-        ]
+        previous = (
+            tl.load(states + offset - channels, mask=(tick > 0) & mask, other=0.0)
+            + tl.where(tick == 0, 1.0, 0.0)
+            * tl.load(initial + columns, mask=valid, other=0.0)[None, :]
+        )
         tl.store(decay_grad + offset, g * previous, mask=mask)
         tl.store(update_grad + offset, g, mask=mask)
         carried = tl.sum(tl.where(rows[:, None] == 0, g, 0.0), 0)
@@ -99,8 +99,17 @@ def backward(decay, states, initial, grad, block, chunk):
     initial_grad = torch.empty_like(initial)
     channels = initial.numel()
     _backward_chunked[(triton.cdiv(channels, block),)](
-        decay, states, initial, grad, decay_grad, update_grad, initial_grad,
-        states.shape[0], channels, block, chunk,
+        decay,
+        states,
+        initial,
+        grad,
+        decay_grad,
+        update_grad,
+        initial_grad,
+        states.shape[0],
+        channels,
+        block,
+        chunk,
     )
     return decay_grad, update_grad, initial_grad
 
@@ -122,7 +131,12 @@ def time_it(function, repeats: int = 50) -> float:
 def main() -> None:
     device = torch.device("cuda")
     configs = [(int(b), int(c)) for b, c in (item.split("x") for item in sys.argv[1:])] or [
-        (64, 16), (32, 16), (64, 32), (32, 32), (128, 16), (64, 8)
+        (64, 16),
+        (32, 16),
+        (64, 32),
+        (32, 32),
+        (128, 16),
+        (64, 8),
     ]
     for ticks, views in ((512, 2), (128, 8), (513, 2)):
         shape = (ticks, views, 9, 128)
@@ -135,8 +149,17 @@ def main() -> None:
         reference_grads = scan._scan_backward(decay, reference, initial, grad)
         base_forward = time_it(lambda: scan._scan(decay, update, initial))
         base_backward = time_it(lambda: scan._scan_backward(decay, reference, initial, grad))
-        print(json.dumps({"ticks": ticks, "views": views, "base_forward_ms": round(base_forward, 4),
-                          "base_backward_ms": round(base_backward, 4)}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "ticks": ticks,
+                    "views": views,
+                    "base_forward_ms": round(base_forward, 4),
+                    "base_backward_ms": round(base_backward, 4),
+                }
+            ),
+            flush=True,
+        )
         for block, chunk in configs:
             states = forward(decay, update, initial, block, chunk)
             grads = backward(decay, reference, initial, grad, block, chunk)
@@ -147,10 +170,19 @@ def main() -> None:
             ]
             f = time_it(lambda: forward(decay, update, initial, block, chunk))
             b = time_it(lambda: backward(decay, reference, initial, grad, block, chunk))
-            print(json.dumps({
-                "block": block, "chunk": chunk, "forward_ms": round(f, 4), "backward_ms": round(b, 4),
-                "forward_error": error, "grad_relative_errors": grad_errors,
-            }), flush=True)
+            print(
+                json.dumps(
+                    {
+                        "block": block,
+                        "chunk": chunk,
+                        "forward_ms": round(f, 4),
+                        "backward_ms": round(b, 4),
+                        "forward_error": error,
+                        "grad_relative_errors": grad_errors,
+                    }
+                ),
+                flush=True,
+            )
 
 
 if __name__ == "__main__":
