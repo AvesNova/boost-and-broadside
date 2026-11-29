@@ -11,6 +11,9 @@ from torch import Tensor
 from lean.contract import JOINT, STICKS
 from lean.learn.config import LearnConfig, learning_rate
 from lean.learn.diagnostics import (
+    HIT_NAMES,
+    POLICY_NAMES,
+    TEACHER_NAMES,
     critic_metrics,
     critic_sums,
     diagnose,
@@ -20,7 +23,6 @@ from lean.learn.diagnostics import (
     masked_mean_vector,
     next_state_errors,
     parameter_groups,
-    teacher_measures,
 )
 from lean.learn.geometry import draw_keys, geometry_losses, observed_rows, pair_query
 from lean.learn.returns import (
@@ -78,9 +80,17 @@ UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "
 POWER_NAMES = ("coast", "dive", "climb")
 
 
+# Vector measures whose entries have their own full names.
+NAMED_VECTORS = {
+    "policy/factors": POLICY_NAMES,
+    "bc/factors": TEACHER_NAMES,
+    "heads/hit": HIT_NAMES,
+}
+
+
 def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | None:
-    """The labels of a vector measure's entries (its metric names are `<name>/<label>`), None
-    for a scalar one."""
+    """The labels of a vector measure's entries (its metric names are `<name>/<label>`, or
+    the full names of NAMED_VECTORS), None for a scalar one."""
     if name == "critic/value_loss":
         return tuple(config.level_names)
     if name == "heads/next_state":
@@ -270,8 +280,9 @@ def minibatch_loss(
     teacher_cross, teacher_entropy = teacher_cross_entropy(log_own, teacher_joint(teacher))
     bc = masked_sum(teacher_cross, teacher_own) / own_count
     with torch.no_grad():
-        extra = factor_measures(log_policy, action, own, own_count, log_ratio, config.clip)
-        extra.update(teacher_measures(log_own, teacher, teacher_own, own_count))
+        extra = factor_measures(
+            log_policy, action, own, own_count, log_ratio, config.clip, teacher, slots, teacher_own
+        )
 
     if support is None:
         support = value_support(config, value_logits.shape[-1], value_logits.device)
@@ -746,7 +757,10 @@ def update(
             raw[name] = values[0]
             continue
         labels = vector_labels(name, config, policy)
-        if labels is None:
+        if name in NAMED_VECTORS:
+            for full, value in zip(NAMED_VECTORS[name], values, strict=True):
+                metrics[full] = value / max(1, steps)
+        elif labels is None:
             metrics[name] = values[0] / max(1, steps)
         else:
             for label, value in zip(labels, values, strict=True):

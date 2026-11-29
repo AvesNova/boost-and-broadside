@@ -156,24 +156,35 @@ def test_factor_and_teacher_measures():
     assert log_policy.shape[-1] == JOINT
     own = torch.ones(3, dtype=torch.bool)
     action = torch.tensor([1, 2, 3])  # fire, no fire, fire
-    out = d.factor_measures(log_policy, action, own, torch.tensor(3.0), torch.zeros(3), 0.2)
+    teacher = torch.cat([flight, fire[:, None]], -1)
+    slots = torch.arange(3)
+
+    def measured(record):
+        out = d.factor_measures(
+            log_policy, action, own, torch.tensor(3.0), torch.zeros(3), 0.2, record, slots, own
+        )
+        named = dict(zip(d.POLICY_NAMES, out["policy/factors"].tolist(), strict=True))
+        named.update(zip(d.TEACHER_NAMES, out["bc/factors"].tolist(), strict=True))
+        return out, named
+
+    out, named = measured(teacher)
     flight_entropy = -(flight * flight.log()).sum(-1).mean()
     fire_entropy = -(fire * fire.log() + (1 - fire) * (1 - fire).log()).mean()
-    assert out["policy/entropy/flight"].item() == pytest.approx(flight_entropy.item(), rel=1e-5)
-    assert out["policy/entropy/fire"].item() == pytest.approx(fire_entropy.item(), rel=1e-5)
-    assert out["policy/fire_probability"].item() == pytest.approx(fire.mean().item(), rel=1e-5)
-    assert out["policy/fire_rate"].item() == pytest.approx(2 / 3)
+    assert named["policy/entropy/flight"] == pytest.approx(flight_entropy.item(), rel=1e-5)
+    assert named["policy/entropy/fire"] == pytest.approx(fire_entropy.item(), rel=1e-5)
+    assert named["policy/fire_probability"] == pytest.approx(fire.mean().item(), rel=1e-5)
+    assert named["policy/fire_rate"] == pytest.approx(2 / 3)
     assert out["policy/usage/stick"].sum().item() == pytest.approx(1.0, rel=1e-5)
     assert out["policy/usage/power"].sum().item() == pytest.approx(1.0, rel=1e-5)
     assert (action % FIRES).tolist() == [1, 0, 1]
-    teacher = torch.cat([flight, fire[:, None]], -1)
-    same = d.teacher_measures(log_policy, teacher, own, torch.tensor(3.0))
-    assert same["bc/kl/flight"].item() == pytest.approx(0.0, abs=1e-5)
-    assert same["bc/kl/fire"].item() == pytest.approx(0.0, abs=1e-5)
-    assert same["bc/agreement/fire"].item() == 1.0
-    assert same["bc/agreement/flight"].item() == 1.0
-    other = d.teacher_measures(log_policy, teacher.flip(0), own, torch.tensor(3.0))
-    assert other["bc/kl/fire"].item() > 0.0
+    # A student equal to its teacher.
+    assert named["bc/kl/flight"] == pytest.approx(0.0, abs=1e-5)
+    assert named["bc/kl/fire"] == pytest.approx(0.0, abs=1e-5)
+    assert named["bc/agreement/fire"] == 1.0
+    assert named["bc/agreement/flight"] == 1.0
+    assert named["bc/fire_probability/teacher"] == pytest.approx(fire.mean().item(), rel=1e-5)
+    _, other = measured(teacher.flip(0))
+    assert other["bc/kl/fire"] > 0.0
 
 
 def test_representation_measures():

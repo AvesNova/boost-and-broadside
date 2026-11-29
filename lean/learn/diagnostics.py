@@ -76,6 +76,37 @@ def entropy_of(log_probability: Tensor) -> Tensor:
     return -(log_probability.exp() * log_probability).sum(-1)
 
 
+# The names of the stacked measures (one reduction each in the compiled loss; `update` names
+# their entries).
+POLICY_NAMES = (
+    "policy/entropy/flight",
+    "policy/entropy/fire",
+    "policy/fire_probability",
+    "policy/fire_rate",
+    "policy/log_ratio_mean_absolute",
+    "policy/far_ratio_share",
+)
+TEACHER_NAMES = (
+    "bc/kl/flight",
+    "bc/kl/fire",
+    "bc/agreement/fire",
+    "bc/agreement/flight",
+    "bc/fire_probability/teacher",
+    "bc/fire_probability/student",
+)
+HIT_NAMES = (
+    "heads/hit/predicted_enemy",
+    "heads/hit/predicted_team",
+    "heads/hit/realised_enemy",
+    "heads/hit/realised_team",
+)
+
+
+def take_rows(values: Tensor, slots: Tensor) -> Tensor:
+    """Rows `slots` (..., M) of values (..., N, K)."""
+    return values.gather(-2, slots[..., None].expand(*slots.shape, values.shape[-1]))
+
+
 def factor_measures(
     log_policy: Tensor,
     action: Tensor,
@@ -83,75 +114,71 @@ def factor_measures(
     own_count: Tensor,
     log_ratio: Tensor,
     clip: float,
+    teacher: Tensor,
+    slots: Tensor,
+    teacher_rows: Tensor,
 ) -> dict[str, Tensor]:
-    """The policy's measures per factor over the `own` rows, each a sum divided by the
-    minibatch's own count (as the loss terms): flight and fire entropy, the policy's fire
-    probability, the sampled actions' fire rate, the stick and power usage (mean marginal
-    probabilities, vectors), the mean |log ratio| and the far-ratio share (|ratio - 1| above
-    twice the clip)."""
+    """The policy's measures over the `own` rows, sums divided by the minibatch's own count
+    (as the loss terms), and the teacher's on its rows. `policy/factors` (POLICY_NAMES): flight and
+    fire entropy (the joint's marginals), the policy's fire probability, the sampled actions'
+    fire rate, the mean |log ratio| and the far-ratio share (|ratio - 1| above twice the
+    clip); `policy/usage/stick` and `policy/usage/power` (mean marginal probabilities);
+    `bc/factors` (TEACHER_NAMES) on the compact record's rows (`slots` own_slots' (..., M),
+    `teacher`
+    (..., M, FLIGHT + 1), `teacher_rows` its own rows): the KL from the teacher's flight and
+    fire marginals to the policy's, the fire agreement (both above one half or both not),
+    the flight top-1 match, the teacher's and student's fire probability."""
     log_flight, log_fire = factor_marginals(log_policy)
     flight = log_flight.exp()
     fire = log_fire[..., 1].exp()
-    ratio = log_ratio.exp()
-
-    def mean(values: Tensor) -> Tensor:
-        return (values * own.to(values.dtype)).sum() / own_count
-
     usage = flight.unflatten(-1, (STICKS, POWERS))
-    return {
-        "policy/entropy/flight": mean(entropy_of(log_flight)),
-        "policy/entropy/fire": mean(entropy_of(log_fire)),
-        "policy/fire_probability": mean(fire),
-        "policy/fire_rate": mean((action % FIRES == 1).float()),
-        "policy/usage/stick": masked_mean_vector(usage.sum(-1), own, own_count),
-        "policy/usage/power": masked_mean_vector(usage.sum(-2), own, own_count),
-        "policy/log_ratio_mean_absolute": mean(log_ratio.abs()),
-        "policy/far_ratio_share": mean(((ratio - 1.0).abs() > 2.0 * clip).float()),
-    }
-
-
-def teacher_measures(
-    log_own: Tensor, teacher: Tensor, rows: Tensor, own_count: Tensor
-) -> dict[str, Tensor]:
-    """The student against the teacher per factor on the teacher's rows (`rows` (..., M) the
-    own rows of the compact record, Rollout.teacher (..., M, FLIGHT + 1)): the KL from the
-    teacher's flight and fire marginals to the policy's, the fire agreement (both above or
-    both at most one half), the flight top-1 match, the teacher's and student's fire
-    probability."""
-    log_flight, log_fire = factor_marginals(log_own)
+    per_row = torch.stack(
+        [
+            entropy_of(log_flight),
+            entropy_of(log_fire),
+            fire,
+            (action % FIRES == 1).float(),
+            log_ratio.abs(),
+            ((log_ratio.exp() - 1.0).abs() > 2.0 * clip).float(),
+        ],
+        -1,
+    )
+    own_flight, own_fire = take_rows(log_flight, slots), take_rows(log_fire, slots)
     teacher = teacher.float()
-    teacher_flight = teacher[..., :FLIGHT]
-    teacher_fire = teacher[..., FLIGHT]
+    teacher_flight, teacher_fire = teacher[..., :FLIGHT], teacher[..., FLIGHT]
     teacher_fires = torch.stack([1.0 - teacher_fire, teacher_fire], -1)
+    student_fire = own_fire[..., 1].exp()
 
     def kl(target: Tensor, log_student: Tensor) -> Tensor:
         return (target * (torch.log(target.clamp(min=1e-30)) - log_student)).sum(-1)
 
-    def mean(values: Tensor) -> Tensor:
-        return (values * rows.to(values.dtype)).sum() / own_count
-
-    student_fire = log_fire[..., 1].exp()
+    teacher_row = torch.stack(
+        [
+            kl(teacher_flight, own_flight),
+            kl(teacher_fires, own_fire),
+            ((student_fire > 0.5) == (teacher_fire > 0.5)).float(),
+            (own_flight.argmax(-1) == teacher_flight.argmax(-1)).float(),
+            teacher_fire,
+            student_fire,
+        ],
+        -1,
+    )
     return {
-        "bc/kl/flight": mean(kl(teacher_flight, log_flight)),
-        "bc/kl/fire": mean(kl(teacher_fires, log_fire)),
-        "bc/agreement/fire": mean(((student_fire > 0.5) == (teacher_fire > 0.5)).float()),
-        "bc/agreement/flight": mean((log_flight.argmax(-1) == teacher_flight.argmax(-1)).float()),
-        "bc/fire_probability/teacher": mean(teacher_fire),
-        "bc/fire_probability/student": mean(student_fire),
+        "policy/factors": masked_mean_vector(per_row, own, own_count),
+        "policy/usage/stick": masked_mean_vector(usage.sum(-1), own, own_count),
+        "policy/usage/power": masked_mean_vector(usage.sum(-2), own, own_count),
+        "bc/factors": masked_mean_vector(teacher_row, teacher_rows, own_count),
     }
 
 
 def hit_measures(hit_logits: Tensor, label: Tensor, labelled: Tensor, count: Tensor) -> dict:
-    """The hit head's predicted against realised class shares over the `labelled` rows (sums
-    over the minibatch's labelled count): enemy hits (class 1) and team-mate hits (2)."""
+    """`heads/hit` (HIT_NAMES): the hit head's predicted against realised class shares over
+    the `labelled` rows (sums over the minibatch's labelled count): enemy hits (class 1) and
+    team-mate hits (2)."""
     probability = torch.softmax(hit_logits.float(), -1)
-    weight = labelled.float()
-    return {
-        "heads/hit/predicted_enemy": (probability[..., 1] * weight).sum() / count,
-        "heads/hit/realised_enemy": ((label == 1).float() * weight).sum() / count,
-        "heads/hit/predicted_team": (probability[..., 2] * weight).sum() / count,
-        "heads/hit/realised_team": ((label == 2).float() * weight).sum() / count,
-    }
+    classes = torch.stack([label == 1, label == 2], -1).float()
+    per_row = torch.cat([probability[..., 1:3], classes], -1)
+    return {"heads/hit": masked_mean_vector(per_row, labelled, count)}
 
 
 # ---- the critic, from the target pass

@@ -73,11 +73,13 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
 
 
 def without_timing(lines: list[str], numbers) -> list[str]:
-    """The update lines of RL updates `numbers`, without the wall-clock rate and times."""
+    """The update lines (and their detail lines) of RL updates `numbers`, without the
+    wall-clock rate and times."""
     return [
         re.sub(r" perf/\S+=\S+", "", re.sub(r" steps_per_second \d+", "", line))
         for line in lines
-        if any(line.startswith(f"rl update {number} ") for number in numbers)
+        if any(line.startswith(f"rl update {number} steps ") for number in numbers)
+        or any(line.startswith(f"rl update {number} detail ") for number in numbers)
     ]
 
 
@@ -118,7 +120,7 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     second = capsys.readouterr().out.splitlines()
 
     after = tuple(range(resumed_at, UPDATES))
-    assert len(without_timing(second, after)) == len(after) > 0
+    assert len(without_timing(second, after)) == 2 * len(after) > 0
     assert without_timing(first, after) == without_timing(second, after)
     a, b = load_checkpoint(straight / "rl.pt"), load_checkpoint(resumed / "rl.pt")
     for name, value in a["live"].items():
@@ -285,7 +287,7 @@ def test_sigterm_finishes_the_update_writes_a_checkpoint_and_a_resume_continues_
     second = signalled(resumed, 0)
     assert resumed.returncode == 0, second
     after = tuple(range(last + 1, STOP_UPDATES))
-    assert len(without_timing(second, after)) == len(after)
+    assert len(without_timing(second, after)) == 2 * len(after)
     assert without_timing(first, after) == without_timing(second, after)
     a = load_checkpoint(tmp_path / "straight" / "rl.pt")
     b = load_checkpoint(tmp_path / "stopped" / "rl.pt")
