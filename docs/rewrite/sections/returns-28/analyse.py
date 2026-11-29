@@ -44,10 +44,11 @@ from lean.learn.returns import (
     fallen_team_values,
     generalised_advantages,
 )
-from lean.model.geometry import GeometryColumn
 
 HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("calibrate15", HERE.parent / "calibrate-15" / "analyse.py")
+_spec = importlib.util.spec_from_file_location(
+    "calibrate15", HERE.parent / "calibrate-15" / "analyse.py"
+)
 calibrate15 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(calibrate15)
 occupancy = calibrate15.occupancy
@@ -221,7 +222,7 @@ def price(record: dict) -> dict:
     # Per valued row (the ship's team view): the discounted outcome value and its changes.
     valued = alive & complete[..., None]
     z = a * (m["own"] - m["enemy"]).float() + b * m["difference"] / 100.0
-    discount = (NEW_DISCOUNT ** to_end)[..., None].expand_as(z)
+    discount = (NEW_DISCOUNT**to_end)[..., None].expand_as(z)
     p = torch.sigmoid(z)
     kill = (20.0 * discount * (torch.sigmoid(z + a) - p))[valued]
     damage = (20.0 * discount * p * (1 - p) * b)[valued]

@@ -76,9 +76,9 @@ NEXT_STATE_COLUMNS = (
 # 90th percentile), the geometry heads' rule of about 4 bins across the finest scale (these
 # columns have no game scale finer than their own spread).
 NEXT_STATE_BINS = 63
-# The critic's bin count (63, unchanged): one hit's discounted value (0.219 damage units) spans
-# 4.2 bins of the damage level, a kill's (2.83 units) 6.5 of kill_death, the outcome's bins 0.36
-# units (about 120 ticks of the discount near a game's end).
+# The critic's bin count (63, unchanged): from 0, one hit (0.219 damage units) spans 9 bins of
+# the damage level, a kill (2.67 units) 15 of kill_death (the supports of queue item 28); the
+# outcome's bins are 0.36 units (about 120 ticks of the discount near a game's end).
 VALUE_BINS = 63
 
 # The incoming-hit record (queue item 25, author 2026-11-29): beside the next-state columns,

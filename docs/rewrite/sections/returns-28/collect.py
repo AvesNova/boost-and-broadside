@@ -40,7 +40,9 @@ def main() -> None:
     learn = LearnConfig(team_size_minimum=team_size, team_size_maximum=team_size)
     game_config = game.GameConfig(training_spawn=True)
     scripted_config = scripted.ScriptedConfig()
-    state = game.reset(game_config, envs, draw_team_sizes(learn, envs, generator), generator, device)
+    state = game.reset(
+        game_config, envs, draw_team_sizes(learn, envs, generator), generator, device
+    )
     slots = state.exists.shape[1]
     levels = learn.level_names
     record = {

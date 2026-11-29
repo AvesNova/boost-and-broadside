@@ -30,9 +30,7 @@ def test_gae_matches_hand_computed_case_and_stops_at_termination():
     value = torch.tensor([0.5, 1.0, 2.0]).view(3, 1, 1, 1)
     bootstrap = torch.tensor([4.0]).view(1, 1, 1)
     done = torch.tensor([False, True, False]).view(3, 1)
-    advantage, target = generalised_advantages(
-        reward, value, bootstrap, done, 0.5, 0.5
-    )
+    advantage, target = generalised_advantages(reward, value, bootstrap, done, 0.5, 0.5)
     # tick 2: 3 + 0.5 * 4 - 2 = 3; tick 1 (terminal): 2 - 1 = 1; tick 0: (1 + 0.5 * 1 - 0.5) + 0.25
     # * 1 = 1.25
     assert torch.allclose(advantage.flatten(), torch.tensor([1.25, 1.0, 3.0]))
@@ -55,9 +53,7 @@ def test_gae_scan_equals_the_tick_by_tick_recursion():
         delta = reward[tick] + discount * next_value * alive - value[tick]
         running = delta + discount * gae_lambda * alive * running
         expected[tick], next_value = running, value[tick]
-    advantage, target = generalised_advantages(
-        reward, value, bootstrap, done, discount, gae_lambda
-    )
+    advantage, target = generalised_advantages(reward, value, bootstrap, done, discount, gae_lambda)
     assert torch.allclose(advantage, expected, rtol=1e-5, atol=1e-5)
     assert torch.allclose(target, expected + value, rtol=1e-5, atol=1e-5)
 

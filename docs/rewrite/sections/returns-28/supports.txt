@@ -1,0 +1,30 @@
+damage 1v1: min -2.74, 0.1% -2.64, 99.9% 2.64, max 2.74
+damage 4v4: min -3.93, 0.1% -2.67, 99.9% 4.99, max 8.35
+damage 16v16: min -3.93, 0.1% -2.73, 99.9% 5, max 8.29
+  +-5.1 knee 0.0109 1v1: 99% in 42/63, largest 5.5%, empty 18, perplexity 32.6, clamped 0.00%
+  +-5.1 knee 0.0109 4v4: 99% in 48/63, largest 6.4%, empty 10, perplexity 36.9, clamped 0.00%
+  +-5.1 knee 0.0109 16v16: 99% in 49/63, largest 6.7%, empty 9, perplexity 38.5, clamped 0.00%
+  +-5.1 knee 0.0673 1v1: 99% in 46/63, largest 4.0%, empty 14, perplexity 40.1, clamped 0.00%
+  +-5.1 knee 0.0673 4v4: 99% in 50/63, largest 6.8%, empty 11, perplexity 43.5, clamped 0.00%
+  +-5.1 knee 0.0673 16v16: 99% in 50/63, largest 7.2%, empty 11, perplexity 44.4, clamped 0.00%
+  +-5.1 knee 0.2192 1v1: 99% in 45/63, largest 3.2%, empty 16, perplexity 42.8, clamped 0.00%
+  +-5.1 knee 0.2192 4v4: 99% in 47/63, largest 7.4%, empty 13, perplexity 44.6, clamped 0.01%
+  +-5.1 knee 0.2192 16v16: 99% in 48/63, largest 7.9%, empty 12, perplexity 44.4, clamped 0.01%
+kill_death 1v1: min -2.67, 0.1% -2.67, 99.9% 2.67, max 2.67
+kill_death 4v4: min -5.04, 0.1% -3.69, 99.9% 7.79, max 10.6
+kill_death 16v16: min -5.26, 0.1% -3.98, 99.9% 9.93, max 13.3
+  +-10.0 knee 0.133 1v1: 99% in 14/63, largest 16.2%, empty 48, perplexity 10.7, clamped 0.00%
+  +-10.0 knee 0.133 4v4: 99% in 46/63, largest 18.3%, empty 14, perplexity 28.1, clamped 0.00%
+  +-10.0 knee 0.133 16v16: 99% in 47/63, largest 13.7%, empty 12, perplexity 33.3, clamped 0.00%
+  +-10.0 knee 0.8197 1v1: 99% in 16/63, largest 12.5%, empty 46, perplexity 13.1, clamped 0.00%
+  +-10.0 knee 0.8197 4v4: 99% in 41/63, largest 15.3%, empty 19, perplexity 29.5, clamped 0.00%
+  +-10.0 knee 0.8197 16v16: 99% in 44/63, largest 11.8%, empty 16, perplexity 34.4, clamped 0.00%
+  +-10.0 knee 2.67 1v1: 99% in 14/63, largest 11.5%, empty 48, perplexity 12.1, clamped 0.00%
+  +-10.0 knee 2.67 4v4: 99% in 36/63, largest 15.8%, empty 24, perplexity 25.6, clamped 0.00%
+  +-10.0 knee 2.67 16v16: 99% in 39/63, largest 13.9%, empty 21, perplexity 29.7, clamped 0.01%
+outcome 1v1: min -10, 0.1% -9.99, 99.9% 9.99, max 10
+outcome 4v4: min -10, 0.1% -9.98, 99.9% 9.99, max 10
+outcome 16v16: min -10, 0.1% -9.94, 99.9% 9.99, max 10
+  +-10.0 knee 0.0 1v1: 99% in 36/63, largest 4.0%, empty 24, perplexity 33.2, clamped 0.00%
+  +-10.0 knee 0.0 4v4: 99% in 31/63, largest 6.2%, empty 30, perplexity 26.1, clamped 0.00%
+  +-10.0 knee 0.0 16v16: 99% in 29/63, largest 7.0%, empty 29, perplexity 25.1, clamped 0.00%

@@ -112,7 +112,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
   advantages summed over levels and divided by their standard deviation, mean kept.
-- **Loss coefficients** (fixed, on scale-free terms): value 0.25 (0.05 until 2026-11-28: author, literature-loss-balance.md), next-state 0.1, hit 0.05, entropy
+- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29, queue item 28; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.1, hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the incoming-hit and damage heads
   (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL,
   queue item 27, as hit) 0.05. The pair, field-edge and map-edge terms are gone (queue item
@@ -144,21 +144,34 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   unlabels every row whose miss would land after its episode's last tick or the update's last
   tick (`store.unresolved_rows`, in `end_segment`: the 11 rows before each such end;
   2026-11-28, training-review-2 part 1).
-- **Rewards:** v2's levels (the objective levels off by default); value supports from measured
-  returns (2026-11-28, queue item 15: the core rules with the shrinking zone, every game
-  ending; the default scripted agent, 1v1, 4v4 and 16v16; Monte Carlo returns, a perfect
-  critic's target; docs/rewrite/sections/calibrate-15/): damage +-5.6 (+-5.4 until then),
-  kill_death +-8.2 (+-7.5), outcome +-10, objective levels +-1 (placeholders), each 57 bins
-  across the range plus 3 buffer columns of the same width beyond both ends (63 bins;
-  lean/model/NOTES.md). Damage and kill_death are symlog (`value_knee`, the event rule: one
-  event x e^-3: a hit of 8 points 0.0109 (0.0286 until 2026-11-28, from 21-point hits) and a
-  kill 0.141; innermost bins 0.0026 and 0.021, outermost 2.45 and 1.88, outermost centres
-  +-10.9 and +-12.8); outcome (bimodal) and the objectives linear (bins
-  0.357 and 0.0357). At 4v4 99% of the returns lie in 42 / 41 / 30 of the 63 bins, the largest
-  bin 35% / 36% / 6% (damage and kill_death: the bin at 0, quiet ticks). The outcome's middle
-  bins are empty by construction: with no clock a game lasts at most 3,934 ticks, so |outcome
-  return| >= 10 x 0.9997^3,934 = 3.1 except draws. The range monitoring counts bins in bin space (`usage_counts` takes the
-  knees); its thresholds (`range_narrow_bins` 8, `range_bin_share`) are unchanged.
+- **Returns:** one discount (0.9997, a 111 s horizon) and one GAE lambda (0.97) for every
+  level (`LearnConfig.discount`, `gae_lambda`; queue item 28, author 2026-11-29; v2's
+  per-level 0.982 / 0.990 / 0.995 / 0.999 / 0.9997 and 0.81 / 0.90 / 0.95 / 0.97 / 0.97
+  until then). The discount defines the objective, so every level asks the same long-run
+  question; lambda is the bias-variance lever (gamma lambda's horizon 33 ticks on every
+  level). The levels keep separate value heads (the Hybrid Reward Architecture, van Seijen et
+  al. 2017). docs/rewrite/sections/returns-28.md.
+- **Rewards:** v2's levels (the objective levels off by default). Weights: the outcome 10 a
+  win (the anchor); damage 2.74 per 100 points and kill_death 2.67 a kill, each priced at its
+  measured worth to the outcome (a logistic fit of the win on the material balance over the
+  default scripted agent's 4v4 games, as the outcome's discounted value; queue item 28): under
+  the one discount they are close to potential-based shaping of the outcome. One win = 3.7
+  kills = 46 hits. Value supports from measured returns (2026-11-29, queue item 28, under the
+  one discount; the default scripted agent, 1v1, 4v4 and 16v16; Monte Carlo returns, a
+  perfect critic's target, which bound the bootstrapped lambda-returns of a converged
+  critic): damage +-5.1 (+-5.6 under item 15's 0.982), kill_death +-10 (+-8.2), outcome +-10,
+  objective levels +-1 (placeholders); each symmetric, the largest |0.1st| or |99.9th|
+  percentile over the three sizes rounded out, 57 bins across the range plus 3 buffer columns
+  of the same width beyond both ends (63 bins; lean/model/NOTES.md). Damage and kill_death
+  are symlog (`value_knee`, the event rule: one event x 0.9997^3,934 = 0.307, the least one
+  event can weigh in a return: a hit of 8 points 0.067, a kill 0.82; e^-3 until 2026-11-29;
+  innermost bins 0.011 and 0.079, outermost 1.18 and 1.26); outcome (bimodal) and the
+  objectives linear (bins 0.357 and 0.0357). At 4v4 99% of the returns lie in 50 / 41 / 31 of
+  the 63 bins, the largest bin 6.8% / 15.3% / 6.2% (35% / 36% / 6% under the short
+  discounts). The outcome's middle bins are empty by construction: with no clock a game lasts
+  at most 3,934 ticks, so |outcome return| >= 10 x 0.9997^3,934 = 3.1 except draws. The range
+  monitoring counts bins in bin space (`usage_counts` takes the knees); its thresholds
+  (`range_narrow_bins` 8, `range_bin_share`) are unchanged.
 - **Store:** positions, the geometry record and PPO numbers float32, other floats float16,
   actions int8. The geometry record (`lean.game.geometry_record`: world velocity, launch
   velocity, store, bullet drag and life; 7 floats per ship and tick since item 27, the map

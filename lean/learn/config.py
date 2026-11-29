@@ -223,27 +223,36 @@ class LearnConfig:
     # (LEVEL_NAMES order); the support adds the buffer columns beyond both ends
     # (lean.model.value.buffered_centres), 63 bins uniform in each level's bin space
     # (lean.model.value.symlog with value_knee; 0 linear). The learner owns the support.
-    # Measured 2026-11-28 (queue item 15, the core rules: nose armour, circle deflector,
-    # sight egg, the shrinking zone, no clock; docs/rewrite/sections/calibrate-15/): the
-    # default scripted agent against itself under the training game, each living ship's
-    # discounted Monte Carlo return to its episode's end (with no clock every game ends, so
-    # this is a perfect critic's target for any GAE lambda; the outcome runs on through a
-    # death, option C's target), 4v4 (1,024 environments x 8,000 ticks, 43.9M ship-ticks), 1v1
-    # (28.3M) and 16v16 (31.3M). Each range is symmetric, +-the largest extreme over the three
-    # team sizes rounded out: damage 4v4 -2.97 to 4.15, 1v1 +-2.52, 16v16 -4.13 to 5.59;
-    # kill_death 4v4 -4.80 to 8.19, 1v1 +-2.83, 16v16 -4.81 to 7.06; outcome +-10 (its bound;
-    # |x| >= 10 x 0.9997^3,934 = 3.1 except draws, so the middle bins stay empty). 0.1st to
-    # 99.9th percentiles at 4v4: -1.59 to 1.60, -2.80 to 3.02, -9.98 to 9.99. Until
-    # 2026-11-28 (2026-11-25's game, the 1,800-tick clock): damage +-5.4, kill_death +-7.5.
-    # Symmetric, so an untrained critic (uniform softmax) reads 0. Objective levels:
-    # placeholders, no mode pays them yet.
-    value_low: tuple[float, ...] = (-5.6, -8.2, -1.0, -1.0, -10.0)
-    value_high: tuple[float, ...] = (5.6, 8.2, 1.0, 1.0, 10.0)
-    # Symlog knees by the event rule (author 2026-11-25): one reward event's size x e^-3 (the
-    # event three discount horizons ahead). A hit: 8 points (hit damage since 2026-11-27) /
-    # damage_unit x 2.74 = 0.219 damage units, so 0.0109; a kill or a death: 2.83 units, so
-    # 0.141. The objective placeholders and the outcome (bimodal at its bounds) stay linear.
-    value_knee: tuple[float, ...] = (0.0109, 0.141, 0.0, 0.0, 0.0)
+    # Measured 2026-11-29 under one discount, 0.9997 (queue item 28,
+    # docs/rewrite/sections/returns-28.md; the game of queue items 12-13: nose armour,
+    # circle deflector, sight egg, the shrinking zone, no clock): the default scripted agent
+    # against itself under the training game, each living ship's discounted Monte Carlo
+    # return to its episode's end, by the learner's reward and return code, at the weights
+    # below; 4v4 (256 environments x 7,000 ticks on the CPU, 1,235 episodes, 9.4M
+    # ship-ticks), 1v1 (5.0M) and 16v16 (4.1M). With no clock every game ends, so this is a
+    # perfect critic's target; the training targets are bootstrapped lambda-returns, which a
+    # converged critic keeps inside the same range. Each range is symmetric (an untrained,
+    # uniform critic reads 0), +-the largest |0.1st| or |99.9th| percentile over the three
+    # team sizes rounded out (the rest, at most 0.1%, lies in the buffer columns; none beyond
+    # the outermost centres): damage 0.1% / 99.9% 4v4 -2.67 / 4.99, 1v1 +-2.64, 16v16
+    # -2.73 / 5.00 (extremes -3.93 / 8.35); kill_death -3.69 / 7.79, +-2.67, -3.98 / 9.93
+    # (-5.26 / 13.3); outcome +-10 (its bound; |x| >= 10 x 0.9997^3,934 = 3.1 except draws).
+    # At 4v4 99% of the returns lie in 50 / 41 / 31 of the 63 bins, the largest bin 6.8% /
+    # 15.3% / 6.2%. Until 2026-11-29 (damage 0.982, kill_death 0.990; item 15): +-5.6 and
+    # +-8.2, the largest bin 35% (quiet ticks, every discounted event far off). Objective
+    # levels: placeholders, no mode pays them yet.
+    value_low: tuple[float, ...] = (-5.1, -10.0, -1.0, -1.0, -10.0)
+    value_high: tuple[float, ...] = (5.1, 10.0, 1.0, 1.0, 10.0)
+    # Symlog knees by the event rule (queue item 28): one reward event's size x 0.9997^3,934
+    # = 0.307, the least a single event can weigh in any return (the event at the longest
+    # game's distance), so the bins resolve one event's smallest contribution. A hit: 8
+    # points / damage_unit x 2.74 = 0.219 damage units, so 0.067; a kill or a death: 2.67
+    # units, so 0.82. Innermost bins 0.011 and 0.079, outermost 1.18 and 1.26. Until
+    # 2026-11-29: size x e^-3 (three discount horizons, author 2026-11-25), 0.0109 and 0.141,
+    # which under the long discount leave fewer effective bins (perplexity at 4v4 36.9 / 28.1
+    # against 43.5 / 29.5). The objective placeholders and the outcome (bimodal at its
+    # bounds) stay linear.
+    value_knee: tuple[float, ...] = (0.067, 0.82, 0.0, 0.0, 0.0)
     value_sigma_ratio: float = 0.75  # Gaussian width of a target, in bin widths
     # Range monitoring (per level, per epoch's targets): a warning when more than this share
     # of the valued targets lies beyond the outermost centres (clamped), and when the
@@ -253,10 +262,21 @@ class LearnConfig:
     range_narrow_bins: int = 8
     range_bin_share: float = 0.001
 
-    # Rewards: v2's level weights in LEVEL_NAMES order (v2 src/bnb/learn/rewards.py:74-79,
-    # v1's times 10): damage per damage_unit points, kill_death, objective_progress,
-    # objective, outcome.
-    reward_weights: tuple[float, ...] = (2.74, 2.83, 20.0, 20.0, 10.0)
+    # Rewards: level weights in LEVEL_NAMES order: damage per damage_unit points,
+    # kill_death, objective_progress, objective, outcome. The outcome is the anchor (10 a
+    # win, v2's). Damage and kill_death are priced at what they are worth to the outcome
+    # (queue item 28, docs/rewrite/sections/returns-28.md section 2): a logistic fit of the
+    # win on the material balance (alive difference, shield difference) over the default
+    # scripted agent's 4v4 games, turned into the outcome's discounted value 10 (2P - 1)
+    # 0.9997^(ticks to the end); a kill is paid the mean change of that value when the enemy
+    # count drops by one (2.67), 100 damage points its mean derivative in the shield
+    # difference (2.74). Under the one discount these levels are then close to potential-based
+    # shaping of the outcome (Ng et al. 1999): a ship's damage and kills add, in expectation,
+    # what they already add to its win chance (one win = 3.7 kills = 46 hits of 8 points).
+    # Until 2026-11-29 v2's (v2 src/bnb/learn/rewards.py:74-79, v1's times 10): 2.74, 2.83;
+    # the rule confirms the damage weight and moves the kill's by -6%. The objective
+    # placeholders keep v2's 20.
+    reward_weights: tuple[float, ...] = (2.74, 2.67, 20.0, 20.0, 10.0)
     damage_unit: float = 100.0  # points, for every ship type
 
     # Scenario draws at reset.
