@@ -47,7 +47,6 @@ NEXT_STATE_UNITS = {
     "heading": ("mrad", 1000.0),
     "speed": ("mps", 1.0),
     "energy": ("store", 1.0),
-    "shield": ("points", 1.0),
 }
 PAIR_UNITS = {
     "range": ("m", 1.0),
@@ -57,6 +56,18 @@ PAIR_UNITS = {
     "train_angle": ("mrad", 1000.0),
     "gun_error": ("mrad", 1000.0),
 }
+# The diagnostics pass's splits (queue item 25, author 2026-11-29): ship pairs nearer than
+# PAIR_NEAR_RANGE (about the 589 m gun range) or not; the gun error's rows with the target
+# within NOSE_ANGLE of the gun's line (where the aim's precision decides a hit: the 8 mrad
+# tolerance at 300 m); ship-field pairs whose edge is nearer than FIELD_NEAR (inside included)
+# or not.
+PAIR_NEAR_RANGE = 600.0
+NOSE_ANGLE = 0.1
+FIELD_NEAR = 500.0
+# A diagnostics-pass measure named RATIO + name holds (numerator, denominator); `diagnose` sums
+# both over the micro-batches and reports numerator / denominator under the name (a mean over
+# all the diagnosed rows, whatever the micro-batching).
+RATIO = "ratio:"
 
 
 def masked_mean_vector(values: Tensor, mask: Tensor, denominator: Tensor) -> Tensor:
@@ -181,6 +192,31 @@ def hit_measures(hit_logits: Tensor, label: Tensor, labelled: Tensor, count: Ten
     return {"heads/hit": masked_mean_vector(per_row, labelled, count)}
 
 
+def incoming_labels(classes: tuple[str, ...]) -> tuple[str, ...]:
+    """The entries of `heads/incoming` (incoming_measures): predicted_<class> and
+    realised_<class> for every class but the first (none), then base_rate_nats."""
+    rest = classes[1:]
+    return (
+        tuple(f"predicted_{name}" for name in rest)
+        + tuple(f"realised_{name}" for name in rest)
+        + ("base_rate_nats",)
+    )
+
+
+def incoming_measures(
+    logits: Tensor, label: Tensor, rows: Tensor, count: Tensor, log_prior: Tensor
+) -> dict:
+    """`heads/incoming` (incoming_labels): the incoming-hit head's predicted against realised
+    class shares over `rows` (sums over the minibatch's `count`), and the log-loss in nats of
+    the base-rate predictor (the measured class shares, `log_prior`: the head's initial
+    biases), the head's own loss (`incoming`) to compare it with."""
+    probability = torch.softmax(logits.float(), -1)
+    index = label.clamp_min(0)
+    realised = torch.nn.functional.one_hot(index, logits.shape[-1]).float()
+    per_row = torch.cat([probability[..., 1:], realised[..., 1:], -log_prior[index][..., None]], -1)
+    return {"heads/incoming": masked_mean_vector(per_row, rows, count)}
+
+
 # ---- the critic, from the target pass
 
 
@@ -290,6 +326,144 @@ def column_error(column, logits: Tensor, values: Tensor, centres: Tensor) -> Ten
     if column.circular:
         return wrapped(circular_expectation(logits, centres, column.knee) - values).abs()
     return (decode_value(logits, centres, column.knee) - values).abs()
+
+
+def ratio(numerator: Tensor, denominator: Tensor) -> Tensor:
+    """A RATIO measure's (2,) tensor."""
+    return torch.stack([numerator, denominator])
+
+
+def baseline_deviation(column, values: Tensor, weight: Tensor) -> Tensor:
+    """|target - c| per row (...), c the constant predictor of the weighted rows (`weight`
+    (...), 0 for rows that do not count): a linear or symlog column's weighted mean; an angle's
+    median (of the values wrapped to (-pi, pi], unweighted over the rows with weight; the
+    deviation wrapped). Per micro-batch (the diagnosed views are one micro-batch when they fit)."""
+    if column.circular:
+        angles = wrapped(values)
+        chosen = angles[weight > 0]
+        centre = chosen.median() if chosen.numel() else angles.new_zeros(())
+        return wrapped(angles - centre).abs()
+    centre = (values * weight).sum() / weight.sum().clamp(min=1e-12)
+    return (values - centre).abs()
+
+
+def split_errors(
+    out: dict, prefix: str, suffix: str, column, error, values, weight, groups: dict, scale=1.0
+) -> None:
+    """Into `out`: the RATIO measures `<prefix>/error[/<group>]/<suffix>` (the head's mean
+    |decoded - target|) and `<prefix>/baseline[/<group>]/<suffix>` (baseline_deviation's, the
+    constant fitted over all the rows) for each of `groups` ({name: mask}, "" every row),
+    in game units (`scale`). Rows without weight are zeroed first (a masked row's target may
+    be NaN: the spare view's zero record gives 0 / 0 in the time of flight)."""
+    counted = weight > 0
+    values = torch.where(counted, values, 0.0)
+    error = torch.where(counted, error, 0.0)
+    deviation = baseline_deviation(column, values, weight)
+    for group, mask in groups.items():
+        part = torch.where(mask & counted, weight, 0.0)
+        tag = f"/{group}" if group else ""
+        total = part.sum()
+        out[f"{RATIO}{prefix}/error{tag}/{suffix}"] = ratio(scale * (error * part).sum(), total)
+        out[f"{RATIO}{prefix}/baseline{tag}/{suffix}"] = ratio(
+            scale * (deviation * part).sum(), total
+        )
+
+
+def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
+    """The geometry heads' errors in game units (lean.learn.geometry.geometry_losses with
+    `errors`), RATIO measures over the rows and weights the losses use, each with its
+    baseline (baseline_deviation):
+    `heads/edge/{error,baseline}/map_edge_m`;
+    `heads/pair/{error,baseline}[/near|/far]/<column>_<unit>` (near: closer than
+    PAIR_NEAR_RANGE) and `heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| below
+    NOSE_ANGLE);
+    `heads/field/{error,baseline}[/near|/far]/field_edge_m` (near: the edge closer than
+    FIELD_NEAR, inside included).
+    edge = (target (..., N), observed rows, count); pairs = stacked_pair_targets' (values,
+    valid, weight, distance) and the pair count; fields = (distance, Sampled, count) or None."""
+    config = policy.config
+    out: dict[str, Tensor] = {}
+    edge_target, observed, _ = edge
+    table = policy.support("edge")
+    error = column_error(config.edge_column, outputs.edge, edge_target, table.centres[0])
+    split_errors(
+        out,
+        "heads/edge",
+        "map_edge_m",
+        config.edge_column,
+        error,
+        edge_target,
+        observed.float(),
+        {"": torch.ones_like(observed)},
+    )
+    values, valid, weight, distance, _ = pairs
+    table = policy.support("pair")
+    near = distance < PAIR_NEAR_RANGE
+    for index, column in enumerate(config.pair_columns):
+        unit, scale = PAIR_UNITS.get(column.name, ("", 1.0))
+        target = values[..., index]
+        error = column_error(column, outputs.pairs[..., index, :], target, table.centres[index])
+        groups = {"": valid, "near": valid & near, "far": valid & ~near}
+        if column.name == "gun_error":
+            groups["nose"] = valid & (wrapped(target).abs() < NOSE_ANGLE)
+        part = torch.where(valid, weight[..., index], 0.0)
+        split_errors(
+            out, "heads/pair", f"{column.name}_{unit}", column, error, target, part, groups, scale
+        )
+    if fields is not None:
+        distance, sample, _ = fields
+        column = config.field_column
+        table = policy.support("field")
+        error = column_error(column, outputs.fields, distance, table.centres[0])
+        near = distance < FIELD_NEAR
+        valid = sample.valid
+        split_errors(
+            out,
+            "heads/field",
+            "field_edge_m",
+            column,
+            error,
+            distance,
+            torch.where(valid, sample.weight, 0.0),
+            {"": valid, "near": valid & near, "far": valid & ~near},
+        )
+    return out
+
+
+def head_error_names(config) -> set[str]:
+    """Every name geometry_errors and damage_errors can report for a ModelConfig (a group
+    without rows on a pass, such as the near pairs or the hits of a short run, is left out of
+    that pass)."""
+    names = set()
+
+    def add(prefix: str, suffix: str, groups: tuple[str, ...]) -> None:
+        for kind in ("error", "baseline"):
+            for group in groups:
+                names.add(f"{prefix}/{kind}{'/' + group if group else ''}/{suffix}")
+
+    add("heads/damage", "damage_points", ("",))
+    if config.geometry_heads:
+        add("heads/edge", "map_edge_m", ("",))
+        add("heads/field", "field_edge_m", ("", "near", "far"))
+        for column in config.pair_columns:
+            unit = PAIR_UNITS.get(column.name, ("", 1.0))[0]
+            groups = ("", "near", "far") + (("nose",) if column.name == "gun_error" else ())
+            add("heads/pair", f"{column.name}_{unit}", groups)
+    return names
+
+
+def damage_errors(policy, logits: Tensor, target: Tensor, hit: Tensor) -> dict:
+    """The damage head's mean |decoded - target| in shield points over the rows with a hit
+    (`hit` (...)), and the baseline (the rows' mean damage, baseline_deviation): RATIO measures
+    `heads/damage/{error,baseline}/damage_points`."""
+    column = policy.config.damage_column
+    table = policy.support("damage")
+    error = column_error(column, logits, target, table.centres[0])
+    out: dict[str, Tensor] = {}
+    split_errors(
+        out, "heads/damage", "damage_points", column, error, target, hit.float(), {"": hit}
+    )
+    return out
 
 
 def next_state_errors(policy, logits: Tensor, target: Tensor, valid: Tensor, count) -> dict:
@@ -455,11 +629,22 @@ def diagnose(
                 config, policy, *inputs, weights, denominators, support, errors=True
             )
             for name, value in measures.items():
-                if "/error/" in name or "/baseline/" in name:
+                if name.startswith(RATIO) or "/error/" in name or "/baseline/" in name:
                     totals[name] = totals.get(name, 0.0) + value
         out = {}
         if totals:
-            out = dict(zip(totals, torch.stack(list(totals.values())).tolist(), strict=True))
+            values = [value.reshape(-1) for value in totals.values()]
+            host = torch.cat(values).tolist()
+            position = 0
+            for name, value in zip(totals, values, strict=True):
+                parts = host[position : position + value.numel()]
+                position += value.numel()
+                if name.startswith(RATIO):
+                    numerator, denominator = parts
+                    if denominator > 0:
+                        out[name[len(RATIO) :]] = numerator / denominator
+                else:
+                    out[name] = parts[0]
         out.update(taps.measures())
     finally:
         taps.remove()

@@ -6,7 +6,8 @@ import sys
 import pytest
 
 from lean import train, wandb_views
-from lean.learn.diagnostics import GAME_WIDTH, game_metrics
+from lean.learn.diagnostics import GAME_WIDTH, game_metrics, head_error_names
+from lean.model import ModelConfig
 
 # Logged on a GPU only (lean.train: peak memory, nvidia-smi).
 GPU_ONLY = ("peak_allocated_gib", "perf/peak_allocated_update_gib", "perf/gpu_")
@@ -64,7 +65,14 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     # absent from a smoke run's few ticks: their names from sums where every event happened.
     # The same for the league's dealt shares (a game dealt within the update).
     keys = logged[stage] | set(game_metrics([1.0] * GAME_WIDTH, 1.0 / 30.0))
-    keys |= {"league/dealt_share/yardstick"}
+    keys |= {"league/dealt_share/yardstick", "league/share_distance"}
+    # The heads' error splits that need rows of a kind (near pairs, the nose, a hit): every
+    # name the diagnostics can report, after checking the smoke run reported no other.
+    possible = head_error_names(ModelConfig())
+    reported = {key for key in logged[stage] if key in possible or "/error/" in key}
+    heads = ("heads/pair/", "heads/field/", "heads/edge/", "heads/damage/")
+    assert {key for key in reported if key.startswith(heads)} <= possible
+    keys |= possible
     missing = []
     for section in wandb_views.sections_for(stage):
         for item in section.panels:

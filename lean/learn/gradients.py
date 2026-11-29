@@ -9,10 +9,10 @@ applied, before the global clip) is accumulated separately over two halves of th
 micro-batches and the measures come from their Gram matrices, so no pair of gradients is ever
 held twice. The terms: the policy's (surrogate in RL; in the BC stage its weight is 0), the
 teacher cross-entropy (`bc` in the BC stage, `teacher` in RL), entropy (the bonus, with its
-minus sign), value, next_state, hit, and with the geometry heads pair, field and edge; value is
-also split by level (`value_<level>`), next_state by column (`next_state_<column>`) and pair
-by target (`pair_<column>`), the parts summing to their term. A term whose coefficient is 0 has
-a zero gradient (no backward is run for it).
+minus sign), value, next_state, hit, incoming, damage, and with the geometry heads pair,
+field and edge; value is also split by level (`value_<level>`), next_state by column
+(`next_state_<column>`) and pair by target (`pair_<column>`), the parts summing to their term.
+A term whose coefficient is 0 has a zero gradient (no backward is run for it).
 
 The measures (keys of the returned dict), scopes `model` (every parameter) and `trunk`
 (TRUNK_MODULES: the encoder and the blocks, the parameters every head shares; the heads, the
@@ -169,6 +169,8 @@ def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float
         "value": config.value_coefficient,
         "next_state": config.next_state_coefficient,
         "hit": config.hit_coefficient,
+        "incoming": config.incoming_coefficient,
+        "damage": config.damage_coefficient,
         "pair": config.pair_coefficient,
         "field": config.field_coefficient,
         "edge": config.edge_coefficient,

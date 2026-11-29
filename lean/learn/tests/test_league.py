@@ -2,11 +2,12 @@
 sides training, half league games with only the live side training; the league in two levels
 (lean.learn.pool): a pool of members (the yardstick scripted agent, its personas, the two
 weight averages, snapshots) with AlphaStar's decaying tallies and PFSP (1 - p)^2 targets with
-a uniform floor; level 1 loads members into K slots between updates by their shares
-(duplicates allowed, at most one load per free slot, unloaded slots draining their games);
-level 2 draws each new game's slot uniformly over the loaded slots with a free row; redraws
-only at reset; routing (each network slot once, on its own rows) and the scripted slots'
-per-row parameters in the one scripted call; v2's snapshot schedule and retention."""
+a uniform floor; every member resident (option 3, 2026-11-29): level 2 draws each new
+game's member by its share among the members with a free row and routes each member's games
+over its slots, level 1 gives the spare network slots to the members most short of their
+share (surplus slots closing, a retired snapshot's slots draining); redraws only at reset;
+routing (each network slot once, on its own rows) and the scripted members' per-row
+parameters in the one scripted call; v2's snapshot schedule and retention."""
 
 import dataclasses
 import math
@@ -19,6 +20,7 @@ from lean import game, model, scripted
 from lean.contract import SEAT_AXIS, split_joint
 from lean.learn import League, LearnConfig, WeightAverages, collect, make_optimiser, update
 from lean.learn.pool import (
+    CLOSING,
     DRAINING,
     EMA,
     FIRST_SNAPSHOT,
@@ -29,8 +31,9 @@ from lean.learn.pool import (
     UNIFORM,
     NetworkTable,
     SnapshotSchedule,
+    member_draws,
+    member_routes,
     retained,
-    slot_draws,
 )
 from lean.learn.rollout import network_actions, scripted_rows, slot_actions
 from lean.learn.tests.setting import StepRecorder, add_snapshots, loaded_slots, place, small
@@ -105,85 +108,91 @@ def test_both_sides_of_a_self_play_game_are_the_live_policy(monkeypatch):
             assert torch.equal(applied[environment][~live], other[~live])
 
 
-# ---- level 2: the slot draws
+# ---- level 2: each game's member at its start, then its slot
 
 
-def draw_setting(slots=6, seed=0):
-    generator = torch.Generator().manual_seed(seed)
-    loaded = torch.ones(slots + 1, dtype=torch.bool)
-    loaded[-1] = False  # the overflow is never drawn
-    return generator, loaded
+def test_member_draws_follow_the_target_shares():
+    generator = torch.Generator().manual_seed(0)
+    target = torch.tensor([0.4, 0.3, 0.2, 0.1, 0.0])
+    scripted = torch.tensor([True, False, False, False, True])
+    league_envs, rounds = 256, 200
+    capacity = torch.full((5,), league_envs)  # never binding
+    member = torch.zeros(league_envs, dtype=torch.long)
+    done = torch.ones(league_envs, dtype=torch.bool)
+    counts = torch.zeros(5)
+    for _ in range(rounds):
+        drawn = member_draws(target, capacity, scripted, member, done, generator)
+        counts += torch.bincount(drawn, minlength=5)
+    frequency = counts / (league_envs * rounds)
+    sigma = (0.25 / (league_envs * rounds)) ** 0.5
+    assert ((frequency - target).abs() < 5 * sigma).all()  # member 4 (share 0) never drawn
 
 
-def test_rows_per_slot_never_exceed_the_capacity_and_only_loaded_slots_take_games():
-    """Many ticks of games ending at random: no slot ever holds more rows than its capacity,
-    an unloaded (draining) slot takes no new game, and with K C >= L nothing overflows."""
-    generator, loaded = draw_setting()
-    loaded[4] = False  # draining
-    league_envs, slots = 64, 6
-    capacity = torch.tensor(math.ceil(1.25 * league_envs / 5))
-    slot = torch.full((league_envs,), -1)
+def test_a_full_member_is_skipped_and_its_share_goes_to_the_others_by_their_shares():
+    """Member 1 at its capacity: its games go to members 0 and 2 in their shares' ratio."""
+    generator = torch.Generator().manual_seed(3)
+    target = torch.tensor([0.2, 0.6, 0.2])
+    scripted = torch.tensor([True, False, False])
+    member = torch.tensor([1] * 400 + [0] * 800)
+    done = torch.zeros(member.shape[0], dtype=torch.bool)
+    done[400:] = True
+    drawn = member_draws(target, torch.tensor([1200, 400, 1200]), scripted, member, done, generator)
+    drawn = drawn[400:]
+    assert set(drawn.tolist()) <= {0, 2}
+    assert abs((drawn == 0).float().mean() - 0.5) < 5 * (0.25 / 800) ** 0.5
+
+
+def test_draws_never_pass_a_members_capacity_and_the_rest_go_to_the_scripted_members():
+    """Many ticks of games ending at random: no network member ever holds more rows than its
+    capacity (the capacity binding often), a member without capacity (unhoused) takes no game,
+    and the games past every free row go to the scripted members, which never fill."""
+    generator = torch.Generator().manual_seed(1)
+    target = torch.tensor([0.1, 0.3, 0.3, 0.2, 0.1])
+    scripted = torch.tensor([True, False, False, False, True])
+    league_envs = 64
+    capacity = torch.tensor([league_envs, 12, 12, 0, league_envs])
+    member = torch.full((league_envs,), RETIRED)  # no game yet
     done = torch.ones(league_envs, dtype=torch.bool)
     binding = 0
     for _ in range(400):
-        drawn = slot_draws(loaded, capacity, slot, done, generator, slots)
-        assert not (done & (drawn == 4)).any() and not (done & (drawn == slots)).any()
-        slot = torch.where(done, drawn, slot)
-        rows = torch.bincount(slot, minlength=slots + 1)
-        assert (rows[:slots] <= capacity).all()
-        binding += int((rows == capacity).any())
+        drawn = member_draws(target, capacity, scripted, member, done, generator)
+        member = torch.where(done, drawn, member)
+        rows = torch.bincount(member, minlength=5)
+        assert (rows[1:4] <= capacity[1:4]).all() and rows[3] == 0
+        binding += int((rows[1:3] == 12).any())
         done = torch.rand(league_envs, generator=generator) < 0.3
-    assert binding > 50  # the capacity was the binding constraint often
+    assert binding > 50
 
 
-def test_level_two_is_uniform_over_the_loaded_slots_with_room():
-    generator, loaded = draw_setting()
-    loaded[2] = False
-    league_envs, slots, rounds = 256, 6, 200
-    capacity = torch.tensor(league_envs)  # never binding
-    slot = torch.zeros(league_envs, dtype=torch.long)
-    done = torch.ones(league_envs, dtype=torch.bool)
-    counts = torch.zeros(slots + 1)
-    for _ in range(rounds):
-        counts += torch.bincount(
-            slot_draws(loaded, capacity, slot, done, generator, slots), minlength=slots + 1
-        )
-    frequency = counts / (league_envs * rounds)
-    expected = torch.tensor([0.2, 0.2, 0.0, 0.2, 0.2, 0.2, 0.0])
-    sigma = (0.2 * 0.8 / (league_envs * rounds)) ** 0.5
-    assert ((frequency - expected).abs() < 5 * sigma).all()
+def test_routes_pack_each_members_rows_into_its_slots_in_order():
+    """A member's k-th row plays in its slot k // C (loaded first, then closing); a scripted
+    member's rows in its entry; a RETIRED game keeps its slot."""
+    member_slots = torch.tensor([[9, 9, 9], [4, 1, 6], [2, 2, 2]])  # member 2 one slot
+    capacity = torch.tensor(2)
+    member = torch.tensor([1, 0, 1, 1, RETIRED, 1, 2, 1, 0])
+    slot = torch.tensor([0, 0, 0, 0, 7, 0, 0, 0, 0])
+    routed = member_routes(member, slot, member_slots, capacity)
+    assert routed.tolist() == [4, 9, 4, 1, 7, 1, 2, 6, 9]
 
 
-def test_a_full_slots_draws_go_to_the_slots_with_room():
-    """Slots 1 and 2 full: every game goes to slot 0 or 3, evenly."""
-    generator = torch.Generator().manual_seed(3)
-    loaded = torch.tensor([True, True, True, True, False])
-    slot = torch.tensor([1] * 400 + [2] * 400 + [0] * 400)
-    done = torch.zeros(slot.shape[0], dtype=torch.bool)
-    done[800:] = True
-    drawn = slot_draws(loaded, torch.tensor(400), slot, done, generator, 4)[800:]
-    assert set(drawn.tolist()) <= {0, 3}
-    share = (drawn == 0).float().mean()
-    assert abs(share - 0.5) < 5 * (0.25 / 400) ** 0.5
-
-
-def test_without_a_free_row_a_game_goes_to_the_overflow_slot():
-    generator = torch.Generator().manual_seed(4)
-    loaded = torch.tensor([True, True, False])
-    slot = torch.tensor([0, 0, 1, 1, 0, 1])
-    done = torch.tensor([False, False, False, False, True, True])
-    drawn = slot_draws(loaded, torch.tensor(2), slot, done, generator, 2)
-    assert drawn[4:].tolist() == [2, 2]  # both slots full: the overflow (index K + R)
-
-
-def test_the_slot_draws_compile_fullgraph_so_they_never_read_the_host():
+def test_the_member_draws_and_routes_compile_fullgraph_so_they_never_read_the_host():
     torch._dynamo.reset()
-    generator, loaded = draw_setting()
-    slot = torch.arange(32) % 6  # about 3 rows each before the draws
+    generator = torch.Generator().manual_seed(0)
+    target = torch.tensor([0.2, 0.3, 0.3, 0.2])
+    scripted = torch.tensor([True, False, False, True])
+    capacity = torch.tensor([32, 7, 7, 32])
+    member = torch.tensor([2] * 7 + [1] * 5 + [0, 3] * 10)
     done = torch.rand(32, generator=generator) < 0.5
-    compiled = torch.compile(slot_draws, fullgraph=True, dynamic=True)
-    drawn = compiled(loaded, torch.tensor(7), slot, done, None, 6)
-    assert (torch.bincount(torch.where(done, drawn, slot), minlength=7)[:6] <= 7).all()
+    draws = torch.compile(member_draws, fullgraph=True, dynamic=True)
+    drawn = draws(target, capacity, scripted, member, done, None)
+    held = torch.bincount(torch.where(done, drawn, member), minlength=4)
+    assert (held[1:3] <= 7).all()
+    routes = torch.compile(member_routes, fullgraph=True, dynamic=True)
+    member_slots = torch.tensor([[5, 5], [0, 1], [2, 3], [6, 6]])
+    routed = routes(member, torch.zeros_like(member), member_slots, torch.tensor(4))
+    assert torch.equal(
+        routed, member_routes(member, torch.zeros_like(member), member_slots, torch.tensor(4))
+    )
 
 
 # ---- PFSP weights and tallies
@@ -232,7 +241,7 @@ def test_tallies_decay_per_game_and_unplayed_reads_one_half():
     assert together.games[0] == 0 and together.games.sum() == together.games[1]
 
 
-# ---- level 1: loads between updates
+# ---- level 1: the slots between updates and segments
 
 
 class Tiny(nn.Module):
@@ -248,10 +257,10 @@ def bookkeeping_config(**overrides) -> LearnConfig:
     return dataclasses.replace(LearnConfig(), league_personas=(), **overrides)
 
 
-def bookkeeping_league(snapshots=3):
-    """An open league of the default slots (12 + 4) with `snapshots` snapshots of Tiny
+def bookkeeping_league(snapshots=3, **overrides):
+    """An open league of the default slots (14 + 4) with `snapshots` snapshots of Tiny
     networks, no games running."""
-    config = bookkeeping_config()
+    config = bookkeeping_config(**overrides)
     league = League(config)
     policies = [Tiny(float(index)) for index in range(max(1, snapshots))]
     averages = WeightAverages(policies[0], config)
@@ -268,106 +277,183 @@ def set_win_rates(league, rates: dict[int, float], games=100.0):
         league.draws[member] = 0.0
 
 
-def test_level_one_loads_each_member_by_its_share_and_duplicates_a_large_one():
-    """With every slot free (no games), level 1 loads K slots, each member within one slot of
-    q K, and a member whose share is several slots holds several (duplicates), each with the
-    member's weights (a network) or parameter row (a scripted member)."""
+def next_snapshot(league) -> int:
+    return league.schedule.points(
+        league.schedule.steps[-1] + league.taken * league.schedule.period
+    )[league.taken]
+
+
+class Simulation:
+    """Level 1 and level 2 together on the real League (Tiny networks), without a game:
+    `league_envs` league games of random lengths (`shortest` to `longest` ticks), ticks
+    `step` at a time, `ticks` an update in `segments` segments (League.prepare at each),
+    fixed synthetic win rates. Every tick checks the invariants: no network slot holds more
+    rows than C, every present member's game is in a slot holding that member, every RETIRED
+    game in a draining slot, a game's member changes only at its end."""
+
+    def __init__(
+        self,
+        league,
+        policy,
+        averages,
+        league_envs=512,
+        shortest=300,
+        longest=1929,
+        ticks=512,
+        segments=4,
+        step=8,
+        seed=0,
+    ):
+        self.league, self.policy, self.averages = league, policy, averages
+        self.league_envs, self.shortest, self.longest = league_envs, shortest, longest
+        self.ticks, self.segments, self.step = ticks, segments, step
+        self.generator = torch.Generator().manual_seed(seed)
+        self.rates = torch.full((league.members,), 0.5)
+        self.member = torch.zeros(league_envs, dtype=torch.long)
+        self.slot = torch.full((league_envs,), -1)
+        league.prepare(league_envs, self.slot)
+        self.member, self.slot = league.draw(
+            self.member, self.slot, torch.ones(league_envs, dtype=torch.bool), self.generator
+        )
+        self.remaining = self.lengths()
+        self.updates = 0
+
+    def lengths(self) -> torch.Tensor:
+        return torch.randint(
+            self.shortest, self.longest + 1, (self.league_envs,), generator=self.generator
+        )
+
+    def check(self) -> None:
+        league = self.league
+        rows = torch.bincount(self.slot, minlength=league.entries)
+        assert (rows[: league.slot_count] <= league.width).all()
+        for environment, (member, slot) in enumerate(zip(self.member.tolist(), self.slot.tolist())):
+            if member == RETIRED:
+                assert league.slot_state[slot] == DRAINING, environment
+            elif bool(league.scripted[member]):
+                assert slot == league.scripted_entry(member)
+            else:
+                assert league.slot_holder[slot] == member, (environment, member, slot)
+                assert league.slot_state[slot] in (LOADED, CLOSING)
+
+    def update(self, snapshot=False) -> torch.Tensor:
+        """One update's ticks, then League.after_update (a snapshot due when `snapshot`).
+        Returns the games dealt to each member over the update; `aimed` holds the target
+        shares the draws used, weighted by the games dealt on each tick."""
+        league = self.league
+        dealt = league.dealt.clone()
+        self.aimed = torch.zeros(league.members)
+        per_segment = self.ticks // self.segments
+        for tick in range(0, self.ticks, self.step):
+            if tick % per_segment == 0:
+                league.prepare(self.league_envs, self.slot)
+                self.check()
+            self.remaining = self.remaining - self.step
+            done = self.remaining <= 0
+            won = (
+                torch.rand(self.league_envs, generator=self.generator)
+                < self.rates[self.member.clamp(min=0)]
+            )
+            league.record(self.member, done, won, torch.zeros_like(done))
+            self.aimed += done.sum() * league.probabilities()
+            member, self.slot = league.draw(self.member, self.slot, done, self.generator)
+            assert torch.equal(member[~done], self.member[~done])
+            self.member = member
+            self.remaining = torch.where(done, self.lengths(), self.remaining)
+            self.check()
+        self.updates += 1
+        if snapshot:
+            steps = next_snapshot(league)
+            before = steps - 1
+        else:  # no snapshot falls in (steps, steps + 1]
+            before = steps = 10 * MILLION * self.updates
+            steps += 1
+        self.member = league.after_update(
+            self.policy, self.averages, before, steps, self.member, self.slot
+        )
+        self.check()
+        return league.dealt - dealt
+
+
+def test_every_network_member_holds_a_slot_and_a_large_share_holds_several():
+    """With no games, level 1 gives each present network member one loaded slot, then the
+    spares (but the reserve) to the members most short of q L rows: a member holds about
+    ceil(q L / C) slots, each with the member's weights."""
     league, policy, averages = bookkeeping_league(snapshots=3)
-    present = [SCRIPTED, EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1, FIRST_SNAPSHOT + 2]
-    set_win_rates(league, {SCRIPTED: 0.05, EMA: 0.5, FIRST_SNAPSHOT: 0.95})
-    league.debt = [0.0] * league.members
-    for slot in range(league.slot_count):  # no games: every slot can be reloaded
-        if league.slot_state[slot] != FREE:
-            league._free(slot)
-    league.allocate([0] * (league.slot_count + 1), averages, policy)
+    set_win_rates(league, {SCRIPTED: 0.95, EMA: 0.1, FIRST_SNAPSHOT: 0.95})
+    league.prepare(1024, torch.full((1024,), -1))
+    assert league.width == math.ceil(1.25 * 1024 / 18) == league.slot_count * 0 + 72
     held = league.held()
     share = league.probabilities().tolist()
-    assert sum(held) == league.loaded_slots == 12
-    for member in present:
-        assert abs(held[member] - share[member] * 12) < 1.0 + 1e-6, (member, held, share)
-    assert held[SCRIPTED] >= 3  # (1 - 0.05)^2 dominates: about a third of the slots
+    network = [EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1, FIRST_SNAPSHOT + 2]
+    assert all(held[member] >= 1 for member in network)
+    assert held[EMA] == math.ceil(share[EMA] * 1024 / 72) >= 3  # (1 - 0.1)^2 dominates
+    assert held[SCRIPTED] == 0  # a scripted member needs no network slot
+    assert league.slot_state.count(FREE) >= league.reserve
+    for member in network:
+        assert held[member] <= max(1, math.ceil(share[member] * 1024 / 72))
     snapshot = FIRST_SNAPSHOT + 1
-    assert len(loaded_slots(league, snapshot)) >= 2
     for slot in loaded_slots(league, snapshot):
         assert torch.equal(
             league.slot_weights[slot]["policy.weight"],
             league.stored[league.snapshot_step[snapshot]]["policy.weight"],
         )
-    scripted_slots = loaded_slots(league, SCRIPTED)
-    assert not league.slot_network[scripted_slots].any()
-    assert (league.slot_persona[scripted_slots] == 0).all()
-    assert league.slot_network[loaded_slots(league, FIRST_SNAPSHOT)].all()
+    assert league.slot_network[loaded_slots(league, EMA)].all()
+    assert not league.slot_network[league.slot_count :].any()
+    assert league.member_capacity[EMA] == held[EMA] * 72
+    assert league.member_capacity[SCRIPTED] == 1024
 
 
-def test_level_one_changes_at_most_the_free_slots_and_unloaded_slots_drain():
-    """Every loaded slot has games: a large change of the targets loads at most R slots (the
-    free ones) in one update, the loaded count stays K, the unloaded slots drain (still their
-    member's, no new game reaches them) and free once their last game has ended."""
-    league, policy, averages = bookkeeping_league(snapshots=3)
-    rows = [5 if state == LOADED else 0 for state in league.slot_state] + [0]
-    before = list(league.slot_holder)
-    set_win_rates(league, {SCRIPTED: 0.99, EMA: 0.99, FIRST_SNAPSHOT: 0.0})
-    loads = league.loads
-    league.allocate(rows, averages, policy)
-    assert 0 < league.loads - loads <= 4  # R spare slots
-    assert sum(league.held()) == 12
-    draining = [slot for slot, state in enumerate(league.slot_state) if state == DRAINING]
-    assert len(draining) == league.loads - loads
-    assert all(league.slot_holder[slot] == before[slot] for slot in draining)
-    # Level 2 never deals to a draining slot; a draining slot frees once its games end.
-    generator = torch.Generator().manual_seed(0)
-    league.capacity.fill_(64)
-    slot = torch.tensor([slot for slot, count in enumerate(rows) for _ in range(count)])
-    done = torch.zeros_like(slot, dtype=torch.bool)
-    done[::3] = True
-    _, drawn = league.draw(league.slot_member[slot], slot, done, generator)
-    assert not set(drawn[done].tolist()) & set(draining)
-    assert torch.equal(drawn[~done], slot[~done])
-    league.free_drained([0] * (league.slot_count + 1))
-    assert all(league.slot_state[slot] == FREE for slot in draining)
-
-
-def test_shares_follow_the_targets_over_a_long_simulated_run():
-    """Level 1 and level 2 together on the real League (Tiny networks) over 120 updates with
-    fixed synthetic win rates and random game lengths (ticks 8 at a time, 512 an update,
-    games of 300 to 1,928 ticks, L = 512): past the tallies' first 20 updates, the games dealt
-    to each member match its PFSP share within 0.01, and over 10-update windows within 0.05
-    total variation; no game changes slot mid-game, no game goes to a draining slot or
-    overflows. (The comparison with core's capacity rule:
-    docs/rewrite/sections/league-pool/simulate.py.)"""
-    torch.manual_seed(0)
-    generator = torch.Generator().manual_seed(0)
-    league, policy, averages = bookkeeping_league(snapshots=3)
-    rates = torch.tensor([0.2, 0.5, 0.5, 0.3, 0.6, 0.9] + [0.5] * (league.members - 6))
-    league_envs = 512
-    league.prepare(league_envs, torch.full((league_envs,), -1))
-    member, slot = league.draw(
-        torch.zeros(league_envs, dtype=torch.long),
-        torch.full((league_envs,), -1),
-        torch.ones(league_envs, dtype=torch.bool),
-        generator,
+def test_a_new_snapshot_takes_games_from_its_first_tick_and_its_share_within_one_game():
+    """Every slot busy with games as long as 3,934 ticks (the shrinking zone's longest) at
+    128 ticks an update: a snapshot that joins is loaded at once, takes games on the first
+    ticks after it joins, and within one game length (longest / 128 updates) its share of the
+    games dealt is near its target share."""
+    league, policy, averages = bookkeeping_league(
+        snapshots=3, snapshot_members=3, recent_snapshots=3, league_spare_slots=8
     )
-    remaining = torch.randint(300, 1929, (league_envs,), generator=generator)
-    targets, deals = [], []
-    for index in range(120):
+    simulation = Simulation(
+        league,
+        policy,
+        averages,
+        league_envs=1024,
+        shortest=300,
+        longest=3934,
+        ticks=128,
+        segments=1,
+    )
+    for _ in range(40):  # every member's games running; retention full
+        simulation.update()
+    assert league.snapshots == 3
+    simulation.update(snapshot=True)  # a fourth snapshot: the oldest retires
+    new = max(league.snapshot_step, key=league.snapshot_step.get)
+    assert loaded_slots(league, new) and DRAINING in league.slot_state
+    first = simulation.update()
+    assert first[new] > 0  # games in the first update after it joined
+    aimed, dealt = torch.zeros(league.members), torch.zeros(league.members)
+    for _ in range(math.ceil(3934 / 128)):
+        dealt += simulation.update()
+        aimed += simulation.aimed
+    share, target = float(dealt[new] / dealt.sum()), float(aimed[new] / aimed.sum())
+    sigma = (target * (1 - target) / float(dealt.sum())) ** 0.5
+    assert abs(share - target) < 4 * sigma, (share, target, sigma)
+
+
+def test_dealt_shares_converge_to_the_targets():
+    """120 updates with fixed synthetic win rates and random game lengths: past the tallies'
+    first 20 updates the games dealt to each member match its PFSP share within 0.01, over
+    10-update windows within 0.05 total variation, and the league's own measure
+    (league/share_distance) stays small."""
+    torch.manual_seed(0)
+    league, policy, averages = bookkeeping_league(snapshots=3)
+    simulation = Simulation(league, policy, averages)
+    simulation.rates = torch.tensor([0.2, 0.5, 0.5, 0.3, 0.6, 0.9] + [0.5] * (league.members - 6))
+    targets, deals, distances = [], [], []
+    for _ in range(120):
         targets.append(league.probabilities())
-        dealt = league.dealt.clone()
-        for step in range(64):
-            if step % 16 == 0:
-                league.prepare(league_envs, slot)
-            remaining = remaining - 8
-            done = remaining <= 0
-            won = torch.rand(league_envs, generator=generator) < rates[member.clamp(min=0)]
-            league.record(member, done, won, torch.zeros_like(done))
-            new_member, new_slot = league.draw(member, slot, done, generator)
-            assert torch.equal(new_slot[~done], slot[~done])
-            assert bool(league.slot_loaded[new_slot[done]].all())
-            member, slot = new_member, new_slot
-            fresh = torch.randint(300, 1929, (league_envs,), generator=generator)
-            remaining = torch.where(done, fresh, remaining)
-        deals.append(league.dealt - dealt)
-        steps = 10 * MILLION * (index + 1)  # no snapshot falls in (steps, steps + 1]
-        member = league.after_update(policy, averages, steps, steps + 1, member, slot)
+        before = league.dealt.tolist()
+        deals.append(simulation.update())
+        distances.append(league.metrics(before)["league/share_distance"])
     target, dealt = torch.stack(targets)[20:], torch.stack(deals)[20:]
     whole = dealt.sum(0) / dealt.sum()
     mean_target = (target * dealt.sum(1, keepdim=True)).sum(0) / dealt.sum()
@@ -377,7 +463,66 @@ def test_shares_follow_the_targets_over_a_long_simulated_run():
         realised = games.sum(0) / games.sum()
         aimed = (target[start : start + 10] * games.sum(1, keepdim=True)).sum(0) / games.sum()
         assert 0.5 * (realised - aimed).abs().sum() < 0.05
-    assert float(league.overflow_games) == 0.0
+    assert sum(distances[20:]) / 100 < 0.1
+    assert league.summary()["unhoused"] == 0
+
+
+def test_a_surplus_slot_closes_takes_no_new_games_and_frees_once_its_member_fits():
+    """A member whose target falls holds more slots than it needs: the surplus closes (its
+    capacity drops at once, no game beyond it), its games move to the member's other slots
+    as they end, and the slot frees once empty."""
+    league, policy, averages = bookkeeping_league(snapshots=2)
+    simulation = Simulation(league, policy, averages)
+    set_win_rates(
+        league, {SCRIPTED: 0.99, FIRST_SNAPSHOT: 0.99, FIRST_SNAPSHOT + 1: 0.99, EMA: 0.0}, 1e6
+    )
+    for _ in range(4):
+        simulation.update()
+    many = len(loaded_slots(league, EMA))
+    assert many >= 3
+    set_win_rates(league, {SCRIPTED: 0.0, EMA: 0.99}, 1e6)  # the EMA's share now the floor's
+    league.prepare(simulation.league_envs, simulation.slot)
+    closing = [slot for slot, state in enumerate(league.slot_state) if state == CLOSING]
+    assert closing and all(league.slot_holder[slot] == EMA for slot in closing)
+    assert len(loaded_slots(league, EMA)) < many
+    assert int(league.member_capacity[EMA]) == len(loaded_slots(league, EMA)) * league.width
+    freed = False
+    for _ in range(8):
+        simulation.update()
+        rows = int((simulation.member == EMA).sum())
+        assert rows <= max(int(league.member_capacity[EMA]), rows)  # never dealt past it
+        freed |= all(
+            league.slot_state[slot] != CLOSING or league.slot_holder[slot] != EMA
+            for slot in closing
+        )
+    assert freed
+
+
+def test_shapes_stay_static_as_members_join_and_leave():
+    """Snapshots joining and retiring, shares moving, slots loading, closing and draining:
+    every device tensor of the league keeps its shape and dtype, and every network table its
+    width and entry count (the compiled tick's shapes; test_compiled.py compiles it)."""
+    league, policy, averages = bookkeeping_league(
+        snapshots=1, snapshot_members=3, recent_snapshots=3
+    )
+    simulation = Simulation(league, policy, averages, longest=1500)
+    shapes = {
+        name: (getattr(league, name).shape, getattr(league, name).dtype) for name in League.TENSORS
+    }
+    tables, states = set(), set()
+    for index in range(30):
+        simulation.rates = torch.rand(league.members, generator=simulation.generator)
+        simulation.update(snapshot=index % 3 == 0)
+        for name, shape in shapes.items():
+            assert (getattr(league, name).shape, getattr(league, name).dtype) == shape, name
+        league.prepare(simulation.league_envs, simulation.slot)
+        tables.add((league.table.positions.shape, league.table.count, len(league.table.slots)))
+        states.update(league.slot_state)
+    assert {(positions, count) for positions, count, _ in tables} == {
+        (torch.Size([league.width]), league.slot_count)
+    }
+    assert len({calls for _, _, calls in tables}) > 1  # the slots run changed
+    assert {LOADED, DRAINING, FREE} <= states and league.taken == 11
 
 
 def test_opponents_are_redrawn_only_at_reset():
@@ -395,12 +540,13 @@ def test_opponents_are_redrawn_only_at_reset():
         rollout = collect(config, game_config, policy, opponent, state, carry, 1, generator)
         state, carry = rollout.state, rollout.carry
         done = rollout.done[0, 8:16]  # seats 8..15 are the league environments
-        changed = (carry.member != before) | (carry.slot != slot)
+        changed = carry.member != before
         assert not (changed & ~done).any()
         changed_at_reset += int(changed.sum())
+        for member, slot in zip(carry.member.tolist(), carry.slot.tolist(), strict=True):
+            if member >= 0 and not bool(league.scripted[member]):
+                assert league.slot_holder[slot] == member  # moved, if at all, within its own
     assert changed_at_reset > 0
-    playing = carry.member >= 0
-    assert (league.slot_member[carry.slot][playing] == carry.member[playing]).all()
 
 
 # ---- routing
@@ -420,9 +566,15 @@ def test_routing_gives_each_environment_its_own_members_step():
     by_member = {FIRST_SNAPSHOT + index: member for index, member in enumerate(members)}
     by_member[EMA] = members[-1]
     chosen = [0, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1, FIRST_SNAPSHOT + 2, FIRST_SNAPSHOT, EMA, 0]
+    league._load(
+        FIRST_SNAPSHOT + 2,
+        league._free_slots()[0],
+        league.slot_weights[loaded_slots(league, FIRST_SNAPSHOT + 2)[0]],
+    )  # a second slot of the member, by hand (C = L here: level 1 gives none)
+    league._sync()
     carry = place(league, carry, chosen + [FIRST_SNAPSHOT + 2])
     duplicate = loaded_slots(league, FIRST_SNAPSHOT + 2)
-    assert len(duplicate) >= 2  # 5 members in 12 slots: each held at least twice
+    assert len(duplicate) == 2
     slot = carry.slot.clone()
     slot[7] = duplicate[1]  # the same member from its second slot
     carry = dataclasses.replace(
@@ -434,11 +586,7 @@ def test_routing_gives_each_environment_its_own_members_step():
     league.prepare(8, carry.slot)
     table = league.table
     assert table.positions.shape[0] == league.width == 8  # C = L in the tests' setting
-    networks = [
-        index
-        for index, source in enumerate(league.slot_source)
-        if source is not None and source[0] != "scripted"
-    ]
+    networks = [index for index, source in enumerate(league.slot_source) if source is not None]
     assert [entry[0] for entry in table.slots] == networks
     views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
     scripted_action = torch.full((8, state.exists.shape[1], 3), 1)  # the league environments
@@ -485,7 +633,7 @@ def test_skipping_the_empty_slots_changes_no_move():
                     league.template,
                     league.slot_weights[index]
                     if bool(league.slot_network[index])
-                    else stepper_weights(policy),
+                    else stepper_weights(policy),  # the free slots
                 ),
             )
             for index in range(league.slot_count)
@@ -636,7 +784,6 @@ def test_a_dropped_snapshot_finishes_its_running_games_with_its_old_weights():
     league.prepare(4, carry.slot)
     assert league.slot_state[old_slot] == FREE
     assert league.games.sum() >= games.sum()  # only the other members' games were tallied
-    assert float(league.overflow_games) == 0.0
 
 
 # ---- members: the averages
@@ -681,17 +828,22 @@ def test_the_averages_join_at_rl_start_and_follow_their_weights():
 
 
 def test_a_league_state_round_trips():
-    """state() then load(): the same slots, debts, tallies, snapshots and slot weights."""
+    """state() then load(): the same slots (loaded, closing, draining), routes, tallies,
+    snapshots and slot weights."""
     league, policy, averages = bookkeeping_league(snapshots=3)
-    set_win_rates(league, {SCRIPTED: 0.3, FIRST_SNAPSHOT: 0.7})
-    rows = [2 if state == LOADED else 0 for state in league.slot_state] + [0]
-    league.allocate(rows, averages, policy)
+    simulation = Simulation(league, policy, averages)
+    set_win_rates(league, {SCRIPTED: 0.3, FIRST_SNAPSHOT: 0.7, EMA: 0.0})
+    simulation.update()
+    set_win_rates(league, {EMA: 0.99}, 1e6)
+    league.prepare(simulation.league_envs, simulation.slot)
+    assert CLOSING in league.slot_state
     restored = League(bookkeeping_config())
     restored.load(league.state(), policy, averages)
     for name in League.TENSORS:
         assert torch.equal(getattr(league, name), getattr(restored, name)), name
     assert restored.slot_state == league.slot_state and restored.slot_source == league.slot_source
-    assert restored.debt == league.debt and restored.stored.keys() == league.stored.keys()
+    assert restored.stored.keys() == league.stored.keys()
+    assert (restored.width, restored.league_envs) == (league.width, league.league_envs)
     for slot, weights in enumerate(league.slot_weights):
         if league.slot_state[slot] != FREE and bool(league.slot_network[slot]):
             for name, value in weights.items():

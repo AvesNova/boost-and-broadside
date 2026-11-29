@@ -37,8 +37,9 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   teacher's agreement, the critic's fit and calibration, the heads in game units,
   representation health, the update sizes, the training games' statistics.
 - `weights.py`: `WeightAverages` (EMA and uniform), checkpoints.
-- `pool.py`: `League` (the pool of members and tallies, level 1 `allocate`, level 2 `draw` /
-  `slot_draws`, draining slots, the persona parameter table), `SnapshotSchedule`, `retained`.
+- `pool.py`: `League` (the pool of members and tallies, every member resident: level 1
+  `allocate` of the network slots, level 2 `draw` / `member_draws` / `member_routes`, closing
+  and draining slots, the persona parameter table), `SnapshotSchedule`, `retained`.
 - `rewards.py`: v2's reward levels (those that train, `LearnConfig.level_names`) and the damage
   ledger.
 - `compiled.py`: `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
@@ -107,7 +108,21 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   advantages summed over levels and divided by their standard deviation, mean kept.
 - **Loss coefficients** (fixed, on scale-free terms): value 0.25 (0.05 until 2026-11-28: author, literature-loss-balance.md), next-state 0.1, hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the geometry heads (PROVISIONAL, 2026-11-28, for the
-  author) ship pairs 0.1, ship-field pairs 0.05, map edge 0.05.
+  author) ship pairs 0.1, ship-field pairs 0.05, map edge 0.05; the incoming-hit and damage
+  heads (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each.
+- **Incoming hit and damage** (queue item 25, author 2026-11-29; lean/model/NOTES.md): the
+  target's view of the step's hits, from the next-state record's last two columns (the
+  damage the ship took from bullets and from collisions; no new rollout record, the store
+  keeps the record float16). Both on the `observed` rows (alive at the step's start: the
+  step that kills a ship is a hit, no later tick needed, so no row is lost at a segment's
+  end), nats per observed row: the incoming class (none, bullet, collision) on every such
+  row, the damage's HL-Gauss cross-entropy summed over the rows with a hit (so each hit row
+  weighs as a row of any other per-ship head, and the term's size follows the hit rate; the
+  minibatch's hit count is not among the store's counts). Longer horizons (4, 16, 32 ticks)
+  are planned and would mask the rows whose horizon passes a segment's or episode's end.
+- **Fused heads** (item 25): the pair columns are one Linear and one batched target,
+  log-softmax and cross-entropy (`lean.model.geometry.support_targets`); `heads/pair` and
+  the gradient decomposition's `pair_<column>` parts are slices of one (C,) sum.
 - **Auxiliary rows** (author 2026-11-28): next-state, hit and the geometry heads train on the
   rows the seat sees (`observed`: its living ships and the enemies visible this tick; hidden
   enemies and dead ships masked). A next-state row also needs the ship alive and visible to
@@ -149,8 +164,12 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 
 ## The league
 
-Two levels (`pool.py`; a proposal in docs/rewrite/core-decisions.md "The two-level league"
-until the author decides; numbers in docs/rewrite/sections/league-pool/progress.md).
+Every member resident (`pool.py`; option 3, author 2026-11-29: the queue's item 24;
+docs/rewrite/sections/league-24-progress.md). Before it, level 1 loaded members into K = 12
+slots by their shares and an unloaded slot drained until its last game ended; with the
+shrinking zone a game lasts up to 3,934 ticks (31 updates at 1 x 128 ticks), so at 8,192
+environments all spares sat draining, new snapshots got no games and the mix froze (arm2,
+2026-11-29; the simulation below: total variation 0.6 to 0.7 between dealt and target).
 
 - Environments 0 to E/2 - 1 are self-play (two live seats); the rest are league games (one live
   seat); the live policy's games continue across updates.
@@ -161,26 +180,45 @@ until the author decides; numbers in docs/rewrite/sections/league-pool/progress.
   (`League.open`): the personas and the EMA join before the first deal, the uniform average
   once it holds an update, snapshots by the schedule. Tallies: AlphaStar's decaying games,
   wins, draws (0.99 a game, unplayed 0.5); targets PFSP (1 - p)^2 with the 1/8 uniform floor.
-- Level 1 (`allocate`, after every update, host side): K = 12 loaded slots, R = 4 spare. Each
-  member's target is q K slots; the rounding is carried as a debt from update to update (so the
-  long-run share is exact); one swap per free slot at most (unload the most served member's
-  slot with the fewest games, load the most short member), only while some member is short by
-  more than one slot against another. Duplicates allowed. A load copies weights into the
-  slot's own device buffers (graph inputs: no compile) or sets a scripted slot's parameter row.
-  An unloaded slot drains (takes no game, plays its running ones to the end, frees when empty);
-  a member dropped by retention unloads every slot (its games RETIRED, untallied). No game is
-  ever re-dealt.
-- Level 2 (`draw`, at a game's end, in the tick): uniform over the loaded slots with a free row
-  (C = ceil(1.25 L / K) = 107 at L 1,024): accepted within the free rows, one
-  redraw, then in slot order; past every free row the overflow slot (a capacity-free yardstick
-  slot; `overflow_games` counts, never seen in the simulations).
-- Compute: each network slot holding weights (loaded or draining) runs once on W = C rows
-  (`slot_actions`, one graph; empty slots skipped); scripted slots (yardstick, personas) take the
-  scripted call over the league environments with per-row parameters (`rollout.scripted_rows`:
-  the league side of a persona's game reads its row of `persona_table`, every other ship the
-  yardstick's), in both stages, so BC and RL share one scripted graph; `merge_league` takes the
-  network slots' rows from K + R entries. The EMA plays from RL's first tick, so the routing
+- Slots: a scripted member needs no network slot (its rows take the one scripted call with its
+  parameter row; one scripted entry each, no row limit). The networks have S = 2 +
+  snapshot_members + league_spare_slots = 14 + 4 = 18 slots of C = ceil(1.25 L / S) rows (72 at
+  L 1,024, 285 at L 4,096), fixed for the run: the total capacity stays 1.25 L, on more,
+  smaller calls. A slot is free, loaded, closing (its member's, no new rows, freed once empty)
+  or draining (a retired snapshot's games); a load copies weights into the slot's own device
+  buffers (graph inputs: no compile).
+- Level 2 (`draw`, at a game's end, in the tick): the member by its PFSP share (computed in the
+  tick from the tallies) among the members with a free row (capacity: loaded slots x C; L for
+  a scripted member): accepted within the free rows, one redraw, then the scripted members by
+  their shares. A member at its capacity is skipped, so its share is capped by its capacity and
+  the excess goes to the others by their shares. Then every present member's games are routed
+  over its slots by rank (row k in slot k // C, loaded slots first), every tick: the carry is
+  per environment, so a game moving between two slots of one member changes nothing.
+- Level 1 (`allocate`, at `open`, after every update and at every segment's start, host side):
+  each present network member holds a loaded slot (a new snapshot is loaded as it joins and
+  plays from its first tick; one slot kept free for it); the rest go one at a time to the
+  member most short of its share, q L - n C > 0, so a member holds about ceil(q L / C) slots
+  as far as the spares go; a member's surplus closes (its fewest-rows slots), a closing slot
+  it needs again reopens. A member dropped by retention stops at once; its slots with games
+  drain (RETIRED, untallied), the others free. No game is ever re-dealt. If no slot is free
+  for a new member, the most served member's surplus closes and the new one loads when it
+  frees (`unhoused`; 0 in every simulation).
+- Large shares (the choice, for the author): one slot is C = L / 14.4 rows, so a member with
+  more than about 0.07 of the games needs several (the uniform average's 0.19: 3). The spares
+  go to the most short first; when they run out the largest members are capped and their
+  excess spreads over the others. The simulation
+  (`docs/rewrite/sections/league-24/simulate.py`, 120 updates, synthetic win rates, games of
+  300 to 2,160 ticks plus a 5% tail to 3,934): total variation between dealt and target over
+  10-update windows 0.06 at 8,192 x 1 x 128 with 4 spares (0.04 with 8, 0.03 with 4 spares
+  and capacity factor 1.5), 0.03 at 2,048 x 4 x 128 (0.02 with 8 spares); the sampling noise
+  alone is 0.07 per update, about 0.02 per window. Core's: 0.7 and 0.3.
+- Compute: each network slot holding weights runs once on W = C rows (`slot_actions`, one
+  graph; free slots skipped); the merge takes S entries. Simulated network calls per tick
+  16 (core 13) and rows 1.13 L (core 1.34 L) at 2,048 x 4 x 128; 16 (core 9) and 1.13 L (0.92
+  L) at 8,192 x 1 x 128 with 4 spares. The EMA plays from RL's first tick, so the routing
   compiles there and never again (`test_the_league_tick_is_static_through_loads_unloads_and_duplicates`).
+- Checkpoints from before option 3 (K slots and debts) do not load (League.load says so; the
+  old config's `league_slots` is gone too).
 - Snapshots: v2's schedule (5, 10, ... 160M RL steps, then every 30M) and retention (newest 8,
   plus the nearest to each age 2^k back, at most 12).
 - Checkpoints: every 10M environment steps, `DIR/checkpoints/<stage>_<steps>.pt`, none deleted:
@@ -306,7 +344,9 @@ loss terms (names kept), every update logs (all defaults on):
   `kl/{flight,fire}`, `agreement/{fire,flight}` (fire above one half alike; flight top-1),
   `fire_probability/{teacher,student}`.
 - `heads/`: `next_state/<column>` and `pair/<target>` (nats per column), `hit/{predicted,
-  realised}_{enemy,team}`.
+  realised}_{enemy,team}`, `incoming/{predicted,realised}_{bullet,collision}` and
+  `incoming/base_rate_nats` (the log-loss of the measured class shares, the head's initial
+  prediction, against the `incoming` loss; item 25). Loss terms `incoming` and `damage`.
 - `optimiser/`: `clip_share` (steps whose norm exceeded the clip), `gradient_norm_max`,
   `parameter_norm/<module>`, `update_ratio/<module>` (|w after - w before| / |w before| over
   the update; one copy of the weights).
@@ -317,7 +357,10 @@ loss terms (names kept), every update logs (all defaults on):
   `draw_share`, `games_ended` per kind (self_play, league); the same for the league
   opponents' ships as `game/opponent/...`.
 - `league/` (RL): per present member by label `win_rate`, `target_share` (PFSP), `games`,
-  `slots`, `dealt_share` (since the last update), `snapshot_steps`; `sampling_entropy`.
+  `slots` (network members' loaded slots), `dealt_share` (since the last update),
+  `snapshot_steps`; `share_distance` (total variation between the dealt and target shares),
+  `sampling_entropy`. The update's line and W&B also log `closing`, `draining` and
+  `unhoused` (members without a slot).
 - `perf/`: `update_seconds`, `collect_seconds` (CUDA events on a GPU, read after the
   update's own host read), `learn_seconds`, `peak_allocated_update_gib`, and from nvidia-smi
   between updates `gpu_temperature_c`, `gpu_clock_mhz`, `gpu_power_w`.
@@ -328,7 +371,15 @@ update's first minibatch before its step, its own pair draw): `heads/next_state/
 <unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), `heads/pair/error/
 <target>_<unit>`, `heads/field/error/field_edge_m`, `heads/edge/error/map_edge_m` (decoded
 expectations against the targets; angles by circular mean, wrapped; units m, mps, mrad,
-mradps, store, points), `representation/{effective_rank,dormant_share,activation_rms}/
+mradps, store, points); since item 25 each geometry error has a `.../baseline/...` twin (the
+constant predictor of the rows: a linear or symlog column's weighted mean, an angle's median,
+per micro-batch), the pair columns and the field edge split `.../error/near/...` and
+`.../error/far/...` (pairs nearer than 600 m, about the 589 m gun range; fields whose edge is
+nearer than 500 m, inside included) with their baselines, the gun error near the nose
+`heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| under 0.1 rad), and the damage
+head `heads/damage/{error,baseline}/damage_points` (the hit rows; the baseline their mean
+damage). These are RATIO measures (numerator and denominator summed over the pass's
+micro-batches, then divided), `representation/{effective_rank,dormant_share,activation_rms}/
 block_<i>` (hooks on each block's last sublayer, live tokens, up to 4,096), and
 `perf/diagnostics_seconds`. The trainer prints a `detail` line per update (DETAIL in
 lean/train.py), a `diagnostics_json` line on the cadence, and a WARNING when a level's
@@ -342,12 +393,14 @@ All run the real game, scripted agent and model at tiny sizes (`tests/setting.py
 `test_recipe.py` (the teacher's compact record, its BC loss equal to the whole joint record's
 within float16 rounding, the scripted calls without the teacher and the weight-0 update, soft cross-entropy, BC ignores the advantages, the teacher
 term's decay and gate, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
-`test_train.py` (BC then RL, checkpoints, an exact resume with the league's slots and debts,
+`test_train.py` (BC then RL, checkpoints, an exact resume with the league's slots and routes,
 SIGTERM in a subprocess: the update finished, a checkpoint, exit 0, the resume equal to a run
 that never stopped, a second signal exits at once; W&B offline keeps one run id through a resume),
-`test_league.py` (level 2's slot draws, PFSP, level 1's loads and duplicates, drain, share
-tracking over a simulated run, personas per row, routing, state round trip, schedule and
-retention), `test_learn.py` (also the chunked live-policy step equals one call, the critic's
+`test_league.py` (level 2's member draws by share within capacity and the routes, PFSP,
+level 1's slots by share, a new snapshot dealt games on its first ticks and its share within
+one longest game, dealt shares converging to the targets, surplus slots closing, shapes
+static as members join and leave, drain, personas per row, routing, state round trip,
+schedule and retention), `test_learn.py` (also the chunked live-policy step equals one call, the critic's
 support built once), `test_hit_head.py`, `test_geometry.py` (sampling unbiased and exact at K >=
 c, distinct valid pairs, the upper triangle, the trained rows are the visible ships in a fogged
 rollout, the pair loss with every pair equals a direct sum of the game's targets),
@@ -359,7 +412,7 @@ run), `test_gradients.py` (shares sum to 1 and parts to their
 term, a zero-coefficient term has zero share, the training unchanged with the diagnostic on,
 the weighted terms sum to the loss, the trunk's parameters, BC applies the entropy bonus); slow, `test_compiled.py` (compiled collect and update, loss
 equal to eager, the league tick fullgraph, and static for the whole run: one compile at RL's
-start through loads, unloads, duplicates and a retention drop).
+start through loads, closings, several slots per member and a retention drop).
 
 ## Open
 
@@ -379,7 +432,8 @@ start through loads, unloads, duplicates and a retention drop).
 - The KL warning fired on every update after the first in the first BC check (3 updates, GPU,
   2026-11-23); if it fires routinely in a longer run, make 0.02 a stop checked after each epoch
   (for the author).
-- Steady loop speed with league networks playing (the two-level league) is not measured.
+- Steady loop speed with league networks playing is not measured (option 3: up to S = 18
+  network calls a tick of C rows).
 - Entropy stays on during the teacher phase (VPT dropped it there). The uniform average in BC
   includes the stage's early weights; the hand-off uses the EMA.
 - Checkpoints repeat the games in progress and Adam's moments (43 MB at smoke size).

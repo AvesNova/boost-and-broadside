@@ -294,7 +294,59 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
     assert {name: measured[name] for name in plain} == plain
     assert any(name.startswith("representation/effective_rank/") for name in measured)
     assert "heads/next_state/error/along_m" in measured
+    assert (
+        "heads/pair/baseline/range_m" in measured and "heads/edge/baseline/map_edge_m" in measured
+    )
+    assert "heads/incoming/base_rate_nats" in plain and "incoming" in plain and "damage" in plain
+    errors = {name: value for name, value in measured.items() if "/error/" in name}
+    errors |= {name: value for name, value in measured.items() if "/baseline/" in name}
+    assert all(math.isfinite(value) for value in errors.values()), errors
     assert "critic/explained_variance/outcome" in plain
     assert "policy/entropy/fire" in plain
     for module in on.modules():
         assert not module._forward_hooks and not module._forward_pre_hooks
+
+
+def test_baselines_and_splits_on_constructed_rows():
+    """Catches a baseline that is not the constant predictor of the rows (a linear column's
+    weighted mean, an angle's median, wrapped) or a split that mixes its groups: the RATIO
+    measures on hand-made rows, and `diagnose`'s ratio of the summed parts."""
+    linear = GeometryColumn("range", 31, 100.0, 0.0, 6700.0)
+    values = torch.tensor([100.0, 300.0, 1000.0, 2000.0])
+    weight = torch.tensor([1.0, 1.0, 2.0, 0.0])  # the last row does not count
+    deviation = d.baseline_deviation(linear, values, weight)
+    mean = (100.0 + 300.0 + 2000.0) / 4.0
+    assert torch.allclose(deviation, (values - mean).abs())
+    angle = GeometryColumn("gun_error", 31, 0.02, circular=True)
+    angles = torch.tensor([3.1, -3.1, 3.0, 0.5])
+    deviation = d.baseline_deviation(angle, angles, torch.ones(4))
+    assert torch.allclose(deviation, d.wrapped(angles - 0.5).abs())  # the median of the four
+    out = {}
+    error = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    near = torch.tensor([True, True, False, False])
+    groups = {"": torch.ones(4, dtype=torch.bool), "near": near, "far": ~near}
+    d.split_errors(out, "heads/pair", "range_m", linear, error, values, weight, groups)
+    ratio = out[f"{d.RATIO}heads/pair/error/near/range_m"]
+    assert ratio.tolist() == [3.0, 2.0]  # (1 + 2) over two rows
+    assert out[f"{d.RATIO}heads/pair/error/far/range_m"].tolist() == [6.0, 2.0]  # row 3 only
+    assert out[f"{d.RATIO}heads/pair/error/range_m"].tolist() == [9.0, 4.0]
+
+
+def test_the_incoming_measures_against_the_base_rate():
+    """Catches the incoming-hit measures off their rows or the base rate's log-loss off the
+    measured shares: predicted and realised bullet and collision shares and -log p(label)."""
+    log_prior = torch.log(torch.tensor([0.9, 0.08, 0.02]))
+    logits = log_prior.expand(4, 3)
+    label = torch.tensor([0, 1, 2, 1])
+    rows = torch.tensor([True, True, True, False])
+    out = d.incoming_measures(logits, label, rows, torch.tensor(3.0), log_prior)["heads/incoming"]
+    names = d.incoming_labels(("none", "bullet", "collision"))
+    assert names == (
+        "predicted_bullet",
+        "predicted_collision",
+        "realised_bullet",
+        "realised_collision",
+        "base_rate_nats",
+    )
+    expected = [0.08, 0.02, 1.0 / 3.0, 1.0 / 3.0, -(math.log(0.9 * 0.08 * 0.02)) / 3.0]
+    assert torch.allclose(out, torch.tensor(expected), atol=1e-6)

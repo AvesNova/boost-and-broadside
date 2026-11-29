@@ -241,7 +241,7 @@ def test_range_monitoring_flags_clamped_and_narrow_targets():
     config = LearnConfig(objective_levels=True)  # an objective level that paid nothing
     level = {name: config.level(name) for name in config.level_names}
     low, high = config.per_level(config.value_low), config.per_level(config.value_high)
-    centres = value_centres(config, ModelConfig().bins)
+    centres = value_centres(config, ModelConfig().value_bins)
     mask = torch.ones(8, 2, 3, dtype=torch.bool)
     reward = torch.zeros(8, 2, 3, len(level))
     for name in ("damage", "kill_death", "outcome"):

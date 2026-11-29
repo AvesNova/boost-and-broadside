@@ -82,12 +82,15 @@ class LearnConfig:
     # the current critic at every epoch (a streamed target pass over the rollout per epoch).
     targets_every_epoch: bool = False
     # The update's size, at parity with v2 (author 2026-11-23): `environments` x
-    # `segments_per_update` x `segment_ticks` environment ticks (2,048 x 4 x 128 = 1,048,576).
+    # `segments_per_update` x `segment_ticks` environment ticks (2,048 x 1 x 512 = 1,048,576).
+    # Arm 3 (author 2026-11-29): one 512-tick segment instead of 4 x 128, so the recurrence
+    # trains over 512 ticks (bullet awareness: who fired when, seconds back) with one stored
+    # start state per view instead of four; the league no longer depends on the shape (item 24).
     # A view is one seat's segment (1.5 seats per environment with half self-play: 12,288
     # views); `minibatches` split the views, one optimizer step each.
     environments: int = 2048
-    segments_per_update: int = 4
-    segment_ticks: int = 128
+    segments_per_update: int = 1
+    segment_ticks: int = 512
     minibatches: int = 32
     # Views per micro-batch: memory follows this, not the minibatch (gradients accumulate
     # over a minibatch's micro-batches; every loss term is divided by its whole-minibatch
@@ -96,8 +99,9 @@ class LearnConfig:
     # in its 32 MB L2; docs/rewrite/sections/training-review-2.md section 2): a whole BC update
     # 124.8 s at 64, 111.2 at 16, 107.4 at 8 (2026-11-28, speed-5-progress.md), peak 5.1 ->
     # 1.3 GiB. Below 8 the host's ~6 ms per micro-batch binds. Re-measure on another GPU
-    # (the 5090: 96 MB of L2, faster kernels, so the host binds at a larger size).
-    micro_batch_views: int = 8
+    # (the 5090: 96 MB of L2, faster kernels, so the host binds at a larger size). 2 at 512
+    # ticks (arm 3) keeps 8 x 128's rows per micro-batch (1,024 view-ticks).
+    micro_batch_views: int = 2
     # The rollout's large records in pinned host memory, streamed (lean.learn.store); False
     # keeps everything on the device. Ignored on the CPU.
     stream_rollout: bool = True
@@ -108,7 +112,9 @@ class LearnConfig:
     learning_rate: float = 3e-4
     warmup_steps: int = 2000
     adam_epsilon: float = 1e-5
-    gradient_clip: float = 1.0
+    # 3.0 (author 2026-11-29, arm 3; 1.0 before): at 1.0 the clip bound on 97-99% of RL steps
+    # (norms 1.4-2.7), acting as a normaliser; 3 cuts only the spikes.
+    gradient_clip: float = 3.0
     # Loss coefficients, fixed: every term is scale-free (the surrogate on normalised
     # advantages, every other term a cross-entropy or entropy in nats).
     # On the joint 42-way entropy, in both stages (author 2026-11-24, "on for the whole run,
@@ -116,8 +122,10 @@ class LearnConfig:
     entropy_coefficient: float = 0.003
     # 0.25 (author 2026-11-28 ~18:15; 0.05 before): the MuZero family's weight for a
     # categorical critic on a shared trunk (MuZero Reanalyse, Muesli, EfficientZero;
-    # docs/rewrite/literature-loss-balance.md item 2).
-    value_coefficient: float = 0.25
+    # docs/rewrite/literature-loss-balance.md item 2). 0.05 (author 2026-11-29, arm 3): in arm
+    # 2's RL the value term took 0.38 of the trunk gradient with the teacher on and 0.78 after,
+    # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23.
+    value_coefficient: float = 0.05
     next_state_coefficient: float = 0.1
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
     # The relative-geometry heads (lean.learn.geometry; off with ModelConfig.geometry_heads),
@@ -126,7 +134,15 @@ class LearnConfig:
     # column each).
     pair_coefficient: float = 0.1
     field_coefficient: float = 0.05
-    edge_coefficient: float = 0.05
+    # Map edge 0.02 (author 2026-11-29, arm 3; 0.05 before): 8% of the trunk gradient in arm
+    # 2 at 35 m error, a fraction of a bin.
+    edge_coefficient: float = 0.02
+    # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
+    # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
+    # the damage's cross-entropy is summed over the rows with a hit, so each such row weighs
+    # as a row of any other per-ship head).
+    incoming_coefficient: float = 0.05
+    damage_coefficient: float = 0.05
     # K: ship pairs and ship-field pairs sampled per view and tick (lean.learn.geometry; at or
     # above the pair count every pair trains). 4v4: 28 ship pairs, 80 ship-field pairs.
     pair_samples: int = 8
@@ -256,19 +272,17 @@ class LearnConfig:
     recent_snapshots: int = 8
     snapshot_history_from: int = 3
     snapshot_members: int = 12
-    # The two-level league (lean.learn.pool): K loaded slots take new games, R spare slots let
-    # level 1 load a member while an unloaded slot drains its running games (at most about 8
-    # updates at parity: a game lasts at most lean.game.core.longest_game_ticks, 3,934 ticks
-    # with the shrinking zone, plus a segment of 128; 4 with the old 1,800-tick clock). Each
-    # slot holds a member: a network's weights or a scripted agent's parameters; a member may
-    # hold several. Level 1 (between updates) sets each member's slots to its PFSP share of K
-    # (the rounding carried from update to update, so the long-run share is exact), at most
-    # one load per free slot; level 2 (each game's end) draws uniformly over the loaded slots
-    # with a free row.
-    league_slots: int = 12
+    # The league's slots (lean.learn.pool, option 3, author 2026-11-29): every member is
+    # resident, so a new one takes games at once and the mix follows the targets within about
+    # one average game. A scripted member needs no network slot (its rows take the scripted
+    # call); the networks have one slot per network member (the EMA, the uniform average,
+    # snapshot_members snapshots) plus league_spare_slots spares (a large share's extra slots,
+    # a retired snapshot's draining games, one kept free for a joining snapshot), each of
+    # C = ceil(league_capacity_factor * L / slots) rows, fixed for the run (the total
+    # capacity_factor * L). Level 2 draws each game's member at its start by the PFSP shares
+    # among the members with a free row; level 1 (between updates and segments) gives the
+    # spares to the members most short of q L rows.
     league_spare_slots: int = 4
-    # Each slot's row capacity C = ceil(league_capacity_factor * L / league_slots), fixed for
-    # the run: every network slot runs on C rows.
     league_capacity_factor: float = 1.25
     # The scripted personas in the league from RL's start, each (label, ((row, value), ...)):
     # named points of the scripted agent's parameters (lean.scripted.PARAMETERS; rows not

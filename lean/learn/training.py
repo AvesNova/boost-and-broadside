@@ -16,10 +16,13 @@ from lean.learn.diagnostics import (
     TEACHER_NAMES,
     critic_metrics,
     critic_sums,
+    damage_errors,
     diagnose,
     factor_measures,
     group_norms,
     hit_measures,
+    incoming_labels,
+    incoming_measures,
     masked_mean_vector,
     next_state_errors,
     parameter_groups,
@@ -42,7 +45,8 @@ from lean.learn.returns import (
 from lean.learn.rollout import TEACHER_WIDTH, Rollout, own_slots, teacher_joint
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
-from lean.model.policy import next_state_cross_entropy
+from lean.model.geometry import support_cross_entropy
+from lean.model.policy import incoming_targets, next_state_cross_entropy
 from lean.model.value import decode_value, hl_gauss_targets
 
 # What each pass reads from the store besides the carry and the observation's per-tick fields
@@ -66,6 +70,8 @@ MEASURES = (
     "entropy",
     "next_state",
     "hit",
+    "incoming",
+    "damage",
     "pair",
     "field",
     "edge",
@@ -97,6 +103,8 @@ def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | N
         return tuple(column.name for column in policy.config.next_state_columns)
     if name == "heads/pair":
         return tuple(column.name for column in policy.config.pair_columns)
+    if name == "heads/incoming":
+        return incoming_labels(policy.config.incoming_classes)
     if name == "policy/usage/stick":
         return tuple(str(index) for index in range(STICKS))
     if name == "policy/usage/power":
@@ -249,7 +257,7 @@ def minibatch_loss(
     without the geometry heads), each in nats as their term."""
     own = observation.own
     observed = observed_rows(observation)
-    own_count, next_count, labelled_count = denominators[:3].clamp(min=1.0).unbind()
+    own_count, next_count, labelled_count, observed_count = denominators[:4].clamp(min=1.0).unbind()
     surrogate_weight, entropy_weight, teacher_weight = weights.unbind()
     geometry_heads = policy.config.geometry_heads
     query = ships = field_sample = None
@@ -293,13 +301,19 @@ def minibatch_loss(
     value_loss = masked_sum(cross_entropy, own) / (own_count * cross_entropy.shape[-1])
     extra["critic/value_loss"] = masked_mean_vector(cross_entropy.detach(), own, own_count)
 
-    if next_state.shape[:-1] != next_target.shape:
+    model = policy.config
+    if (
+        next_state.shape[:-2] != next_target.shape[:-1]
+        or next_target.shape[-1] != model.next_state_record_size
+    ):
         raise ValueError(
-            f"next-state head gives {tuple(next_state.shape)}, the recorded target is "
-            f"{tuple(next_target.shape)}"
+            f"next-state head gives {tuple(next_state.shape)} (record of "
+            f"{model.next_state_record_size} columns), the record is {tuple(next_target.shape)}"
         )
+    incoming_label, damage_target = incoming_targets(model, next_target)
+    next_target = next_target[..., : model.next_state_size].float()
     next_cross_entropy = next_state_cross_entropy(
-        policy.config, next_state, next_target, policy.next_state_centres, policy.next_state_knees
+        model, next_state, next_target, policy.next_state_centres, policy.next_state_knees
     )
     next_state_loss = masked_sum(next_cross_entropy, next_valid) / (
         next_count * next_cross_entropy.shape[-1]
@@ -309,13 +323,38 @@ def minibatch_loss(
     )
 
     hit, labelled = hit_loss(hit_logits, hit_label, observed, labelled_count)
+    # The incoming-hit head and the damage head (the target's view): every observed row (alive
+    # at the step's start: its step is defined), nats per observed row; the damage's
+    # cross-entropy on the rows with a hit.
+    incoming_logits, damage_logits = outputs.incoming.float(), outputs.damage.float()
+    incoming = (
+        masked_sum(
+            -torch.log_softmax(incoming_logits, -1).gather(-1, incoming_label[..., None])[..., 0],
+            observed,
+        )
+        / observed_count
+    )
+    struck = observed & (incoming_label > 0)
+    damage_cross = support_cross_entropy(
+        damage_logits[..., None, :],
+        torch.where(struck, damage_target, 0.0)[..., None],
+        policy.support("damage"),
+        model.next_state_sigma,
+    )[..., 0]
+    damage = masked_sum(damage_cross, struck) / observed_count
     with torch.no_grad():
         extra.update(hit_measures(hit_logits, hit_label, labelled, labelled_count))
+        extra.update(
+            incoming_measures(
+                incoming_logits, incoming_label, observed, observed_count, policy.incoming_log_prior
+            )
+        )
     if errors:
         extra.update(next_state_errors(policy, next_state, next_target, next_valid, next_count))
+        extra.update(damage_errors(policy, damage_logits, damage_target, struck))
 
     pair = field = edge = torch.zeros((), device=logits.device)
-    pair_columns = []
+    pair_columns = None
     extra["heads/pair"] = torch.zeros(len(policy.config.pair_columns), device=logits.device)
     if geometry_heads:
         pair, field, edge, pair_columns, *error_measures = geometry_losses(
@@ -331,7 +370,7 @@ def minibatch_loss(
             errors=errors,
         )
         # nats per column (the parts sum to the pair loss, a mean over the columns)
-        extra["heads/pair"] = torch.stack(pair_columns).detach() * len(pair_columns)
+        extra["heads/pair"] = pair_columns.detach() * len(policy.config.pair_columns)
         if errors:
             extra.update(error_measures[0])
 
@@ -341,6 +380,8 @@ def minibatch_loss(
         - entropy_weight * entropy
         + config.next_state_coefficient * next_state_loss
         + config.hit_coefficient * hit
+        + config.incoming_coefficient * incoming
+        + config.damage_coefficient * damage
         + config.pair_coefficient * pair
         + config.field_coefficient * field
         + config.edge_coefficient * edge
@@ -354,6 +395,8 @@ def minibatch_loss(
             "entropy": entropy,
             "next_state": next_state_loss,
             "hit": hit,
+            "incoming": incoming,
+            "damage": damage,
             "pair": pair,
             "field": field,
             "edge": edge,
@@ -381,9 +424,11 @@ def minibatch_loss(
             next_cross_entropy[..., index], next_valid
         )
     terms["hit"] = config.hit_coefficient * hit
+    terms["incoming"] = config.incoming_coefficient * incoming
+    terms["damage"] = config.damage_coefficient * damage
     if geometry_heads:
-        for column, part in zip(policy.config.pair_columns, pair_columns, strict=True):
-            terms[f"pair_{column.name}"] = config.pair_coefficient * part
+        for index, column in enumerate(policy.config.pair_columns):
+            terms[f"pair_{column.name}"] = config.pair_coefficient * pair_columns[index]
         terms["field"] = config.field_coefficient * field
         terms["edge"] = config.edge_coefficient * edge
     return loss, measures, terms
@@ -407,7 +452,7 @@ def target_pass(
     targets, own rows) with the summed advantage's (sum |A|, rows) before scaling."""
     levels = len(config.level_names)
     advantage, target = store.targets(levels)
-    support = value_support(config, policy.config.bins, store.device)
+    support = value_support(config, policy.config.value_bins, store.device)
     discounts = to_device(torch.tensor(config.per_level(config.discounts)), store.device)
     lambdas = to_device(torch.tensor(config.per_level(config.gae_lambdas)), store.device)
     names = store.observation_names + TARGET_NAMES if values is not None else STORED_TARGET_NAMES
@@ -592,7 +637,7 @@ def update(
         weights = (1.0, config.entropy_coefficient, teacher_weight)
     device = store.device
     weights = to_device(torch.tensor(weights), device)
-    support = value_support(config, policy.config.bins, device)
+    support = value_support(config, policy.config.value_bins, device)
     views = store.views
     size = min(config.micro_batch_views, views)
 
