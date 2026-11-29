@@ -101,6 +101,8 @@ the batched call would save little: it is GPU-bound now (host 2.4 of 9.8 ms).
 
 - Micro-batch views (BC, update 1): 4 -> loss loop 108.1 s, 1 -> 100.7 s, against 100.4 s at
   2 (after the scan change). 2 stays.
+- Seat chunks of the live policy's step (LearnConfig.policy_step_chunks; league_tick.py, RL
+  at the cap, act alone): 4 -> 17.2 ms, 6 -> 15.5 ms, 8 -> 15.7 ms, 12 -> 16.7 ms. 6 stays.
 - Other attention forms (attention_bench.py, one call forward and backward at the
   micro-batch's 1,024 frames x 2 heads x 9 queries x 19 keys): memory-efficient SDPA 0.656 ms,
   FlexAttention with the frames packed along one sequence and a block-diagonal block mask

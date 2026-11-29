@@ -64,3 +64,6 @@ Rows in data/perf29/rows.jsonl.
   0.616 a call: not worth a change.
 - 01:08 GPU pinned-store test (the target pass's new staging size) passes; slow CPU tests of
   test_compiled and test_league running.
+- 01:17 slow tests: test_compiled + test_league in full on the CPU, 34 passed (10 min).
+- 01:20 seat chunks (RL at cap, act): 4 17.2 ms, 6 15.5, 8 15.7, 12 16.7: 6 stays. Done;
+  write-up in perf-29.md.
