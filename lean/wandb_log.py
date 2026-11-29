@@ -231,10 +231,10 @@ def update_record(
         "scripted_win_rate": win_rate,
         "league_members": league.present_count(),
         "snapshots": league.snapshots,
+        "closing": summary["closing"],
         "draining": summary["draining"],
-        "scripted_slots": summary["scripted_slots"],
+        "unhoused": summary["unhoused"],
         "scripted_dealt": summary["scripted_dealt"],
-        "overflow_games": summary["overflow_games"],
         "league_loads": summary["loads"],
         "steps_per_second": rate,
     }

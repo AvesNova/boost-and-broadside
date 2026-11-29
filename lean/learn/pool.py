@@ -1,6 +1,7 @@
-"""The league, in two levels: a pool of members with their tallies, the slots that play them
-(level 1 loads members into slots between updates), and each game's draw of a slot (level 2).
-Also v2's snapshot schedule and retention.
+"""The league: a pool of members with their tallies, every member resident (a network's
+weights in its slots, a scripted agent's parameters in its row), and each game's draw of its
+member at its own start (option 3, author 2026-11-29). Also v2's snapshot schedule and
+retention.
 
 The pool (host memory). Members have fixed indices (`League.kinds`): the yardstick scripted
 agent (member 0), the EMA and the uniform average of the live weights (lean.learn.weights),
@@ -18,36 +19,47 @@ shares are PFSP: (1 - floor) * (1 - p)^2 / sum + floor / present (AlphaStar's `s
 floor 1/8), over the members present. A game whose member left the pool (RETIRED) is not
 tallied.
 
-Slots. There are K + R of them (LearnConfig.league_slots, league_spare_slots) and an overflow
-slot. A slot is free, loaded (takes new games) or draining (takes none; its running games
-finish there). It holds a member: a network slot a copy of its weights on the device (weights
-are graph inputs, so a load is a copy and never a compile), a scripted slot the index of its
-parameter row (`persona_table`; row 0 the yardstick). A member may hold several slots.
+Slots. A scripted member needs no network: its games take the one scripted call over every
+league environment with its parameter row (`persona_table`, row 0 the yardstick), so it has
+one scripted slot entry (S + its row) and no row limit. The networks have S = 2 +
+snapshot_members + league_spare_slots network slots (the network members' cap plus spares),
+each with C = ceil(capacity_factor * L / S) rows (L the league environments), both fixed for
+the run: the total is capacity_factor * L as with the one-slot-per-share design before, on
+more, smaller calls. A network slot is free, loaded (counts towards its member's capacity),
+closing (its member's, takes no new rows; freed once empty) or draining (a member that left
+the pool: its RETIRED games finish there; freed once empty). A slot holds a copy of its
+member's weights on the device (graph inputs: a load is a copy, never a compile).
 
-Level 1 (`allocate`, between updates, host side): member m's target is q_m K slots (q the
-PFSP shares). Its debt d_m carries the rounding: v_m = d_m + q_m K - (slots it holds loaded);
-while a slot is free and some present member is short by more than one slot against another
-(v_u - v_o > 1), one slot of the most served member o (its loaded slot with the fewest rows)
-is unloaded and the most short member u is loaded into a free slot; then d = v. So each
-update changes at most as many slots as are free, the loaded slots always number K, and over
-many updates each member's slot share follows its target share (the debt stays bounded).
-An unloaded slot drains (a game lasts at most about 4 updates) and frees once its last game
-has ended (`free_drained`, at every segment's start and after every update). A member that
-leaves the pool (retention) unloads every slot it holds; its running games are RETIRED.
+Level 2 (`draw`, at every game's end, in the tick: no host reads): the game draws its member
+by the PFSP target shares among the members with a free row (member_draws: a member's
+capacity is its loaded slots times C; a scripted member's is L): one draw, accepted within
+the free rows (earlier environments first), a second for the rest, then the rest by the
+scripted members' shares (they never fill). A member at its capacity is skipped, so its share
+of the games is capped by its capacity and the excess spreads over the others by their
+shares. Then every game of a present member is routed over its slots (member_routes, every
+tick): its k-th row (in environment order) plays in the member's slot k // C, loaded slots
+first, then closing ones. The recurrent carry is per environment, so a game moving between two
+slots of one member (same weights) changes nothing; the routing packs each member's rows into
+its first slots, so a closing slot empties as soon as the member's rows fit the others.
 
-Level 2 (`draw`, at every game's end, in the tick: no host reads): the game draws uniformly
-over the loaded slots with a free row (capacity C = ceil(capacity_factor * L / K) per slot,
-fixed for the run): one draw, accepted within the free rows (earlier environments first), a
-second draw for the rest over the slots still free, then the free rows in slot order. So a
-member's share of games is about its share of the loaded slots. Only if no loaded slot has a
-free row does the game go to the overflow slot, a yardstick slot with no capacity
-(`overflow_games` counts them; it should stay 0).
+Level 1 (`allocate`, host side: at `open`, after every update and at every segment's start):
+every present network member holds at least one loaded slot (a new snapshot is loaded into a
+free slot as it joins, so it takes games from its first tick; one slot is kept free for it,
+`reserve`). The other slots go one at a time to the member with the most rows short, q L - n C
+(q its target share, n its slots), while some member is short: so a member holds about
+ceil(q L / C) slots, as many as the spares allow (a share 0.19 at C = L / 14.4 needs 3). A
+member with more loaded slots than that closes the surplus (its fewest-rows slots first; a
+closing slot it needs again reopens), and a short member takes free slots (a copy of its
+weights). A member that leaves the pool (retention) stops at once; its slots with games
+drain (the games RETIRED), the others free. If no slot is free for a new member (every spare
+held or draining), level 1 closes a surplus slot of the most served member and loads the new
+one when it frees (`unhoused` counts such members; with the reserve it should stay 0).
 
-The tick: each network slot holding weights (loaded or draining) runs once on W = C rows (one
-routing graph for every slot; empty slots skipped); every scripted slot's rows take the one
-scripted call over all ships with per-row parameters (lean.learn.rollout.scripted_rows); the
-merge takes K + R entries (a skipped slot's a zero filler no row reads). The shapes are fixed
-for the run, and the EMA is present from RL's first tick, so the routing compiles there once.
+The tick: each network slot holding weights (loaded, closing or draining) runs once on W = C
+rows (one routing graph for every slot; free slots skipped); the merge takes S entries (a
+skipped slot's a zero filler no row reads); the scripted members' rows take the scripted call
+(lean.learn.rollout.scripted_rows). The shapes are fixed for the run, and the EMA is present
+from RL's first tick, so the routing compiles there once.
 
 Snapshot schedule (`SnapshotSchedule`, v2's src/bnb/runtime/snapshots.py): v2's
 LEAGUE_SNAPSHOTS, 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 110, 130 and 160M environment
@@ -83,7 +95,7 @@ SCRIPTED_KIND, EMA_KIND, UNIFORM_KIND, SNAPSHOT_KIND, PERSONA_KIND = (
     "snapshot",
     "persona",
 )
-FREE, LOADED, DRAINING = "free", "loaded", "draining"
+FREE, LOADED, CLOSING, DRAINING = "free", "loaded", "closing", "draining"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -165,11 +177,11 @@ class NetworkTable:
     """One segment's network table (League.prepare): the network slots holding weights, each
     as (index, slot, parameters, buffers) with `index` the slot's int and `slot` the same as a
     0-d long tensor (a tensor, so that one compiled graph serves every slot); `positions` (W,)
-    arange of the rows a slot runs on (W = C, fixed for the run); `count` K + R, the merge's
+    arange of the rows a slot runs on (W = C, fixed for the run); `count` S, the merge's
     entries. `fillers` (built by the segment's first tick, lean.learn.rollout.network_actions):
     per slot not in `slots`, a zero action and carry shaped as a slot's output, so the merge
-    always takes K + R entries of the same shapes (one graph) though only the listed slots
-    run; no row reads a filler (the merge reads network slots only)."""
+    always takes S entries of the same shapes (one graph) though only the listed slots run; no
+    row reads a filler (the merge reads network slots only)."""
 
     slots: list[tuple[int, Tensor, dict[str, Tensor], dict[str, Tensor]]]
     positions: Tensor
@@ -182,18 +194,21 @@ class League:
 
     Device tensors read in the tick (no host reads there): `present` (members,) bool,
     `games`, `wins`, `draws` (members,) the tallies, `dealt` (members,) the games dealt to
-    each member (not decayed: the realised shares), `overflow_games` () the games dealt to
-    the overflow slot; per slot (K + R + 1, the overflow last) `slot_member` long,
-    `slot_loaded` bool (takes new games), `slot_network` bool (a network plays it),
-    `slot_persona` long (its scripted parameter row; 0 for networks); `capacity` () long (C,
-    set by the first `prepare`); `persona_table` (1 + personas, rows) float32 (row 0 the
-    yardstick; in the BC stage only row 0 plays).
+    each member (not decayed: the realised shares), `scripted` (members,) bool (the scripted
+    members), `member_capacity` (members,) long (the rows a member may hold: loaded slots
+    times C, L for a scripted member, 0 when absent), `member_slots` (members, S) long (a
+    member's slots in routing order, padded with its last; a scripted member's its scripted
+    entry); per slot entry (S network slots, then 1 + personas scripted ones) `slot_network`
+    bool (a network's weights are there) and `slot_persona` long (a scripted entry's
+    parameter row; 0 for the networks'); `capacity` () long (C, set by `prepare`);
+    `persona_table` (1 + personas, rows) float32 (row 0 the yardstick; in the BC stage only
+    row 0 plays).
 
-    Host side: `kinds`, `slot_state`, `slot_holder` (the member a slot holds, None when free),
-    `slot_source` (what its weights or parameters are: ("ema",), ("uniform",), ("snapshot",
-    steps), ("scripted", row)), `slot_weights` (device buffers, allocated once per slot and
-    reused), `debt` (per member), the snapshots' ordinals and steps, `stored` (snapshot steps
-    -> host weights).
+    Host side: `kinds`, per network slot `slot_state`, `slot_holder` (the member of a loaded
+    or closing slot, else None), `slot_source` (what its weights are: ("ema",), ("uniform",),
+    ("snapshot", steps); None when free), `slot_weights` (device buffers, allocated once per
+    slot and reused), the snapshots' ordinals and steps, `stored` (snapshot steps -> host
+    weights).
     """
 
     def __init__(self, config: LearnConfig, device=None):
@@ -219,11 +234,10 @@ class League:
             + [label for label, _ in self.personas]
         )
         self.members = len(self.kinds)
-        self.loaded_slots = config.league_slots
-        self.slot_count = config.league_slots + config.league_spare_slots
-        self.overflow = self.slot_count  # the overflow slot's index
-        if self.loaded_slots < 1:
-            raise ValueError("the league needs at least one slot")
+        self.network_members = [EMA, UNIFORM, *range(FIRST_SNAPSHOT, self.first_persona)]
+        self.slot_count = len(self.network_members) + config.league_spare_slots  # S
+        self.entries = self.slot_count + 1 + len(self.personas)  # with the scripted entries
+        self.reserve = 1  # network slots kept free for a joining member
         device = self.device
         self.present = torch.zeros(self.members, dtype=torch.bool, device=device)
         self.present[SCRIPTED] = True
@@ -231,33 +245,37 @@ class League:
         self.wins = torch.zeros(self.members, device=device)
         self.draws = torch.zeros(self.members, device=device)
         self.dealt = torch.zeros(self.members, device=device)
-        self.overflow_games = torch.zeros((), device=device)
-        entries = self.slot_count + 1
-        self.slot_member = torch.full((entries,), SCRIPTED, dtype=torch.long, device=device)
-        self.slot_loaded = torch.zeros(entries, dtype=torch.bool, device=device)
-        self.slot_network = torch.zeros(entries, dtype=torch.bool, device=device)
-        self.slot_persona = torch.zeros(entries, dtype=torch.long, device=device)
+        self.scripted = torch.tensor(
+            [kind in (SCRIPTED_KIND, PERSONA_KIND) for kind in self.kinds], device=device
+        )
+        self.member_capacity = torch.zeros(self.members, dtype=torch.long, device=device)
+        self.member_slots = torch.zeros(
+            self.members, self.slot_count, dtype=torch.long, device=device
+        )
+        self.slot_network = torch.zeros(self.entries, dtype=torch.bool, device=device)
+        self.slot_persona = torch.zeros(self.entries, dtype=torch.long, device=device)
+        self.slot_persona[self.slot_count :] = torch.arange(1 + len(self.personas))
         self.capacity = torch.zeros((), dtype=torch.long, device=device)
         # The scripted members' parameter rows, row 0 the yardstick: built for every stage (the
         # BC stage reads row 0 only), so both stages run one scripted graph.
         self.parameter_rows = persona_rows(self.personas)
         self.persona_table = self._persona_table(ScriptedConfig())
-        self.width = 0  # W = C, the slots' row capacity (prepare)
+        self.width = 0  # W = C, the network slots' row capacity (prepare)
+        self.league_envs = 0  # L (prepare)
         self.slot_state = [FREE] * self.slot_count
         self.slot_holder: list[int | None] = [None] * self.slot_count
         self.slot_source: list[tuple | None] = [None] * self.slot_count
         self.slot_weights: list[dict[str, Tensor] | None] = [None] * self.slot_count
-        self.debt = [0.0] * self.members
         self.snapshot_directory: Path | None = None  # where each snapshot is written once
         self.ordinal: dict[int, int] = {}  # snapshot member -> its ordinal (0 the first)
         self.snapshot_step: dict[int, int] = {}  # snapshot member -> its environment steps
         self.stored: dict[int, dict[str, Tensor]] = {}  # snapshot steps -> host weights
         self.taken = 0  # snapshots taken so far
-        self.loads = 0  # slot loads so far (level 1)
+        self.loads = 0  # network slot loads so far (level 1)
         self.opened = False
         self.template: Stepper | None = None  # the network the slots' weights fill
         self.table: NetworkTable | None = None
-        self.allocate([0] * (self.slot_count + 1))  # every loaded slot the yardstick
+        self._sync()
 
     # ---- members
 
@@ -290,25 +308,30 @@ class League:
         return pfsp(self.win_rates(), self.present, self.floor)
 
     def held(self) -> list[int]:
-        """Loaded slots per member (host)."""
+        """Loaded network slots per member (host)."""
         counts = [0] * self.members
         for slot, state in enumerate(self.slot_state):
             if state == LOADED:
                 counts[self.slot_holder[slot]] += 1
         return counts
 
+    def scripted_entry(self, member: int) -> int:
+        """A scripted member's slot entry: S + its parameter row."""
+        return self.slot_count + (0 if member == SCRIPTED else 1 + member - self.first_persona)
+
     # ---- level 2 and the tallies (in the tick: no host reads)
 
     def draw(self, member: Tensor, slot: Tensor, done: Tensor, generator) -> tuple[Tensor, Tensor]:
-        """New slots, and their members, for the league environments in `done` (L,) bool; the
-        rest keep `member` and `slot` (L,) long (a game never changes its slot: a draining
-        slot plays its games to the end). Level 2 (module docstring)."""
-        drawn = slot_draws(self.slot_loaded, self.capacity, slot, done, generator, self.slot_count)
-        new_member = self.slot_member.index_select(0, drawn)
-        counted = done.to(self.dealt.dtype)
-        self.dealt = self.dealt.index_add(0, new_member, counted)
-        self.overflow_games = self.overflow_games + (counted * (drawn == self.overflow)).sum()
-        return torch.where(done, new_member, member), torch.where(done, drawn, slot)
+        """New members for the league environments in `done` (L,) bool, drawn by the target
+        shares within the members' capacities (the rest keep `member` (L,) long), and every
+        present member's games routed over its slots (`slot` (L,) long kept only for RETIRED
+        games, which finish in their draining slots). Level 2 (module docstring)."""
+        drawn = member_draws(
+            self.probabilities(), self.member_capacity, self.scripted, member, done, generator
+        )
+        self.dealt = self.dealt.index_add(0, drawn, done.to(self.dealt.dtype))
+        new_member = torch.where(done, drawn, member)
+        return new_member, member_routes(new_member, slot, self.member_slots, self.capacity)
 
     def record(self, member: Tensor, finished: Tensor, won: Tensor, drawn: Tensor) -> None:
         """Add the league games that ended: member, finished, won, drawn are (L,) over the
@@ -332,25 +355,57 @@ class League:
     # ---- slots (host side)
 
     def slot_rows(self, slot: Tensor) -> list[int]:
-        """Rows (league environments) per slot, the overflow last, from the carry's `slot`
-        (L,): one host read."""
-        counts = torch.zeros(self.slot_count + 1, dtype=torch.long, device=slot.device)
+        """Rows (league environments) per slot entry (the S network slots, then the scripted
+        ones), from the carry's `slot` (L,): one host read."""
+        counts = torch.zeros(self.entries, dtype=torch.long, device=slot.device)
         counts.index_add_(0, slot.clamp(min=0), (slot >= 0).long())
         return counts.tolist()
 
-    def _sync(self, slot: int) -> None:
-        """The device entries of one slot from its host state."""
-        holder, source = self.slot_holder[slot], self.slot_source[slot]
-        network = source is not None and source[0] != "scripted"
-        self.slot_member[slot] = SCRIPTED if holder is None else holder
-        self.slot_loaded[slot] = self.slot_state[slot] == LOADED
-        self.slot_network[slot] = network
-        self.slot_persona[slot] = source[1] if source is not None and not network else 0
+    def listed(self, member: int) -> list[int]:
+        """A network member's slots in routing order: loaded, then closing, each by index."""
+        return [
+            slot
+            for state in (LOADED, CLOSING)
+            for slot in range(self.slot_count)
+            if self.slot_state[slot] == state and self.slot_holder[slot] == member
+        ]
+
+    def _loaded(self, member: int) -> list[int]:
+        return [
+            slot
+            for slot in range(self.slot_count)
+            if self.slot_state[slot] == LOADED and self.slot_holder[slot] == member
+        ]
+
+    def _free_slots(self) -> list[int]:
+        return [slot for slot in range(self.slot_count) if self.slot_state[slot] == FREE]
+
+    def _sync(self) -> None:
+        """The device tables (member_capacity, member_slots, slot_network) from the host
+        state, copied in place."""
+        present = self.present.tolist()
+        capacity = [0] * self.members
+        routes = [[0] * self.slot_count for _ in range(self.members)]
+        for member in range(self.members):
+            if self.kinds[member] in (SCRIPTED_KIND, PERSONA_KIND):
+                routes[member] = [self.scripted_entry(member)] * self.slot_count
+                capacity[member] = self.league_envs if present[member] else 0
+                continue
+            listed = self.listed(member)
+            if listed:
+                routes[member] = listed + [listed[-1]] * (self.slot_count - len(listed))
+            if present[member]:
+                capacity[member] = len(self._loaded(member)) * self.width
+        network = [state != FREE for state in self.slot_state]
+        network += [False] * (self.entries - self.slot_count)
+        self.member_capacity.copy_(torch.tensor(capacity))
+        self.member_slots.copy_(torch.tensor(routes))
+        self.slot_network.copy_(torch.tensor(network))
 
     def free_drained(self, rows: list[int]) -> None:
-        """Free the draining slots no game plays any more."""
+        """Free the closing and draining slots no game plays any more."""
         for slot in range(self.slot_count):
-            if self.slot_state[slot] == DRAINING and rows[slot] == 0:
+            if self.slot_state[slot] in (CLOSING, DRAINING) and rows[slot] == 0:
                 self._free(slot)
         self._collect_stored()
 
@@ -358,22 +413,9 @@ class League:
         self.slot_state[slot] = FREE
         self.slot_holder[slot] = None
         self.slot_source[slot] = None
-        self._sync(slot)
-
-    def _unload(self, slot: int, rows: list[int]) -> None:
-        """Stop a loaded slot taking games: it drains, or frees at once without games."""
-        if rows[slot] == 0:
-            self._free(slot)
-        else:
-            self.slot_state[slot] = DRAINING
-            self._sync(slot)
 
     def _source(self, member: int) -> tuple:
         kind = self.kinds[member]
-        if kind == SCRIPTED_KIND:
-            return ("scripted", 0)
-        if kind == PERSONA_KIND:
-            return ("scripted", 1 + member - self.first_persona)
         if kind == SNAPSHOT_KIND:
             return ("snapshot", self.snapshot_step[member])
         return (kind,)
@@ -388,74 +430,130 @@ class League:
         for name, value in weights.items():
             self.slot_weights[slot][name].copy_(value)
 
-    def _load(self, member: int, slot: int, averages, policy) -> None:
-        source = self._source(member)
-        if source[0] == "snapshot":
-            self._fill(slot, self.stored[source[1]])
-        elif source[0] != "scripted":
-            self._fill(slot, stepper_weights(policy, getattr(averages, source[0])))
+    def _load(self, member: int, slot: int, weights: dict[str, Tensor]) -> None:
+        self._fill(slot, weights)
         self.slot_state[slot] = LOADED
         self.slot_holder[slot] = member
-        self.slot_source[slot] = source
+        self.slot_source[slot] = self._source(member)
         self.loads += 1
-        self._sync(slot)
+
+    def _weights(self, member: int, averages, policy) -> dict[str, Tensor] | None:
+        """A member's weights for a new slot: a copy of one it holds, a snapshot's stored
+        ones, an average's from `averages` (None when not given)."""
+        listed = self.listed(member)
+        if listed:
+            return self.slot_weights[listed[0]]
+        source = self._source(member)
+        if source[0] == "snapshot":
+            return self.stored[source[1]]
+        if averages is None:
+            return None
+        return stepper_weights(policy, getattr(averages, source[0]))
+
+    def unhoused(self) -> list[int]:
+        """Present network members holding no loaded slot (they take no games)."""
+        present = self.present.tolist()
+        return [
+            member
+            for member in self.network_members
+            if present[member] and not self._loaded(member)
+        ]
 
     def allocate(self, rows: list[int], averages=None, policy=None) -> None:
-        """Level 1 (module docstring): the loaded slots follow the PFSP targets, at most one
-        load per free slot. `rows` per slot (slot_rows); `averages` and `policy` give the
-        averages' weights to a slot that loads one."""
+        """Level 1 (module docstring): house every present network member, then give the
+        spare slots to the members most short of their target rows, keeping `reserve` free.
+        `rows` per slot entry (slot_rows); `averages` and `policy` give an average's weights
+        to its first slot."""
         present = self.present.tolist()
         share = self.probabilities().tolist()
-        members = [member for member in range(self.members) if present[member]]
-        held = self.held()
-        value = {
-            member: self.debt[member] + share[member] * self.loaded_slots - held[member]
-            for member in members
-        }
-        free = [slot for slot in range(self.slot_count) if self.slot_state[slot] == FREE]
-        loaded = sum(held)
-        while loaded < self.loaded_slots and free:
-            short = max(members, key=lambda member: (value[member], -member))
-            self._load(short, free.pop(0), averages, policy)
-            value[short] -= 1.0
-            held[short] += 1
-            loaded += 1
-        while free:
-            short = max(members, key=lambda member: (value[member], -member))
-            served = [member for member in members if held[member] > 0]
-            most = min(served, key=lambda member: (value[member], -member))
-            if value[short] - value[most] <= 1.0 + 1e-9:
+        network = [member for member in self.network_members if present[member]]
+        for member in self.unhoused():
+            closing = [slot for slot in self.listed(member) if self.slot_state[slot] == CLOSING]
+            if closing:
+                self.slot_state[closing[0]] = LOADED
+                continue
+            weights = self._weights(member, averages, policy)
+            if weights is None:  # an average between updates: housed after the next one
+                continue
+            if not self._free_slots():
+                self._close_surplus(network, share, rows)
+            free = self._free_slots()
+            if free:
+                self._load(member, free[0], weights)
+        if self.width > 0:
+            desired = self._desired(network, share)
+            for member in network:
+                loaded = self._loaded(member)
+                for slot in sorted(loaded, key=lambda slot: (rows[slot], -slot))[
+                    : max(0, len(loaded) - max(desired[member], 1))
+                ]:
+                    self.slot_state[slot] = CLOSING
+                for slot in self.listed(member):
+                    if len(self._loaded(member)) >= desired[member]:
+                        break
+                    if self.slot_state[slot] == CLOSING:
+                        self.slot_state[slot] = LOADED
+            while len(self._free_slots()) > self.reserve:
+                short = [
+                    member for member in network if 0 < len(self._loaded(member)) < desired[member]
+                ]
+                if not short:
+                    break
+                member = max(short, key=lambda member: (self._short(member, share), -member))
+                self._load(member, self._free_slots()[0], self._weights(member, None, None))
+        self._sync()
+
+    def _short(self, member: int, share: list[float], slots: int | None = None) -> float:
+        """Rows a member is short of its target share: q L - n C (n its loaded slots, or
+        `slots`)."""
+        held = len(self._loaded(member)) if slots is None else slots
+        return share[member] * self.league_envs - held * self.width
+
+    def _desired(self, network: list[int], share: list[float]) -> dict[int, int]:
+        """Loaded slots per present network member: one each, then the spares (all slots but
+        the draining ones and the reserve) one at a time to the most short (q L - n C > 0)."""
+        draining = sum(state == DRAINING for state in self.slot_state)
+        budget = self.slot_count - draining - self.reserve - len(network)
+        desired = dict.fromkeys(network, 1)
+        while budget > 0 and network:
+            member = max(
+                network, key=lambda member: (self._short(member, share, desired[member]), -member)
+            )
+            if self._short(member, share, desired[member]) <= 0:
                 break
-            slots = [
-                slot
-                for slot in range(self.slot_count)
-                if self.slot_state[slot] == LOADED and self.slot_holder[slot] == most
-            ]
-            unloaded = min(slots, key=lambda slot: (rows[slot], slot))
-            self._unload(unloaded, rows)
-            if self.slot_state[unloaded] == FREE:
-                free = sorted(free + [unloaded])
-            self._load(short, free.pop(0), averages, policy)
-            value[short] -= 1.0
-            value[most] += 1.0
-            held[short] += 1
-            held[most] -= 1
-        self.debt = [value.get(member, 0.0) for member in range(self.members)]
+            desired[member] += 1
+            budget -= 1
+        return desired
+
+    def _close_surplus(self, network: list[int], share: list[float], rows: list[int]) -> None:
+        """No slot is free for a new member: the most served member with two or more loaded
+        slots frees one without games, else closes its fewest-rows one (freed once empty)."""
+        served = [member for member in network if len(self._loaded(member)) >= 2]
+        if not served:
+            return
+        member = min(served, key=lambda member: (self._short(member, share), -member))
+        slot = min(self._loaded(member), key=lambda slot: (rows[slot], -slot))
+        if rows[slot] == 0:
+            self._free(slot)
+        else:
+            self.slot_state[slot] = CLOSING
 
     def _start_member(self, member: int) -> None:
         self.present[member] = True
         self.games[member] = 0.0
         self.wins[member] = 0.0
         self.draws[member] = 0.0
-        self.debt[member] = 0.0
 
     def _drop(self, member: int, rows: list[int]) -> None:
-        """A member leaves the pool: its loaded slots unload (their games play on, RETIRED)."""
+        """A member leaves the pool: its slots without games free, the others drain (their
+        games play on, RETIRED)."""
         self.present[member] = False
-        self.debt[member] = 0.0
-        for slot in range(self.slot_count):
-            if self.slot_holder[slot] == member and self.slot_state[slot] == LOADED:
-                self._unload(slot, rows)
+        for slot in self.listed(member):
+            if rows[slot] == 0:
+                self._free(slot)
+            else:
+                self.slot_state[slot] = DRAINING
+                self.slot_holder[slot] = None
 
     def _collect_stored(self) -> None:
         """Forget the host weights of snapshots neither in the pool nor held by a slot."""
@@ -478,10 +576,9 @@ class League:
 
     def open(self, policy, averages, scripted_config: ScriptedConfig | None = None, slot=None):
         """RL's start: the personas and the EMA join the pool (the uniform average too once it
-        holds an update) and level 1 loads the slots. `scripted_config` the yardstick (default
-        ScriptedConfig(): the parameter table's values are rebuilt around it, in place). `slot`
-        the carry's (L,) when games are running (default: none, so every slot can be
-        reloaded)."""
+        holds an update) and level 1 loads their slots. `scripted_config` the yardstick
+        (default ScriptedConfig(): the parameter table's values are rebuilt around it, in
+        place). `slot` the carry's (L,) when games are running (default: none)."""
         if self.opened:
             raise RuntimeError("the league is already open")
         self.template = template(policy)
@@ -493,7 +590,7 @@ class League:
         if averages.count > 0:
             self._start_member(UNIFORM)
         self.opened = True
-        rows = [0] * (self.slot_count + 1) if slot is None else self.slot_rows(slot)
+        rows = [0] * self.entries if slot is None else self.slot_rows(slot)
         self.free_drained(rows)
         self.allocate(rows, averages, policy)
 
@@ -501,12 +598,12 @@ class League:
         self, policy, averages, steps_before: int, steps_after: int, member: Tensor, slot: Tensor
     ) -> Tensor:
         """After an RL update that took the run from `steps_before` to `steps_after`
-        environment steps: the drained slots free; a snapshot of the live weights joins the
+        environment steps: the emptied slots free; a snapshot of the live weights joins the
         pool when the schedule has one due, with retention (a dropped member's games RETIRED
         in the returned `member`); the uniform average joins once it holds an update; every
         slot holding an average takes its new weights (an average is one moving player); then
-        level 1. `member`, `slot` the carry's (L,). One host read of the rows per slot and one
-        of the tallies."""
+        level 1 (a new member's slot loaded at once). `member`, `slot` the carry's (L,). One
+        host read of the rows per slot and one of the tallies."""
         if not self.opened:
             raise RuntimeError("League.open comes before the first after_update (RL's start)")
         rows = self.slot_rows(slot)
@@ -544,15 +641,15 @@ class League:
         return member
 
     def prepare(self, league_envs: int, slot: Tensor) -> None:
-        """Before a segment: free the drained slots, set the capacity (C = ceil(capacity_factor
-        * L / K), the same every segment of a run) and build the network table (NetworkTable)
-        of the network slots holding weights on W = C rows (None while there are none: every
-        league game scripted). One host read (the rows per slot)."""
+        """Before a segment: set the capacity (C = ceil(capacity_factor * L / S), the same
+        every segment of a run), free the emptied slots, run level 1 and build the network
+        table (NetworkTable) of the network slots holding weights on W = C rows (None while
+        there are none: every league game scripted). One host read (the rows per slot)."""
         rows = self.slot_rows(slot)
-        self.free_drained(rows)
-        width = min(league_envs, math.ceil(self.capacity_factor * league_envs / self.loaded_slots))
-        self.width = width
+        width = min(league_envs, math.ceil(self.capacity_factor * league_envs / self.slot_count))
+        self.width, self.league_envs = width, league_envs
         self.capacity.fill_(width)
+        self.free_drained(rows)
         orphans = [
             index
             for index in range(self.slot_count)
@@ -560,11 +657,8 @@ class League:
         ]
         if orphans:
             raise RuntimeError(f"league slots {orphans} have games but are free")
-        networks = [
-            index
-            for index in range(self.slot_count)
-            if self.slot_state[index] != FREE and self.slot_source[index][0] != "scripted"
-        ]
+        self.allocate(rows)
+        networks = [index for index in range(self.slot_count) if self.slot_state[index] != FREE]
         if not networks or league_envs == 0:
             self.table = None
             return
@@ -585,12 +679,13 @@ class League:
         self.table = NetworkTable(slots, torch.arange(width, device=self.device), self.slot_count)
 
     def summary(self) -> dict:
-        """Host numbers for the update's line: loaded slots by kind, draining slots, the
-        scripted (yardstick and personas) share of the loaded slots and of the games dealt
-        so far, the overflow's games and the loads so far."""
+        """Host numbers for the update's line: loaded network slots by kind, closing and
+        draining slots, the present network members without a slot, the scripted (yardstick
+        and personas) share of the games dealt so far and the loads so far."""
         by_kind: dict[str, int] = {}
         for member, count in enumerate(self.held()):
-            by_kind[self.kinds[member]] = by_kind.get(self.kinds[member], 0) + count
+            if member in self.network_members:
+                by_kind[self.kinds[member]] = by_kind.get(self.kinds[member], 0) + count
         dealt = self.dealt.tolist()
         scripted = sum(
             count
@@ -599,11 +694,10 @@ class League:
         )
         return {
             "loaded": by_kind,
+            "closing": sum(state == CLOSING for state in self.slot_state),
             "draining": sum(state == DRAINING for state in self.slot_state),
-            "scripted_slots": (by_kind.get(SCRIPTED_KIND, 0) + by_kind.get(PERSONA_KIND, 0))
-            / self.loaded_slots,
+            "unhoused": len(self.unhoused()),
             "scripted_dealt": scripted / max(1.0, sum(dealt)),
-            "overflow_games": float(self.overflow_games),
             "loads": self.loads,
         }
 
@@ -612,8 +706,10 @@ class League:
         a snapshot label's member changes as retention replaces it: `league/snapshot_steps`):
         `league/win_rate/<label>` (the live policy's, draws as half), `league/target_share/
         <label>` (PFSP), `league/games/<label>` (the decayed tally), `league/slots/<label>`
-        (loaded slots), `league/dealt_share/<label>` (the games dealt since
-        `previous_dealt`, League.dealt's values then, else since the start) and
+        (a network member's loaded slots; scripted members hold none), `league/dealt_share/
+        <label>` (the games dealt since `previous_dealt`, League.dealt's values then, else
+        since the start); `league/share_distance` (the total variation between those dealt
+        shares and the target shares now, 1/2 sum |dealt - target|) and
         `league/sampling_entropy` (of the target shares, over ln of the members present).
         One host read."""
         present = self.present
@@ -626,7 +722,7 @@ class League:
         total = sum(value for value, flag in zip(dealt, flags, strict=True) if flag)
         held = self.held()
         out: dict[str, float] = {}
-        entropy, count = 0.0, 0
+        entropy, count, distance = 0.0, 0, 0.0
         for member, flag in enumerate(flags):
             if not flag:
                 continue
@@ -634,14 +730,18 @@ class League:
             out[f"league/win_rate/{label}"] = rates[member]
             out[f"league/target_share/{label}"] = targets[member]
             out[f"league/games/{label}"] = games[member]
-            out[f"league/slots/{label}"] = float(held[member])
+            if member in self.network_members:
+                out[f"league/slots/{label}"] = float(held[member])
             if total > 0:
                 out[f"league/dealt_share/{label}"] = dealt[member] / total
+                distance += abs(dealt[member] / total - targets[member])
             if member in self.snapshot_step:
                 out[f"league/snapshot_steps/{label}"] = float(self.snapshot_step[member])
             if targets[member] > 0:
                 entropy -= targets[member] * math.log(targets[member])
             count += 1
+        if total > 0:
+            out["league/share_distance"] = distance / 2
         if count > 1:
             out["league/sampling_entropy"] = entropy / math.log(count)
         return out
@@ -654,9 +754,8 @@ class League:
         "wins",
         "draws",
         "dealt",
-        "overflow_games",
-        "slot_member",
-        "slot_loaded",
+        "member_capacity",
+        "member_slots",
         "slot_network",
         "slot_persona",
         "capacity",
@@ -674,7 +773,6 @@ class League:
             "slot_state": list(self.slot_state),
             "slot_holder": list(self.slot_holder),
             "slot_source": list(self.slot_source),
-            "debt": list(self.debt),
             "ordinal": dict(self.ordinal),
             "snapshot_step": dict(self.snapshot_step),
             "stored": {
@@ -685,12 +783,18 @@ class League:
             "loads": self.loads,
             "opened": self.opened,
             "width": self.width,
+            "league_envs": self.league_envs,
         }
 
     def load(self, state: dict, policy, averages, directory: Path | None = None) -> None:
         """Restore a state(); the snapshots it names without weights are read from `directory`
         (and written to `snapshot_directory` when that lacks them: a resume into another run
-        directory). `averages` (already loaded) give the averages' slots back."""
+        directory). `averages` (already loaded) give the averages' slots back. A checkpoint
+        from before option 3 (2026-11-29: K loaded slots, debts) does not load."""
+        if "member_slots" not in state:
+            raise ValueError(
+                "a league checkpoint from before resident members (option 3) does not load"
+            )
         for name in self.TENSORS:
             setattr(self, name, state[name].to(self.device).clone())
         self.persona_table = state["persona_table"].to(self.device).clone()
@@ -700,10 +804,10 @@ class League:
         self.slot_source = [
             None if source is None else tuple(source) for source in state["slot_source"]
         ]
-        self.debt = list(state["debt"])
         self.ordinal, self.snapshot_step = dict(state["ordinal"]), dict(state["snapshot_step"])
         self.taken, self.loads = state["taken"], state["loads"]
         self.opened, self.width = state["opened"], state["width"]
+        self.league_envs = state["league_envs"]
         self.template = template(policy)
         self.stored = {}
         for steps, weights in state["stored"].items():
@@ -717,7 +821,7 @@ class League:
             self.stored[steps] = weights
         self.slot_weights = [None] * self.slot_count
         for slot, source in enumerate(self.slot_source):
-            if source is None or source[0] == "scripted":
+            if source is None:
                 continue
             if source[0] == "snapshot":
                 self._fill(slot, self.stored[source[1]])
@@ -770,7 +874,7 @@ def sample_categorical(weight: Tensor, count: int, generator) -> Tensor:
 
 
 def accept(draw: Tensor, wanted: Tensor, free: Tensor, slots: int) -> tuple[Tensor, Tensor]:
-    """Of the draws `draw` (L,) where `wanted` (L,) bool, those within their slot's `free`
+    """Of the draws `draw` (L,) where `wanted` (L,) bool, those within their entry's `free`
     rows (slots,), earlier environments first: (accepted (L,) bool, rows taken (slots,))."""
     one_hot = functional.one_hot(draw, slots) * wanted[:, None].long()
     rank = one_hot.cumsum(0).gather(1, draw[:, None]).squeeze(1)  # 1 for a slot's first draw
@@ -779,27 +883,41 @@ def accept(draw: Tensor, wanted: Tensor, free: Tensor, slots: int) -> tuple[Tens
     return accepted, taken
 
 
-def slot_draws(
-    loaded: Tensor, capacity: Tensor, slot: Tensor, done: Tensor, generator, slots: int
+def member_draws(
+    target: Tensor, capacity: Tensor, scripted: Tensor, member: Tensor, done: Tensor, generator
 ) -> Tensor:
-    """(L,) a slot for every league environment (meaningful where `done`), level 2: uniform
-    over the `loaded` (slots + 1,) slots with a free row of their `capacity` (the rows held
-    are the environments not `done`), the rest drawn once more over those still free, then
-    the free rows in slot order; past every free row, the overflow slot (index `slots`)."""
-    holding = ~done & (slot >= 0)
-    held = (functional.one_hot(slot.clamp(min=0), slots + 1) * holding[:, None].long()).sum(0)
-    free = (capacity - held[:slots]).clamp(min=0) * loaded[:slots].long()
-    count = slot.shape[0]
-    chosen = torch.zeros_like(slot)
+    """(L,) a member for every league environment (meaningful where `done`), level 2: by the
+    `target` shares (members,) over the members with a free row of their `capacity`
+    (members,) long (the rows held are the environments not `done` of a member, RETIRED
+    ones held by none): accepted within the free rows (earlier environments first), the rest
+    drawn once more over those still free, then by the shares of the `scripted` (members,)
+    bool members, which never fill."""
+    members = target.shape[0]
+    holding = ~done & (member >= 0)
+    held = (functional.one_hot(member.clamp(min=0), members) * holding[:, None].long()).sum(0)
+    free = (capacity - held).clamp(min=0)
+    count = member.shape[0]
+    chosen = torch.zeros_like(member)
     wanted = done
     for _ in range(2):
-        draw = sample_categorical((free > 0).float(), count, generator)
-        accepted, taken = accept(draw, wanted, free, slots)
+        draw = sample_categorical(target * (free > 0), count, generator)
+        accepted, taken = accept(draw, wanted, free, members)
         chosen = torch.where(accepted, draw, chosen)
         free = free - taken
         wanted = wanted & ~accepted
-    # What is left takes the free rows in order: the j-th left over (from 1) the slot holding
-    # free row j when the slots' free rows are laid end to end; past them all, the overflow.
-    order = wanted.long().cumsum(0)
-    fill = torch.searchsorted(free.cumsum(0), order, right=False)
-    return torch.where(wanted, fill, chosen)
+    rest = sample_categorical(target * scripted, count, generator)
+    return torch.where(wanted, rest, chosen)
+
+
+def member_routes(member: Tensor, slot: Tensor, member_slots: Tensor, capacity: Tensor) -> Tensor:
+    """(L,) the slot entry of every league environment: a present member's k-th row (in
+    environment order, from 0) in its slot member_slots[member, k // C] (C = `capacity`, a
+    0-d long; the last column past the table); a RETIRED one (member < 0) keeps `slot`."""
+    members, columns = member_slots.shape
+    valid = member >= 0
+    owner = member.clamp(min=0)
+    counts = functional.one_hot(owner, members) * valid[:, None].long()
+    rank = counts.cumsum(0).gather(1, owner[:, None]).squeeze(1) - 1
+    column = (rank.clamp(min=0) // capacity.clamp(min=1)).clamp(max=columns - 1)
+    routed = member_slots.flatten().index_select(0, owner * columns + column)
+    return torch.where(valid, routed, slot)

@@ -132,10 +132,11 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     end_b = load_checkpoint(resumed / "checkpoints" / names[1])
     assert torch.equal(end_a["carry"].member, end_b["carry"].member)
     assert torch.allclose(end_a["league"]["games"], end_b["league"]["games"])
-    # The league's two levels resume where they stopped: the same slot loads and debts.
-    for name in ("slot_state", "slot_holder", "slot_source", "stored"):
+    # The league resumes where it stopped: the same slots, routes and capacities.
+    for name in ("slot_state", "slot_holder", "slot_source", "stored", "loads"):
         assert end_a["league"][name] == end_b["league"][name], name
-    assert end_a["league"]["debt"] == pytest.approx(end_b["league"]["debt"], abs=1e-6)
+    for name in ("member_slots", "member_capacity", "dealt"):
+        assert torch.equal(end_a["league"][name], end_b["league"][name]), name
     assert torch.equal(end_a["carry"].slot, end_b["carry"].slot)
     assert torch.allclose(
         end_a["game_state"].ships, end_b["game_state"].ships, rtol=1e-5, atol=1e-4

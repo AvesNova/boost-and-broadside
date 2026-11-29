@@ -11,9 +11,9 @@ The BC stage clones the scripted teacher's full distribution on the student's ow
 its averaged weights (LearnConfig.handoff, the EMA by default) start RL, with a fresh
 optimiser and warm-up. RL is PPO with the teacher term shrinking every update until it
 switches off (lean.learn.training.TeacherTerm), against the league (lean.learn.pool.League,
-two levels: a pool of the yardstick scripted agent, its personas, the EMA and uniform averages
-and snapshots on v2's schedule, sampled by PFSP into K slots between updates; each game draws
-a slot). The league opens at RL's start, so the EMA plays from RL's first tick. Both
+a pool of the yardstick scripted agent, its personas, the EMA and uniform averages and
+snapshots on v2's schedule, every member resident; each game draws its member at its start
+by PFSP). The league opens at RL's start, so the EMA plays from RL's first tick. Both
 stages keep an EMA and a uniform average of the weights (lean.learn.weights), saved with the
 live weights in DIR/<stage>.pt at the stage's end. Evaluation (the crossover) is its own
 command: python -m lean.eval.
@@ -417,8 +417,9 @@ def run_stage(
         print(
             f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
             f"league_members {league.present_count()} snapshots {league.snapshots} "
-            f"league_slots [{loaded}] draining {summary['draining']} scripted_dealt "
-            f"{summary['scripted_dealt']:.3f} overflow_games {summary['overflow_games']:.0f} "
+            f"league_slots [{loaded}] closing {summary['closing']} draining "
+            f"{summary['draining']} unhoused {summary['unhoused']} scripted_dealt "
+            f"{summary['scripted_dealt']:.3f} "
             f"league_win_rates [{rates}] steps_per_second {rate:.0f}{memory} {shown} "
             f"advantage_shares [{shares}]",
             flush=True,

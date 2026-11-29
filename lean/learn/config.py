@@ -256,19 +256,17 @@ class LearnConfig:
     recent_snapshots: int = 8
     snapshot_history_from: int = 3
     snapshot_members: int = 12
-    # The two-level league (lean.learn.pool): K loaded slots take new games, R spare slots let
-    # level 1 load a member while an unloaded slot drains its running games (at most about 8
-    # updates at parity: a game lasts at most lean.game.core.longest_game_ticks, 3,934 ticks
-    # with the shrinking zone, plus a segment of 128; 4 with the old 1,800-tick clock). Each
-    # slot holds a member: a network's weights or a scripted agent's parameters; a member may
-    # hold several. Level 1 (between updates) sets each member's slots to its PFSP share of K
-    # (the rounding carried from update to update, so the long-run share is exact), at most
-    # one load per free slot; level 2 (each game's end) draws uniformly over the loaded slots
-    # with a free row.
-    league_slots: int = 12
+    # The league's slots (lean.learn.pool, option 3, author 2026-11-29): every member is
+    # resident, so a new one takes games at once and the mix follows the targets within about
+    # one average game. A scripted member needs no network slot (its rows take the scripted
+    # call); the networks have one slot per network member (the EMA, the uniform average,
+    # snapshot_members snapshots) plus league_spare_slots spares (a large share's extra slots,
+    # a retired snapshot's draining games, one kept free for a joining snapshot), each of
+    # C = ceil(league_capacity_factor * L / slots) rows, fixed for the run (the total
+    # capacity_factor * L). Level 2 draws each game's member at its start by the PFSP shares
+    # among the members with a free row; level 1 (between updates and segments) gives the
+    # spares to the members most short of q L rows.
     league_spare_slots: int = 4
-    # Each slot's row capacity C = ceil(league_capacity_factor * L / league_slots), fixed for
-    # the run: every network slot runs on C rows.
     league_capacity_factor: float = 1.25
     # The scripted personas in the league from RL's start, each (label, ((row, value), ...)):
     # named points of the scripted agent's parameters (lean.scripted.PARAMETERS; rows not

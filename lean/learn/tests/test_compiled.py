@@ -44,7 +44,7 @@ def test_compiled_collect_and_update_run_with_the_real_packages():
         team_size_maximum=2,
         minibatches=2,
         epochs=1,
-        league_capacity_factor=12.0,  # C = L: members placed by hand below
+        league_capacity_factor=18.0,  # C = L (S = 18 slots): members placed by hand below
     )
     game_config = game.GameConfig()
     policy = model.Policy(model.ModelConfig())
@@ -158,7 +158,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
     config = LearnConfig(
         team_size_minimum=2,
         team_size_maximum=2,
-        league_capacity_factor=7.5,
+        league_capacity_factor=11.25,
         compile_shapes="dynamic",  # compiled with dynamic=True below
     )
     game_config = game.GameConfig(training_spawn=True, clock_ticks=3)
@@ -169,7 +169,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
     add_snapshots(league, [policy, model.Policy(model.ModelConfig())], carry.member, carry.slot)
     carry = place(league, carry, [league.first_persona, EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1])
     league.prepare(4, carry.slot)
-    assert league.width == 3  # ceil(7.5 * 4 / 12)
+    assert league.width == 3  # ceil(11.25 * 4 / 18)
     slots = state.exists.shape[1]
     deals = draw_next_episodes(config, game_config, policy, opponent, 8, slots, None, "cpu")
     carry = dataclasses.replace(carry, next_episodes=deals)
@@ -189,8 +189,8 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
         state, carry, _ = second_half(
             config, game_config, policy, opponent, state, carry, decision, league_move, None
         )
-    rows = torch.bincount(carry.slot, minlength=league.slot_count + 1)
-    assert (rows[: league.slot_count] <= league.capacity).all() and rows[-1] == 0
+    rows = torch.bincount(carry.slot, minlength=league.entries)
+    assert (rows[: league.slot_count] <= league.capacity).all()
 
 
 def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
