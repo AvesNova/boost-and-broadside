@@ -40,9 +40,12 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=48)
     parser.add_argument("--label", default="")
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--chunks", type=int, default=None, help="LearnConfig.policy_step_chunks")
     arguments = parser.parse_args()
     device = torch.device("cuda")
     config = LearnConfig(diagnostics_every=0)
+    if arguments.chunks is not None:
+        config = dataclasses.replace(config, policy_step_chunks=arguments.chunks)
     envs = config.environments
     game_config = game.GameConfig(training_spawn=True)
     generator = torch.Generator(device=device).manual_seed(train.GENERATOR_SEED_OFFSET)
@@ -164,6 +167,7 @@ def main() -> None:
         "snapshots": league.snapshots,
         "slot_calls": 0 if league.table is None else len(league.table.slots),
         "width": league.width,
+        "chunks": config.policy_step_chunks,
         **{
             f"{name}_ms": round(1000 * statistics.median(values[4:]), 2)
             for name, values in parts.items()

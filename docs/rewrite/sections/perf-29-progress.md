@@ -53,3 +53,14 @@ Rows in data/perf29/rows.jsonl.
   (Update 2 of that run was disturbed by a CPU test I ran alongside: load 6.6; update 1 used.)
 - 00:46 gradients summed per micro-batch with one multi-tensor add (training.accumulate) in
   place of backward's per-parameter accumulation; measuring.
+- 00:52 accumulate (BC): loss loop 100.8 -> 99.6 s, 9,427 -> 9,528 steps/s; losses equal to
+  the printed digits; committed 931df6e6.
+- 01:00 final RL at cap: collect 14.05 s, target pass 0.19 s, loss loop 99.6 s, 9,211
+  steps/s (8,434 before, +9.2%); run peak 1.42 GiB (1.32 before).
+- 01:02 cold compile check, baseline reset: 5 graphs, no break or recompile, cold 150.9 s
+  (budget 175); 8c17a32d.
+- 01:05 after-profile: a learn micro-batch 15.80 ms of kernels (16.41 before), 662 kernels
+  (778). 01:06 attention forms: SDPA 0.656 ms, packed FlexAttention 0.606, compiled math
+  0.616 a call: not worth a change.
+- 01:08 GPU pinned-store test (the target pass's new staging size) passes; slow CPU tests of
+  test_compiled and test_league running.
