@@ -363,9 +363,10 @@ def doubling_scan(decay, update, initial):
 
 
 def scan_cases(device, generator):
-    """(decay, update, initial) at T 1, 2, 3, 5, 128, with resets (decay 0) inside the
-    sequence and at its first tick; decay near 1 as the RG-LRU's."""
-    for ticks in (1, 2, 3, 5, 128):
+    """(decay, update, initial) at T 1, 2, 3, 5, 77 (whole tiles of the GPU kernel and a part),
+    128, with resets (decay 0) inside the sequence and at its first tick; decay near 1 as the
+    RG-LRU's."""
+    for ticks in (1, 2, 3, 5, 77, 128):
         decay = 1.0 - 0.1 * torch.rand(ticks, 3, 5, 7, generator=generator)
         decay[ticks // 2, 1] = 0.0  # a reset inside the sequence
         decay[0, 2] = 0.0  # a reset at the first tick
