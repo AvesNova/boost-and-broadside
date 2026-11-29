@@ -255,3 +255,4 @@ scripted delay is a bug; next-state and hit on all visible ships; the pairwise h
 - ~08:46 arm 1b RL at update 29: win rate vs its teacher 0.78-0.79 in league games (the dry run's RL at update 31: 0.33), teacher term already off (gate), 8,560-8,600 steps/s.
 - ~09:49 coordinator: lean.train gains --segments-per-update and --league-spare-slots (for the environment-count arm; stored in the checkpoint's LearnConfig so resumes keep them); smoke RL + train tests pass.
 - ~10:20 author: logging review and implementation (item 22, `logging-22`); diagnostics enabled for the next runs.
+- ~10:30 author: option (a): start the next arm when arm 1b ends, with today's logging; the new logging lands for the arm after.
