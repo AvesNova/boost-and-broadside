@@ -353,10 +353,14 @@ def split_errors(
     """Into `out`: the RATIO measures `<prefix>/error[/<group>]/<suffix>` (the head's mean
     |decoded - target|) and `<prefix>/baseline[/<group>]/<suffix>` (baseline_deviation's, the
     constant fitted over all the rows) for each of `groups` ({name: mask}, "" every row),
-    in game units (`scale`)."""
+    in game units (`scale`). Rows without weight are zeroed first (a masked row's target may
+    be NaN: the spare view's zero record gives 0 / 0 in the time of flight)."""
+    counted = weight > 0
+    values = torch.where(counted, values, 0.0)
+    error = torch.where(counted, error, 0.0)
     deviation = baseline_deviation(column, values, weight)
     for group, mask in groups.items():
-        part = torch.where(mask, weight, 0.0)
+        part = torch.where(mask & counted, weight, 0.0)
         tag = f"/{group}" if group else ""
         total = part.sum()
         out[f"{RATIO}{prefix}/error{tag}/{suffix}"] = ratio(scale * (error * part).sum(), total)

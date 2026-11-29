@@ -294,8 +294,13 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
     assert {name: measured[name] for name in plain} == plain
     assert any(name.startswith("representation/effective_rank/") for name in measured)
     assert "heads/next_state/error/along_m" in measured
-    assert "heads/pair/baseline/range_m" in measured and "heads/edge/baseline/map_edge_m" in measured
+    assert (
+        "heads/pair/baseline/range_m" in measured and "heads/edge/baseline/map_edge_m" in measured
+    )
     assert "heads/incoming/base_rate_nats" in plain and "incoming" in plain and "damage" in plain
+    errors = {name: value for name, value in measured.items() if "/error/" in name}
+    errors |= {name: value for name, value in measured.items() if "/baseline/" in name}
+    assert all(math.isfinite(value) for value in errors.values()), errors
     assert "critic/explained_variance/outcome" in plain
     assert "policy/entropy/fire" in plain
     for module in on.modules():
