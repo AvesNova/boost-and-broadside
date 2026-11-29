@@ -222,3 +222,44 @@ alerts beyond the warning lines (host, free; the dashboards show the series firs
 Costs to confirm on the GPU (for the coordinator): the compile check (more traced operations
 in minibatch_loss and advance; the 10% tripwire may need a baseline reset; cold compile under
 175 s) and steps/s with the new defaults against core (target within 1%).
+
+## 4. Built (branch `logging-22`, 2026-11-29)
+
+As the final list, names in lean/learn/NOTES.md "Logging". Differences from the list: the
+per-row policy, teacher and hit measures are stacked into one reduction each
+(`policy/factors`, `bc/factors`, `heads/hit` in the graph; `update` names the entries), which
+cut the loss graph's added operations from +185 to +134; the GPU state comes from nvidia-smi
+between updates (pynvml is not installed, so torch.cuda.temperature is unavailable).
+
+- lean/learn/diagnostics.py (new): factor, teacher and hit measures; critic_sums /
+  critic_metrics; the heads' decoding (column_error, next_state_errors); Taps
+  (representation); parameter_groups / group_norms; diagnose (the cadence pass);
+  tick_game_sums / game_metrics.
+- lean/learn/training.py: minibatch_loss (the measures, `errors` for the pass), target_pass
+  (critic sums, advantage |A|), update (vector measures, kl_first, clip share, max norm,
+  update ratios, one float64 read, `diagnose_heads`).
+- lean/learn/geometry.py: geometry_losses `errors` (pair, field, edge in game units).
+- lean/learn/rollout.py: advance's `game` record, Rollout.game_sums.
+- lean/learn/pool.py: League.metrics.
+- lean/learn/config.py: diagnostics_every (16), diagnostics_views (64).
+- lean/train.py: pair / field / edge on the update line, the detail line, the
+  diagnostics_json line, perf (CUDA-event collect time), per-update peak, nvidia-smi, the EV
+  warning (from update 8), --diagnostics-every.
+- lean/wandb_views.py: two workspaces (BC: 12 sections, 79 panels; RL: 13, 89), built
+  offline; `--save [--entity E | --url URL]` writes them (not run: the coordinator's word).
+
+Checks (CPU, OMP 4): test_diagnostics.py 12 and test_wandb_views.py 4 pass; the quick tier
+lean/learn + lean/model + lean/eval 216 passed, 2 skipped (one earlier run of it had 12
+failures and 4 errors in lean/eval that did not recur: the rerun and test_style.py alone
+pass; not explained); test_compiled.py (slow, CPU) 5 passed before the stacking change;
+ruff clean. Traced operations (Dynamo, compile_check's miniature on the CPU with a counting
+backend; core 757ceb27 -> branch): minibatch_loss 1,645 -> 1,779 (+8.1%), advance 3,260 ->
+3,360 (+3.1%), the others unchanged, no graph break. GPU counts can differ; the tripwire's
+tolerance is 10%.
+
+For the coordinator (GPU): the compile check (traced operations, cold time against the 175 s
+budget); steps/s against core on the real trainer for a few updates (target within 1%; the
+added work per tick is the game sums in advance, per micro-batch a few reductions, per
+update one weight copy, an nvidia-smi call and the league read; the diagnostics pass every
+16 updates is timed in `perf/diagnostics_seconds`); `python -m lean.wandb_views --save
+--entity ...` once the views may go online.
