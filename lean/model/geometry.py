@@ -60,16 +60,12 @@ class GeometryColumn:
 # 13.2; innermost bin 50 m) and the map edge, now the shrinking zone's edge, which every
 # ship nears (16 bins, -4,200 to 300 m, knee 100: 99% in 6 of 16, largest 38-46% -> 32
 # bins, -3,900 to 300 m, knee 1,000: 99% in 19 of 32, largest 8-15%; innermost bin 77 m).
-# Train angle knee 0 -> 0.2 rad (author 2026-11-29, queue item 23): linear bins were 196 mrad
-# everywhere (arm 2's mean error 203 mrad, one bin); knee 0.2 gives 39 mrad at the nose, 66
-# at 10 deg, 132 at 30 deg, 188 at 45 deg, 528 astern; on a uniform target the largest bin
-# 8.4%, perplexity 24.4 (the measured target is near uniform: perplexity 29.4 of 32 at knee 0).
 PAIR_COLUMNS = (
     GeometryColumn("range", 32, 100.0, 0.0, 6700.0),  # m
     GeometryColumn("range_rate", 32, 50.0, -1000.0, 1000.0),  # m/s
     GeometryColumn("line_of_sight_rate", 32, 0.05, -6.0, 6.0),  # rad/s
     GeometryColumn("energy_difference", 32, 0.0, -33000.0, 33000.0),  # store (the full store)
-    GeometryColumn("train_angle", 32, 0.2, circular=True, both_orders=True),  # rad (knee: below)
+    GeometryColumn("train_angle", 32, 0.0, circular=True, both_orders=True),  # rad
     GeometryColumn("gun_error", 32, 0.02, circular=True, both_orders=True),  # rad
 )
 FIELD_COLUMN = GeometryColumn("field_edge", 32, 200.0, -1500.0, 6200.0)  # m, negative inside
