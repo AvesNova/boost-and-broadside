@@ -1,0 +1,69 @@
+{
+ "graph_breaks": 0,
+ "functions": {
+  "act": {
+   "graphs": 1,
+   "operations": 585,
+   "aot": [
+    [
+     "forward",
+     603
+    ]
+   ]
+  },
+  "scripted_actions": {
+   "graphs": 1,
+   "operations": 7036,
+   "aot": [
+    [
+     "forward",
+     7034
+    ]
+   ]
+  },
+  "advance": {
+   "graphs": 1,
+   "operations": 3489,
+   "aot": [
+    [
+     "forward",
+     3648
+    ]
+   ]
+  },
+  "minibatch_loss": {
+   "graphs": 1,
+   "operations": 1159,
+   "aot": [
+    [
+     "forward",
+     1453
+    ],
+    [
+     "backward",
+     1546
+    ]
+   ]
+  },
+  "slot_actions": {
+   "graphs": 1,
+   "operations": 720,
+   "aot": [
+    [
+     "forward",
+     931
+    ]
+   ]
+  },
+  "merge_league": {
+   "graphs": 1,
+   "operations": 27,
+   "aot": [
+    [
+     "forward",
+     38
+    ]
+   ]
+  }
+ }
+}
