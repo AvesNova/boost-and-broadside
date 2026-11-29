@@ -150,11 +150,12 @@ class Probe:
     fit), its optimiser and generators, kept between passes for the warm start. Not saved in
     checkpoints (a resumed run starts it cold)."""
 
-    def __init__(self, config) -> None:
+    def __init__(self, config, seed: int = PROBE_SEED) -> None:
         self.config = config
+        self.seed = seed
         self.network: PairProbe | None = None
         self.optimiser = None
-        self.draws = torch.Generator().manual_seed(PROBE_SEED)  # the pair draws, on the CPU
+        self.draws = torch.Generator().manual_seed(seed)  # the pair draws, on the CPU
         self.table = None
 
     def per_batch(self, batches: int) -> int:
@@ -162,8 +163,11 @@ class Probe:
         return math.ceil(self.config.probe_pairs / max(1, batches))
 
     def _build(self, width: int, device) -> None:
-        generator = torch.Generator().manual_seed(PROBE_SEED)
-        self.network = PairProbe(width, generator).to(device)
+        generator = torch.Generator().manual_seed(self.seed)
+        # nn.Linear's own initialisation draws from torch's default generator before PairProbe
+        # redraws the weights from `generator`: put that generator's state back.
+        with torch.random.fork_rng(devices=[]):
+            self.network = PairProbe(width, generator).to(device)
         self.optimiser = torch.optim.Adam(
             self.network.parameters(), lr=self.config.probe_learning_rate
         )

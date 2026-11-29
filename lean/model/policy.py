@@ -116,9 +116,13 @@ DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
 # after the tick's step, as the step's perceive tests it; trained on the viewer's own living
 # ships only (an enemy's "seen by us" is in the observation, Obs.visible). Recorded after
 # INCOMING_COLUMNS in next_state_target's record (0 or 1). SEEN_RATE: the measured share of
-# own living ship steps in sight, the head's initial bias (log of the two classes' shares;
-# docs/rewrite/sections/heads-27.md).
-SEEN_RATE = 0.5
+# living ship steps in sight, the head's initial bias (log of the two classes' shares): the
+# default scripted agent against itself, 4v4 under the training game, 128 environments x 6,000
+# ticks on the CPU, finished games re-dealt (2026-11-29, queue item 27,
+# docs/rewrite/sections/heads-27/collect_seen.py): 2,677,655 of 4,555,159 ship steps (0.588;
+# by the game's tick: 0.35 in the first 10 s, 0.67 to 33 s, 0.83 to 67 s, 0.89 after, as the
+# zone closes the teams in).
+SEEN_RATE = 0.588
 
 
 def seen_targets(config: ModelConfig, record: Tensor) -> Tensor:

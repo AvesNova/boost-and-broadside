@@ -48,15 +48,15 @@ def top_level(metrics: dict, scope: str) -> dict[str, float]:
 @pytest.mark.parametrize("cloning", [True, False])
 def test_the_shares_sum_to_one_and_the_parts_to_their_term(cloning):
     """Catches a decomposition whose top-level terms are not the step (shares not summing to 1
-    in either scope) or whose parts (value by level, next state by column, pair by target) do
-    not sum to their term."""
+    in either scope) or whose parts (value by level, next state by column) do not sum to
+    their term."""
     config, policy, rollout = rollout_of()
     _, metrics = diagnosed(config, policy, rollout, cloning)
     for scope in ("model", "trunk"):
         shares = top_level(metrics, scope)
         assert ("bc" if cloning else "teacher") in shares
         assert sum(shares.values()) == pytest.approx(1.0, abs=1e-4)
-        for term in ("value", "next_state", "pair"):
+        for term in ("value", "next_state"):
             parts = [
                 value
                 for name, value in metrics.items()
@@ -104,7 +104,7 @@ def test_the_weighted_terms_sum_to_the_loss():
     weights = torch.tensor([1.0, config.entropy_coefficient, 0.5])
     support = value_support(config, policy.config.value_bins, store.device)
     batch = next(iter(store.batches(store.observation_names + LOSS_NAMES, index)))
-    arguments = loss_inputs(config, policy, store, batch, None, torch.Generator().manual_seed(1))
+    arguments = loss_inputs(store, batch, None)
     loss, _, terms = minibatch_loss(
         config, policy, *arguments, weights, store.counts().sum(0), support, parts=True
     )

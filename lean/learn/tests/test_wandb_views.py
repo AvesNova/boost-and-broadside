@@ -7,7 +7,6 @@ import pytest
 
 from lean import train, wandb_views
 from lean.learn.diagnostics import GAME_WIDTH, game_metrics, head_error_names
-from lean.model import ModelConfig
 
 # Logged on a GPU only (lean.train: peak memory, nvidia-smi).
 GPU_ONLY = ("peak_allocated_gib", "perf/peak_allocated_update_gib", "perf/gpu_")
@@ -68,9 +67,9 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     keys |= {"league/dealt_share/yardstick", "league/share_distance"}
     # The heads' error splits that need rows of a kind (near pairs, the nose, a hit): every
     # name the diagnostics can report, after checking the smoke run reported no other.
-    possible = head_error_names(ModelConfig())
+    possible = head_error_names()
     reported = {key for key in logged[stage] if key in possible or "/error/" in key}
-    heads = ("heads/pair/", "heads/field/", "heads/edge/", "heads/damage/")
+    heads = ("heads/pair/", "heads/damage/", "probe/")
     assert {key for key in reported if key.startswith(heads)} <= possible
     keys |= possible
     missing = []
