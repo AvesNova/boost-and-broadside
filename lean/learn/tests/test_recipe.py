@@ -1,5 +1,5 @@
 """The training recipe (docs/rewrite/core-decisions.md, 7.1 to 7.7): the BC stage on the
-teacher's full distribution, the shrinking teacher term and its gate, weight averages, the
+teacher's full distribution (RL has no teacher term since 2026-11-29), weight averages, the
 optimiser and its warm-up, the KL monitor and the advantage scaling."""
 
 import copy
@@ -13,7 +13,6 @@ from lean import model, scripted
 from lean.contract import JOINT
 from lean.learn import (
     LearnConfig,
-    TeacherTerm,
     WeightAverages,
     collect,
     learning_rate,
@@ -93,9 +92,9 @@ def test_the_compact_teacher_gives_the_bc_loss_of_the_whole_joint_record():
 
 
 def test_without_the_teacher_the_scripted_agent_runs_on_the_league_environments_only():
-    """collect without `teacher` records no teacher, and an RL update at teacher weight 0
-    copies none (a zero record in its place): its loss and step equal the update of the same
-    rollout recorded with the teacher, also at weight 0."""
+    """collect without `teacher` records no teacher, and an RL update copies none (a zero
+    record in its place: RL has no teacher term): its loss and step equal the update of the
+    same rollout recorded with the teacher, and it reports no bc measures."""
     calls = []
     original = scripted.decide
 
@@ -124,12 +123,12 @@ def test_without_the_teacher_the_scripted_agent_runs_on_the_league_environments_
             twin,
             make_optimiser(config, twin),
             data,
-            teacher_weight=0.0,
             generator=torch.Generator().manual_seed(4),
         )
         for twin, data in zip(twins, (with_teacher, without), strict=True)
     ]
-    assert results[0]["loss"] == results[1]["loss"] and results[0]["bc"] == 0.0
+    assert results[0]["loss"] == results[1]["loss"]
+    assert not any(name == "bc" or name.startswith("bc/") for name in results[0])
     for first, second in zip(twins[0].parameters(), twins[1].parameters(), strict=True):
         assert torch.equal(first, second)
 
@@ -197,7 +196,7 @@ def test_the_bc_stage_trains_every_head_and_ignores_the_advantages(cloning, monk
     same = all(torch.equal(first, second) for first, second in zip(*steps, strict=True))
     assert same == cloning
     if cloning:
-        assert metrics["teacher_weight"] == config.bc_coefficient and metrics["bc"] > 0
+        assert metrics["bc"] > 0
 
 
 def test_cloning_updates_reduce_the_kl_to_the_teacher_and_the_value_loss():
@@ -226,31 +225,10 @@ def test_cloning_updates_reduce_the_kl_to_the_teacher_and_the_value_loss():
     assert all(metrics["surrogate"] == metrics["surrogate"] for metrics in history)
 
 
-# ------------------------------------------------------------------ the teacher term in RL
+# ------------------------------------------------------------------ the league tally
 
 
-def test_the_teacher_term_shrinks_every_update_and_switches_off_at_the_gate_for_good():
-    config = LearnConfig(
-        teacher_coefficient=0.5, teacher_decay=0.9, teacher_gate=0.45, teacher_cutoff=0.001
-    )
-    term = TeacherTerm()
-    weights = [term.weight(config, 0.0) for _ in range(3)]
-    assert weights == pytest.approx([0.5, 0.45, 0.405])
-    assert term.weight(config, 0.44) == pytest.approx(0.5 * 0.9**3)  # below the gate: still on
-    assert term.weight(config, 0.45) == 0.0  # the gate reached
-    assert (
-        term.off and term.weight(config, 0.0) == 0.0
-    )  # and off for good, whatever the win rate after
-
-
-def test_the_teacher_term_ends_by_its_decay_alone():
-    config = LearnConfig(teacher_coefficient=0.5, teacher_decay=0.5, teacher_cutoff=0.1)
-    term = TeacherTerm()
-    assert [term.weight(config, 0.0) for _ in range(4)] == pytest.approx([0.5, 0.25, 0.125, 0.0])
-    assert term.off
-
-
-def test_the_gate_reads_zero_until_a_scripted_game_is_played():
+def test_the_scripted_win_rate_reads_zero_until_a_scripted_game_is_played():
     """The policy is assumed to lose every game at the start: the league's win rate against
     the scripted agent reads 0, not the sampler's 0.5 prior, until a game has ended."""
     _, _, _, opponent, _, _, _ = small(league=True)
@@ -260,26 +238,6 @@ def test_the_gate_reads_zero_until_a_scripted_game_is_played():
         torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
     )
     assert league.scripted_win_rate() == 1.0
-
-
-def test_an_rl_update_weighs_the_teacher_term_as_given():
-    config, policy, rollout, _ = rollout_of(
-        minibatches=1
-    )  # one step: its loss is measured before it
-    results = []
-    for weight in (0.0, 1.0):
-        twin = copy.deepcopy(policy)
-        metrics = update(
-            config,
-            twin,
-            make_optimiser(config, twin),
-            rollout,
-            teacher_weight=weight,
-            generator=torch.Generator().manual_seed(4),
-        )
-        results.append(metrics)
-    assert results[0]["teacher_weight"] == 0.0 and results[1]["teacher_weight"] == 1.0
-    assert results[1]["loss"] == pytest.approx(results[0]["loss"] + results[1]["bc"], rel=1e-4)
 
 
 # ------------------------------------------------------------------ weight averages

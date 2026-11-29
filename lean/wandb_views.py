@@ -87,7 +87,7 @@ SECTIONS = (
         (
             panel("loss", "loss"),
             rl("surrogate", "surrogate"),
-            panel("teacher cross-entropy (bc) and teacher weight", "bc", "teacher_weight"),
+            bc("teacher cross-entropy (bc)", "bc"),
             panel("value (nats per level)", *(f"critic/value_loss/{level}" for level in LEVELS)),
             panel("entropy", "entropy"),
             panel(
@@ -100,8 +100,7 @@ SECTIONS = (
                 "damage",
                 "heads/incoming/base_rate_nats",
             ),
-            panel("pair (nats per target)", *(f"heads/pair/{name}" for name in PAIRS)),
-            panel("geometry heads", "pair", "field", "edge"),
+            panel("seen (nats per own row), base rate", "seen", "heads/seen/base_rate_nats"),
         ),
     ),
     Section(
@@ -157,11 +156,10 @@ SECTIONS = (
     Section(
         "Teacher",
         (
-            panel("bc_kl (joint)", "bc_kl"),
-            panel("bc KL by factor", "bc/kl/flight", "bc/kl/fire"),
-            panel("agreement", "bc/agreement/fire", "bc/agreement/flight"),
-            panel("fire probability: teacher, student", "bc/fire_probability/*"),
-            rl("teacher weight", "teacher_weight"),
+            bc("bc_kl (joint)", "bc_kl"),
+            bc("bc KL by factor", "bc/kl/flight", "bc/kl/fire"),
+            bc("agreement", "bc/agreement/fire", "bc/agreement/flight"),
+            bc("fire probability: teacher, student", "bc/fire_probability/*"),
         ),
     ),
     Section(
@@ -173,6 +171,11 @@ SECTIONS = (
                 "incoming hit: predicted vs realised",
                 "heads/incoming/predicted_*",
                 "heads/incoming/realised_*",
+            ),
+            panel(
+                "seen by an enemy: predicted vs realised",
+                "heads/seen/predicted",
+                "heads/seen/realised",
             ),
             panel(
                 "damage (points): error, mean baseline",
@@ -190,7 +193,7 @@ SECTIONS = (
         )
         + tuple(
             panel(
-                f"pair {name} ({PAIR_UNITS[name]}): error, baseline; near, far",
+                f"pair probe {name} ({PAIR_UNITS[name]}): held-out error, baseline; near, far",
                 f"heads/pair/error/{name}_{PAIR_UNITS[name]}",
                 f"heads/pair/baseline/{name}_{PAIR_UNITS[name]}",
                 f"heads/pair/error/near/{name}_{PAIR_UNITS[name]}",
@@ -202,26 +205,13 @@ SECTIONS = (
         )
         + (
             panel(
-                "gun error near the nose (mrad): error, baseline",
+                "pair probe gun error near the nose (mrad): held-out error, baseline",
                 "heads/pair/error/nose/gun_error_mrad",
                 "heads/pair/baseline/nose/gun_error_mrad",
             ),
-            panel(
-                "field edge (m): error, baseline; near, far, inside",
-                "heads/field/error/field_edge_m",
-                "heads/field/baseline/field_edge_m",
-                "heads/field/error/near/field_edge_m",
-                "heads/field/baseline/near/field_edge_m",
-                "heads/field/error/far/field_edge_m",
-                "heads/field/baseline/far/field_edge_m",
-                "heads/field/error/inside/field_edge_m",
-                "heads/field/baseline/inside/field_edge_m",
-            ),
-            panel(
-                "map edge (m): error, baseline",
-                "heads/edge/error/map_edge_m",
-                "heads/edge/baseline/map_edge_m",
-            ),
+            panel("pair probe: held-out loss (nats per column)", "probe/pair/held_out_nats"),
+            panel("pair probe: fit steps", "probe/pair/fit_steps"),
+            panel("pair probe: fit seconds", "probe/pair/fit_seconds"),
         ),
     ),
     Section(

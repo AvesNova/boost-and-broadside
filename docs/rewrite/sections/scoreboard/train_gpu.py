@@ -162,7 +162,6 @@ def main() -> None:
             policy,
             optimiser,
             store,
-            teacher_weight=config.teacher_coefficient,
             step_index=index * steps_per_update,
             generator=generator,
             compiled=compiled,

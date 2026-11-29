@@ -18,16 +18,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lean import contract
-from lean.model.geometry import (
-    EDGE_COLUMN,
-    FIELD_COLUMN,
-    PAIR_COLUMNS,
-    GeometryColumn,
-    PairHead,
-    PairQuery,
-    SupportTable,
-    support_table,
-)
+from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.position import Rotary, make_position_code
 from lean.model.priors import column_log_prior, log_prior
 from lean.model.temporal import Temporal
@@ -119,6 +110,25 @@ INCOMING_CLASS_FREQUENCIES = (0.99254, 0.00703, 0.00043)
 # one bullet; 15 would give 4.3-point bins): 99% of the hit steps in 18 bins, the largest
 # 32% (the full bullets).
 DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
+# The seen head (queue item 27, author 2026-11-29): P(this ship is inside at least one living
+# enemy's sight), the game's own sight test (lean.game.sighted_by_enemy: the sight egg, the
+# tracking circle for a ship its enemies held on the tick before, the fields' cores blocking)
+# after the tick's step, as the step's perceive tests it; trained on the viewer's own living
+# ships only (an enemy's "seen by us" is in the observation, Obs.visible). Recorded after
+# INCOMING_COLUMNS in next_state_target's record (0 or 1). SEEN_RATE: the measured share of
+# living ship steps in sight, the head's initial bias (log of the two classes' shares): the
+# default scripted agent against itself, 4v4 under the training game, 128 environments x 6,000
+# ticks on the CPU, finished games re-dealt (2026-11-29, queue item 27,
+# docs/rewrite/sections/heads-27/collect_seen.py): 2,677,655 of 4,555,159 ship steps (0.588;
+# by the game's tick: 0.35 in the first 10 s, 0.67 to 33 s, 0.83 to 67 s, 0.89 after, as the
+# zone closes the teams in).
+SEEN_RATE = 0.588
+
+
+def seen_targets(config: ModelConfig, record: Tensor) -> Tensor:
+    """The seen head's class (...) long (1 in an enemy's sight after the step, 0 not) from
+    next_state_target's record (..., record size)."""
+    return (record[..., config.next_state_size + len(INCOMING_COLUMNS)] > 0.5).long()
 
 
 def incoming_targets(config: ModelConfig, record: Tensor) -> tuple[Tensor, Tensor]:
@@ -160,12 +170,8 @@ class ModelConfig:
     incoming_classes: the incoming-hit head's classes (INCOMING_CLASSES: what hits the ship on
     the step); incoming_class_frequencies: their measured shares, its initial biases (log);
     damage_column: the damage head's support (shield points, on the steps with a hit).
-    geometry_heads: the relative-geometry heads (lean.model.geometry: the pairwise head over
-    ship pairs and ship-field pairs, the map-edge column on the auxiliary heads); False (an
-    ablation) builds none. pair_hidden: the pair layer's width; pair_combine: "product"
-    (GELU(RMSNorm(u_i x v_j)), the default) or "sum" (GELU(u_i + v_j), item 8c's);
-    pair_gates: each side value x sigmoid(gate) (off by default: with a product the two gates
-    would merge into one joint gate); pair_columns, field_column, edge_column: the targets.
+    seen_rate: the seen head's measured base rate (SEEN_RATE: the share of own living ship
+    steps in an enemy's sight), its initial bias.
     hit_classes: the hit head's outcomes for the bullet a ship emits on a tick, in
     lean.contract's StepOut.shot_outcome order (0 missed, 1 hit an enemy, 2 hit a team-mate);
     hit_class_frequencies: their measured shares, the hit head's initial biases (log).
@@ -214,16 +220,10 @@ class ModelConfig:
     rotate_values: bool = True
     next_state_columns: tuple[NextStateColumn, ...] = NEXT_STATE_COLUMNS
     next_state_sigma: float = 0.75
-    geometry_heads: bool = True
-    pair_hidden: int = 128
-    pair_combine: str = "product"
-    pair_gates: bool = False
-    pair_columns: tuple[GeometryColumn, ...] = PAIR_COLUMNS
-    field_column: GeometryColumn = FIELD_COLUMN
-    edge_column: GeometryColumn = EDGE_COLUMN
     incoming_classes: tuple[str, ...] = INCOMING_CLASSES
     incoming_class_frequencies: tuple[float, ...] = INCOMING_CLASS_FREQUENCIES
     damage_column: GeometryColumn = DAMAGE_COLUMN
+    seen_rate: float = SEEN_RATE
 
     @classmethod
     def for_arena(cls, arena_radius: float, **fields) -> ModelConfig:
@@ -263,8 +263,9 @@ class ModelConfig:
 
     @property
     def next_state_record_size(self) -> int:
-        """next_state_target's columns: the next-state head's, then INCOMING_COLUMNS."""
-        return len(self.next_state_columns) + len(INCOMING_COLUMNS)
+        """next_state_target's columns: the next-state head's, INCOMING_COLUMNS, then the
+        seen head's label."""
+        return len(self.next_state_columns) + len(INCOMING_COLUMNS) + 1
 
 
 def draw_position_offset(
@@ -282,13 +283,14 @@ def draw_position_offset(
 
 
 def next_state_target(
-    config: ModelConfig, state, next_state, step_out, tick_length: float
+    config: ModelConfig, state, next_state, step_out, tick_length: float, sighted: Tensor
 ) -> Tensor:
     """The next-state record, (E, N, next_state_record_size) float32: the next-state head's
     targets in the columns' units, then INCOMING_COLUMNS (the incoming-hit and damage heads'
     source: the damage the ship took on the step from real bullets and from collisions, shield
     points before the shield's clamp; StepOut.bullet_damage and collision_damage summed over
-    the attackers).
+    the attackers), then the seen head's label (`sighted` (E, N) bool: in a living enemy's
+    sight after the step, lean.game.sighted_by_enemy; 1 or 0).
 
     `state` and `next_state` are consecutive lean.contract.State objects, `step_out` the
     StepOut of the step between them, `tick_length` the game's tick in seconds. Columns, by
@@ -299,7 +301,8 @@ def next_state_target(
     speed, energy: the plain change of the proper speed and of the store.
     The next-state columns of rows that are dead or absent in either state, and of ticks
     where the episode ended, must be masked by the caller; the incoming columns are defined
-    for every row alive at the step's start (the step that kills a ship is a hit).
+    for every row alive at the step's start (the step that kills a ship is a hit), and so is
+    the seen label.
     """
     h = tick_length
     cos, sin = state.heading_cos, state.heading_sin
@@ -319,7 +322,10 @@ def next_state_target(
     }
     incoming = (step_out.bullet_damage.sum(1), step_out.collision_damage.sum(1))
     return torch.stack(
-        [columns[column.name] for column in config.next_state_columns] + list(incoming), -1
+        [columns[column.name] for column in config.next_state_columns]
+        + list(incoming)
+        + [sighted.to(state.x.dtype)],
+        -1,
     ).float()
 
 
@@ -596,25 +602,18 @@ class Policy(nn.Module):
             config,
         )
         # The learner's auxiliary heads, one group: next state (a categorical per column), hit
-        # (the shooter's), incoming hit and damage (the target's) and, with the geometry
-        # heads, the map edge.
+        # (the shooter's), incoming hit and damage (the target's), seen (in an enemy's sight).
         auxiliary = (
             config.next_state_size * config.next_state_bins,
             config.hit_classes,
             len(config.incoming_classes),
             config.damage_column.bins,
+            2,
         )
-        if config.geometry_heads:
-            auxiliary += (config.edge_column.bins,)
         self.auxiliary_heads = HeadGroup(config.width, config.head_hidden, auxiliary, config)
-        self.pair_head = PairHead(config) if config.geometry_heads else None
         # The supports on the device, built once (a table made inside a compiled graph is a
         # host-to-device copy at every call); not in the state dict.
         families = {"damage": (config.damage_column,)}
-        if config.geometry_heads:
-            families.update(
-                pair=config.pair_columns, field=(config.field_column,), edge=(config.edge_column,)
-            )
         for family, columns in families.items():
             for part, table in zip(SupportTable._fields, support_table(columns), strict=True):
                 self.register_buffer(f"{family}_{part}", table, persistent=False)
@@ -625,22 +624,16 @@ class Policy(nn.Module):
         self.register_buffer(
             "incoming_log_prior", torch.log(shares / shares.sum()), persistent=False
         )
-        if config.geometry_heads:
-            # The pair columns' weights on the two orders of a sampled pair (PairHead.forward):
-            # the order-dependent columns half on each, the others all on first < second.
-            orders = torch.tensor([column.both_orders for column in config.pair_columns])
-            self.register_buffer(
-                "pair_order_weights",
-                torch.stack([torch.where(orders, 0.5, 1.0), torch.where(orders, 0.5, 0.0)]),
-                persistent=False,
-            )
+        # The seen head's base rate (its initial biases; the diagnostics' baseline).
+        rate = torch.tensor([1.0 - config.seen_rate, config.seen_rate], dtype=torch.float64)
+        self.register_buffer("seen_log_prior", torch.log(rate).float(), persistent=False)
         self.initialise_priors()
 
     def initialise_priors(self) -> None:
         """Every categorical head's output bias at the log of its target's measured marginal
         (Lin et al. 2017's prior bias; lean.model.priors), the last weights staying small
-        (orthogonal, gain 0.01): the next-state columns, the damage and the map edge here, the
-        pairs in PairHead; the hit and incoming-hit heads at their measured class shares. A
+        (orthogonal, gain 0.01): the next-state columns and the damage; the hit, incoming-hit
+        and seen heads at their measured class shares. A
         support without a recorded marginal keeps the bias 0 (uniform). The policy head keeps
         bias 0 (the PPO practice: a near-uniform policy, Andrychowicz et al. 2021).
 
@@ -670,17 +663,13 @@ class Policy(nn.Module):
             shares = torch.tensor(config.hit_class_frequencies, dtype=torch.float32)
             self.auxiliary_heads.lasts[1].bias.copy_(torch.log(shares / shares.sum()))
             self.auxiliary_heads.lasts[2].bias.copy_(self.incoming_log_prior)
-            columns = [(3, config.damage_column)]
-            if config.geometry_heads:
-                columns.append((4, config.edge_column))
-            for index, column in columns:
-                prior = column_log_prior(column)
-                if prior is not None:
-                    self.auxiliary_heads.lasts[index].bias.copy_(prior)
+            prior = column_log_prior(config.damage_column)
+            if prior is not None:
+                self.auxiliary_heads.lasts[3].bias.copy_(prior)
+            self.auxiliary_heads.lasts[4].bias.copy_(self.seen_log_prior)
 
     def support(self, family: str) -> SupportTable:
-        """A head's SupportTable on the device: "pair", "field", "edge" (with the geometry
-        heads) or "damage"."""
+        """A head's SupportTable on the device: "damage"."""
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
     def initial_carry(self, envs: int, slots: int, device) -> Tensor:
@@ -714,22 +703,21 @@ class Policy(nn.Module):
         carry: Tensor,
         reset: Tensor,
         position_offset: Tensor | None = None,
-        pairs: PairQuery | None = None,
     ) -> Sequence:
         """T ticks for the learner; equal to T calls of step.
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
         0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
         (E, 2) or (T, E, 2) metres.
-        pairs: the pairs the pairwise head evaluates (lean.model.geometry.PairQuery), or None.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, NEXT_STATE, BINS) (a categorical per column of
         next_state_target, over the bins of next_state_centres), hit logits (T, E, N,
         HIT_CLASSES) (the outcome of the bullet each ship emits on that tick), the carry
-        after the last tick; with the geometry heads the map-edge logits (T, E, N,
-        edge bins) and, given `pairs`, the pairwise head's logits (PairHead.forward); the
-        incoming-hit logits (T, E, N, incoming classes) and the damage logits (T, E, N,
-        damage bins) (what hits the ship on this tick's step, and its damage).
+        after the last tick; the incoming-hit logits (T, E, N, incoming classes) and the damage
+        logits (T, E, N, damage bins) (what hits the ship on this tick's step, and its
+        damage); the seen logits (T, E, N, 2) (in an enemy's sight after the step); and the
+        ships' trunk tokens (T, E, N, width), which the heads read (the learner's pair probe
+        reads them detached, lean.learn.probe).
         """
         if position_offset is not None and position_offset.dim() == 2:
             position_offset = position_offset[None]
@@ -739,10 +727,9 @@ class Policy(nn.Module):
             reset,
             position_offset,
             with_auxiliary=True,
-            query=pairs,
         )
 
-    def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary, query=None):
+    def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary):
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (
@@ -813,29 +800,24 @@ class Policy(nn.Module):
         value_logits = value_logits.view(
             ticks, envs, slots, self.config.value_levels, self.config.value_bins
         )
-        next_state = hit_logits = edge_logits = pair_logits = field_logits = None
-        incoming_logits = damage_logits = None
+        next_state = hit_logits = incoming_logits = damage_logits = seen_logits = None
         if with_auxiliary:
-            next_state, hit_logits, incoming_logits, damage_logits, *edge = self.auxiliary_heads(
-                ships
+            next_state, hit_logits, incoming_logits, damage_logits, seen_logits = (
+                self.auxiliary_heads(ships)
             )
             next_state = next_state.view(
                 ticks, envs, slots, self.config.next_state_size, self.config.next_state_bins
             )
-            edge_logits = edge[0] if edge else None
-            if query is not None and self.pair_head is not None:
-                pair_logits, field_logits = self.pair_head(ships, field_memory, query)
         return Sequence(
             logits,
             value_logits,
             next_state,
             hit_logits,
             torch.stack(new_carry),
-            edge_logits,
-            pair_logits,
-            field_logits,
             incoming_logits,
             damage_logits,
+            seen_logits,
+            ships if with_auxiliary else None,
         )
 
 
@@ -847,11 +829,10 @@ class Sequence(NamedTuple):
     next_state: Tensor | None
     hit: Tensor | None
     carry: Tensor
-    edge: Tensor | None = None
-    pairs: Tensor | None = None
-    fields: Tensor | None = None
     incoming: Tensor | None = None
     damage: Tensor | None = None
+    seen: Tensor | None = None
+    ships: Tensor | None = None  # the ships' trunk tokens (T, E, N, width)
 
 
 def field_heading(field_pos: Tensor) -> Tensor:

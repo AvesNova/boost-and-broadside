@@ -67,7 +67,7 @@ def save_checkpoint(
     path, policy: nn.Module, averages: WeightAverages, config: LearnConfig, **extra
 ) -> None:
     """The live weights, both averages, the model's and the learner's configs, and `extra`
-    (stage, updates, steps, the teacher term, ...) in one file, written to a temporary file
+    (stage, updates, steps, ...) in one file, written to a temporary file
     that then replaces `path` (a write that fails part way leaves the previous file whole)."""
     path = Path(path)
     temporary = path.with_name(path.name + ".tmp")

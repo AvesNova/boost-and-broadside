@@ -104,7 +104,7 @@ def test_decoded_errors_against_known_targets():
     for index in (0, 10, 31):
         error = d.column_error(column, peaked(32, index), real[index] + 25.0, centres)
         assert error.item() == pytest.approx(25.0, rel=1e-4)
-    angle = GeometryColumn("train_angle", 32, 0.0, circular=True, both_orders=True)
+    angle = GeometryColumn("train_angle", 32, 0.0, circular=True)
     centres = column_centres(angle)
     last = centres[-1].item()  # just below pi
     error = d.column_error(angle, peaked(32, 31), torch.tensor(-math.pi + 0.01), centres)
@@ -283,7 +283,6 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
             make_optimiser(config, twin),
             rollout,
             cloning=cloning,
-            teacher_weight=0.0 if cloning else 0.5,
             generator=torch.Generator().manual_seed(5),
             diagnose_heads=diagnose_heads,
         )
@@ -294,10 +293,11 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
     assert {name: measured[name] for name in plain} == plain
     assert any(name.startswith("representation/effective_rank/") for name in measured)
     assert "heads/next_state/error/along_m" in measured
-    assert (
-        "heads/pair/baseline/range_m" in measured and "heads/edge/baseline/map_edge_m" in measured
-    )
+    assert "heads/pair/baseline/range_m" in measured  # the pair probe's held-out baseline
+    assert measured["probe/pair/fit_steps"] > 0 and measured["probe/pair/fit_seconds"] > 0
+    assert not any(name.startswith(("heads/field/", "heads/edge/")) for name in measured)
     assert "heads/incoming/base_rate_nats" in plain and "incoming" in plain and "damage" in plain
+    assert "heads/seen/base_rate_nats" in plain and "seen" in plain
     errors = {name: value for name, value in measured.items() if "/error/" in name}
     errors |= {name: value for name, value in measured.items() if "/baseline/" in name}
     assert all(math.isfinite(value) for value in errors.values()), errors
@@ -332,19 +332,6 @@ def test_baselines_and_splits_on_constructed_rows():
     assert out[f"{d.RATIO}heads/pair/error/range_m"].tolist() == [9.0, 4.0]
 
 
-def test_field_groups_split_on_the_edge_either_side():
-    """Catches the field edge's near group taken one-sided (distance < FIELD_NEAR, every row
-    inside however deep: the split before queue item 26): near is |signed distance| <
-    FIELD_NEAR on either side of the edge, far the rest, inside the negative rows."""
-    distance = torch.tensor([-1200.0, -300.0, 0.0, 450.0, 600.0, 3000.0])
-    valid = torch.tensor([True, True, True, True, True, False])
-    groups = d.field_groups(distance, valid)
-    assert groups[""].tolist() == valid.tolist()
-    assert groups["near"].tolist() == [False, True, True, True, False, False]
-    assert groups["far"].tolist() == [True, False, False, False, True, False]
-    assert groups["inside"].tolist() == [True, True, False, False, False, False]
-
-
 def test_the_incoming_measures_against_the_base_rate():
     """Catches the incoming-hit measures off their rows or the base rate's log-loss off the
     measured shares: predicted and realised bullet and collision shares and -log p(label)."""
@@ -362,4 +349,21 @@ def test_the_incoming_measures_against_the_base_rate():
         "base_rate_nats",
     )
     expected = [0.08, 0.02, 1.0 / 3.0, 1.0 / 3.0, -(math.log(0.9 * 0.08 * 0.02)) / 3.0]
+    assert torch.allclose(out, torch.tensor(expected), atol=1e-6)
+
+
+def test_the_seen_measures_against_the_base_rate():
+    """Catches the seen head's measures off their rows (the own rows only) or the base rate's
+    log-loss off the measured rate: predicted and realised shares and -log p(label)."""
+    log_prior = torch.log(torch.tensor([0.4, 0.6]))
+    logits = log_prior.expand(4, 2)
+    label = torch.tensor([1, 0, 1, 1])
+    rows = torch.tensor([True, True, True, False])
+    out = d.seen_measures(logits, label, rows, torch.tensor(3.0), log_prior)["heads/seen"]
+    assert d.SEEN_NAMES == (
+        "heads/seen/predicted",
+        "heads/seen/realised",
+        "heads/seen/base_rate_nats",
+    )
+    expected = [0.6, 2.0 / 3.0, -(2.0 * math.log(0.6) + math.log(0.4)) / 3.0]
     assert torch.allclose(out, torch.tensor(expected), atol=1e-6)

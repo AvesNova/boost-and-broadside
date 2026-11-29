@@ -12,9 +12,8 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   42 policy logits, `value_levels` value levels x 63 bins (3: the learner's, lean.learn; 5 with
   the objective levels); `sequence` returns a `Sequence` (NamedTuple)
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
-  (3) and the damage logits (31), the map-edge logits (63) and, given a `PairQuery`, the
-  pairwise head's logits ((T, E, 2K, 6, 127) and the field pairs' (T, E, K_f, 63);
-  `geometry.py`).
+  (3), the damage logits (31), the seen logits (2) and the ships' trunk tokens (T, E, N, 128:
+  the learner's detached pair probe reads them, lean.learn.probe).
 - `priors.py` + `priors.json`: the categorical heads' measured marginals, their initial
   biases (queue item 25).
 - `agent.py`: how a network acts, shared by `lean.learn`'s rollout and `lean.eval`'s runner:
@@ -29,21 +28,22 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   `position.py` (position codes, `Rotary`),
   `value.py` (`symlog`, `symexp`, `buffered_centres`, `hl_gauss_targets`, `decode_value`,
   `value_bin_centres`).
-- `next_state_target(config, state, next_state, step_out, tick_length)` makes the next-state
-  head's targets of one game step (collect records them); `next_state_cross_entropy` is the loss.
-- `geometry.py`: the relative-geometry heads (`PairHead`, `PairQuery`, `GeometryColumn`, the
-  columns, the circular supports and their HL-Gauss targets); the learner picks the pairs and
-  makes the targets (`lean.learn.geometry`).
+- `next_state_target(config, state, next_state, step_out, tick_length, sighted)` makes the
+  next-state record of one game step (collect records it: the next-state columns, the incoming
+  damage by kind, the seen label); `next_state_cross_entropy` is the loss.
+- `geometry.py`: categorical supports (`GeometryColumn`, the circular supports, `SupportTable`
+  and their HL-Gauss targets) and the pair probe's columns (`PAIR_COLUMNS`; the probe itself
+  is the learner's, `lean.learn.probe`).
 
 ## Shape
 
 Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 64, MLPs 4 x
 width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
 keys and values only. Carry `(blocks, E, 1 + N, 4, width)` float32: per token the RG-LRU state
-and the convolution's last three inputs. **2,378,687 parameters** with the geometry heads
-(197,688 of them the geometry heads: the pair head 148,217 and the map edge), 2,180,999
-without (`geometry_heads=False`); until queue item 25 2,301,906 and 2,152,738. The speed of
-the whole loop is in `lean/learn/NOTES.md`.
+and the convolution's last three inputs. **2,215,305 parameters** (queue item 27; 2,378,687
+before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
+columns since); until queue item 25 2,301,906. The speed of the whole loop is in
+`lean/learn/NOTES.md`.
 
 ## The pieces
 
@@ -53,7 +53,12 @@ the whole loop is in `lean/learn/NOTES.md`.
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
-  the pending action as an embedding (row 42 = none, a zero row).
+  the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 21 scalars
+  since queue item 27 (author 2026-11-29): the medium at the ship (ln n and its world-frame
+  gradient) added, so the model sees the field it is in directly (until then only through
+  attention to the field rows and its own speed), and the zone distance unclipped (symlog);
+  a field row is its radius and ln n (the band width, the same on every field, dropped).
+  lean/game/NOTES.md "Feature scales" has the scales.
 - **Spatial:** pre-norm attention of the trunk tokens over trunk tokens and fields in one
   softmax, an element-wise sigmoid gate after the values are rotated back, a gated MLP. No
   biases, no null key.
@@ -82,8 +87,7 @@ the whole loop is in `lean/learn/NOTES.md`.
 - **Heads:** `last(gelu(norm(first x)))`. Group 1 (every tick): policy and value. Group 2
   (`sequence` only): next state, hit (the shooter's: missed, hit an enemy, hit a team-mate),
   incoming hit (the target's: none, a bullet, a collision on the step), damage (of a step
-  with a hit) and the map edge.
-  The pairwise head (`sequence` only, given pairs) below.
+  with a hit) and seen (in an enemy's sight after the step).
 
 ## Next-state head
 
@@ -91,7 +95,7 @@ the whole loop is in `lean/learn/NOTES.md`.
 column: ln 63 = 4.143 at a uniform prediction (a fresh head starts at its measured
 marginal, below that). Bin counts per head since queue item 25 (one count per head from
 15 / 31 / 63 / 127, 2^n - 1; docs/rewrite/sections/heads-25.md): the critic and the
-next-state columns 63, the ship pairs 127, the field and map edge 63, the damage 31.
+next-state columns 63, the damage 31 (the pair probe's columns 127, lean.learn.probe).
 Every categorical support is uniform in its bin space s(x) = sign(x) knee
 ln(1 + |x| / knee) (`lean.model.value.symlog`; knee 0 = linear): 57 across the measured range,
 the outermost centres at the measured ends, then `BUFFER_COLUMNS` = 3 more of the same width
@@ -141,85 +145,31 @@ scripted, 6.17M ship steps, `docs/rewrite/sections/heads-25/collect_damage.py`):
 99.254%, bullet 0.703%, collision 0.043%; damage on the hit steps median 7.1, 99th
 percentile 27, 99.9th 51 points. Details: `docs/rewrite/sections/heads-25.md` section 5.
 
-## Geometry heads (queue item 8c, author 2026-11-28)
+## Seen head (queue item 27, author 2026-11-29)
 
-Representation shaping: the current geometry as the team sees it, exact targets from the game's
-own functions (`lean.game.pair_geometry`, `field_edge_distance`, `geometry_record`'s edge
-column; `lean/game/tests/test_geometry.py`). Rows the team sees: its living ships and the
-enemies visible this tick; a pair with a hidden or dead ship is masked (`lean.learn.geometry`).
+P(this ship is inside at least one living enemy's sight), the game's own sight test after the
+tick's step (`lean.game.sighted_by_enemy`: the sight egg, the tracking circle for a ship its
+enemies held on the tick before, the fields' cores blocking), as the step's perceive tests it
+(one tick ahead, as the incoming-hit head; the label of the observation's own tick would need
+the previous tick's sightings, which the rollout does not keep). A Bernoulli (2 classes) on
+the auxiliary group, trained only on the viewer's own living ships (an enemy's "seen by us" is
+already in the observation, `Obs.visible`), its bias at the log of the measured base rate:
+**0.588** of 4.56M ship steps (the default scripted agent against itself, 4v4, the training
+game, 128 environments x 6,000 ticks on the CPU, `docs/rewrite/sections/heads-27/collect_seen.py`;
+0.35 in a game's first 10 s, 0.89 after 67 s as the zone closes in). The label is the
+next-state record's last column (`seen_targets`): one float16 column more in the stored record,
+no new rollout field.
 
-- **Pairwise head** (`PairHead`): per ship two projections of its normed trunk token to
-  128, u (the ship's side, shared) and v (the other ship's side); fields their own
-  other-side projection of the map memory. A pair is GELU(RMSNorm(u_i x v_j)) (queue item
-  25, author 2026-11-29: the product combine for every pair head, the ship pairs and the
-  field pairs each their own norm; the norm sets the product's scale, which is the
-  product of the sides' scales, at initialisation and throughout; MFB's normalisation
-  after the product, Yu et al. 2017), then one Linear for all six columns (one bin
-  count, 127: logits (T, E, 2K, 6, 127), rows K..2K-1 the reversed order, which only the
-  order-dependent columns train). No per-side gates by default (the author, ~13:50: with a
-  product the two gates would merge into one joint gate sigma(g_u) sigma(g_v), and the
-  product, norm and GELU supply the nonlinearity; `pair_gates=True` brings them back);
-  `pair_combine="sum"` is item 8c's GELU(u_i + v_j). The learner samples K pairs per view
-  and tick before the pair layers (cost scales with K).
-- **Ship pairs** (first < second, the upper triangle): range, range rate, line-of-sight rate
-  (symmetric) and the energy difference (antisymmetric: first minus second; the lower triangle
-  would be its negative) on one order; the antenna train angle and the gun solution error in
-  both orders (first on second, second on first). Aspect angle and heading crossing angle
-  follow from the train angles in both orders (aspect = pi - the other's train angle; the
-  crossing angle = own train angle - the other's + pi), so they are not predicted.
-- **Ship-field pairs:** the signed distance to the field's edge (the middle of its band,
-  negative inside).
-- **Map edge:** the signed distance beyond the zone's current edge (`lean.game.boundary_distance`
-  at the row's tick: it follows the shrinking radius), per ship on the auxiliary head group.
-- The gun solution error: from the launch direction of a shot now (velocity + muzzle along the
-  nose, over the map, no spread) to the lead point (the target at its world velocity after the
-  bullet's drag-law time of flight, 3 fixed-point passes, capped at the bullet's life). A
-  bullet the game's `bullet_motion` flies along it passes the target within 3 cm (open map,
-  150-550 m; the test).
+## Removed (queue item 27, author 2026-11-29)
 
-Supports: every column a categorical in nats, HL-Gauss sigma 0.75 bin widths, a head's
-columns stacked (`SupportTable`: one batched target, log-softmax and cross-entropy;
-`support_targets` does the linear clamp and the circle's wrap per column by a mask). Linear and
-symlog columns use `buffered_centres` (the measured range plus 3 buffer columns each end, as
-every support here). Angles are a circle of bins over (-pi, pi], uniform in s = symlog(angle,
-knee) (knee 0: uniform), the Gaussian wrapped onto the circle (each bin takes the mass at
-its nearest image; no seam at +-pi).
-
-Ranges measured 2026-11-28 (queue item 15, the core rules with the shrinking zone; the
-default scripted agent against itself, training game, every 8th tick on 256 environments,
-both views, the rows the team sees; 4v4 5.3M ship pairs, 24.7M ship-field pairs, 2.5M ships;
-also 1v1 and 16v16; `docs/rewrite/sections/calibrate-15/`): each range the 99.9% interval over
-the three team sizes rounded out; each knee about the finest scale that matters, traded
-against the bins' balance. The ship-pair columns (first measured ~04:00 on the fixed arena)
-still fit and are unchanged; the field edge and the map edge changed. Bin widths in target
-units: innermost, outermost. Occupancy (4v4 / 1v1 / 16v16): bins holding 99% of the mass, the
-largest bin's share.
-
-Bins below are item 15's 32 (and the occupancy at 32); since item 25 the ship pairs have
-127 and the field and map edge 63 (widths and occupancy at every count in
-docs/rewrite/sections/heads-25.md).
-
-| Column | Bins | Range | Knee | Bins: innermost, outermost | 4v4 0.1% / 50% / 99.9% | 99% in, largest |
-|---|---|---|---|---|---|---|
-| range (m) | 32 | 0 to 6,700 | 100 | 18 m, 1.75 km | 22 / 778 / 6,448 | 23 / 15 / 22, 6.9 / 10.6 / 11.9% |
-| range rate (m/s) | 32 | +-1,000 | 50 | 13, 471 | -745 / -76 / 597 | 21 / 21 / 21, 9.8 / 6.4 / 9.7% |
-| line-of-sight rate (rad/s) | 32 | +-6 | 0.05 | 0.021, 6.1 | -5.9 / 0 / 5.9 (1v1 +-8.6) | 22 / 25 / 20, 8.7 / 9.3 / 12.3% |
-| energy difference (store) | 32 | +-33,000 (the full store) | linear | 2,640 | -32,820 / 0 / 32,810 | 26 / 22 / 26, 17.2 / 26.8 / 12.2% |
-| train angle (rad) | 32 | circle | uniform | 0.196 (11.25 deg) | about uniform | 32 / 32 / 32, 7.2 / 8.0 / 5.4% |
-| gun error (rad) | 32 | circle | 0.02 | 6.9 mrad, 0.73 | | 30 / 31 / 29, 8.6 / 9.6 / 9.2% |
-| field edge (m) | 32 | -1,500 to 6,200 (-2,000 to 7,000) | 200 (50) | 50 m, 2.8 km | -1,424 / 2,107 / 6,068 | 23 / 23 / 23, 15.4 / 15.3 / 15.5% (was 21%) |
-| map edge (m) | 32 (16) | -3,900 to 300 (-4,200 to 300) | 1,000 (100) | 77 m, 453 m | -3,831 / -1,516 / 60 | 19 / 20 / 19, 8.3 / 15.1 / 10.9% (was 6 of 16, 38-46%) |
-
-Knees: range 100 m (collisions are tens of metres, the gun range 697 m); range rate 50 m/s; the
-line-of-sight rate 0.05 rad/s (a sustained turn is 0.70 rad/s); the gun error 0.02 rad (a hit
-needs about 8 mrad at 300 m: half the 4.75 m hit width); the field edge 200 m (the band is 160
-m wide; knee 50 put 21% of the mass in one far bin); the map edge 1,000 m (the boundary ramp
-is 300 m; the innermost bin 77 m). The map edge has 32 bins since 2026-11-28 (16 before, when
-the scripted agent rarely neared a fixed edge; the shrinking zone brings every ship to it, and
-16 bins left 6 for the mass). The bounded columns (range, energy difference, map edge) keep the
-buffer columns beyond their hard bounds (unused bins, 3 of 32), for one support layout
-everywhere.
-
+- **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the
+  `geometry_heads`, `pair_*`, `field_column` and `edge_column` settings, their priors). The
+  field side could not work: it was the raw map memory in the offset frame, and the trunk
+  keeps no offset-frame position for the ship (docs/rewrite/sections/fields-26.md). The ship
+  pairs stopped being a loss term: they are now a detached probe on the diagnostics pass
+  (lean.learn.probe), which measures what the trunk holds without shaping it.
+- **The map-edge head:** its target (the zone distance) is an input; predicting an input
+  taught nothing.
 
 `tests/test_model.py`: `sequence` equals repeated steps (resets, masks, fields, rotated
 values on and off); a reset forgets state; padding and permutation leave real ships unchanged;
@@ -230,8 +180,8 @@ unscaled; next-state targets, bins and loss; the incoming-hit class and damage f
 symmetric range), the symlog round trip and HL-Gauss decoding within a bin on every support; backward
 reaches every parameter and no masked row; Adam fits a tiny batch; bf16 is close to float32;
 compiled `step` matches eager; the model reads fog; the circular bins wrap with no seam
-(both knees), the gun-error circle is finest near zero, every geometry support's size; the
-pairwise head reads only its two ships and the order.
+(both knees), the gun-error circle is finest near zero, every support's size; the seen head
+starts at its base rate and reads its own record column.
 
 ## Open
 
@@ -242,7 +192,6 @@ pairwise head reads only its two ships and the order.
 - Grid cells (gain, phases, spacings) and the `v2_codes` period are builder picks.
 - No parity test against v2's modules; no compiled or bf16 `sequence` test here (the learner's
   compiled tests cover the loss graph).
-- The pairwise head has a ship and a field other-side projection; zones would add theirs.
 - The map centre is the origin in three places: the game token's position code (`code(offset)`)
   and its rotary (identity: position 0, heading 0), and the fields' rotary heading (toward the
   origin). The zone's centre is the origin today (item 13); a moving centre (staged zones)
@@ -250,8 +199,9 @@ pairwise head reads only its two ships and the order.
   scaled globals) or add the zone as its own key. The position codes themselves (Fourier, 64
   m to 20 km, random offset over the coarsest period) and the rotary reach (twice the arena's
   diameter, `ModelConfig.for_arena` on the radius at the deal) read no zone and need no change.
-- A checkpoint saved before the geometry heads does not load into a ModelConfig with them on
-  (missing keys): load it with `geometry_heads=False` (no shim kept).
+- A checkpoint saved before queue item 27 (2026-11-29) does not load: the ship and field
+  encoders' first Linears changed width (21 ship scalars, 2 field features), the pair head
+  and the map-edge head are gone and the seen head is new. Expected; no shim kept.
 - A checkpoint saved before queue item 25 (2026-11-29) does not load: the next-state head
   lost the shield column, the auxiliary group gained the incoming-hit and damage heads,
   the pair head's Linears and bin counts changed (and the map edge's), and the

@@ -11,7 +11,7 @@ results. Plain eager code that also compiles.
 | `game/` | The game step, the ship card, spawns, fog, the flight tuning analysis | `game/NOTES.md` |
 | `scripted/` | The scripted opponent (yardstick, BC teacher, personas) and a weaker chaser | `scripted/NOTES.md` |
 | `model/` | The policy: gated rotary attention, a Griffin recurrent block per token, categorical heads | `model/NOTES.md` |
-| `learn/`, `train.py` | Rollout, the BC stage, PPO with a shrinking teacher term, the league, checkpoints | `learn/NOTES.md` |
+| `learn/`, `train.py` | Rollout, the BC stage, PPO (no teacher term), the league, checkpoints | `learn/NOTES.md` |
 | `eval/` | The evaluation runner, the game store, Elo, the crossover | `eval/NOTES.md` |
 | `sandbox/`, `tool/` | The flight sandbox's world and the local web tool (tuning charts, fly the game) | `sandbox/NOTES.md`, `tool/NOTES.md` |
 

@@ -142,10 +142,10 @@ def test_the_observation_reads_the_current_and_next_circle_and_the_time_left():
         ):
             assert float(globals_[column[name]]) == pytest.approx(value, abs=1e-5), name
         ship = observe(PLAIN, state, 0).ship[0, 0]
-        assert float(ship[BOUNDARY_SCALAR]) == pytest.approx(
-            min(max((radius - 1500.0) / core.BOUNDARY_CLIP, -1.0), 1.0), abs=1e-5
-        )
-        edge = core.geometry_record(PLAIN, state)[0, 0, core.GEOMETRY_COLUMNS.index("edge")]
+        inside = (radius - 1500.0) / core.ZONE_DISTANCE_SCALE  # unclipped (queue item 27)
+        expected = math.copysign(math.log1p(abs(inside)), inside)
+        assert float(ship[BOUNDARY_SCALAR]) == pytest.approx(expected, abs=1e-5)
+        edge = core.boundary_distance(state.constants, state.tick, state.x, state.y)[0, 0]
         assert float(edge) == pytest.approx(1500.0 - radius, abs=1e-2)
 
 

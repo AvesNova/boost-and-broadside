@@ -21,8 +21,9 @@ JOINT = STICKS * POWERS * FIRES
 BULLET_SLOTS = 12
 SHIP_TYPES = 1  # len(lean.game.card.TYPE_NAMES)
 
-# Per-ship observation row: 18 scaled scalars, 4 flags, then the ship-type one-hot.
-SHIP_SCALARS = 18
+# Per-ship observation row: 21 scaled scalars, 4 flags, then the ship-type one-hot (queue item
+# 27, author 2026-11-29: the medium at the ship, ln n and its gradient, added; 18 before).
+SHIP_SCALARS = 21
 SHIP_FLAGS = 4
 SHIP_FEATURES = SHIP_SCALARS + SHIP_FLAGS + SHIP_TYPES
 # The game token's row (lean.game.core.observe; author 2026-11-28, laid out for staged zones):
@@ -40,9 +41,10 @@ GLOBAL_COLUMNS = (
     "enemy_alive",
 )
 GLOBAL_FEATURES = len(GLOBAL_COLUMNS)
-# Per-field observation row (v2's field inputs, src/bnb/models/yemong/inputs.py): radius over
-# 1000 m, band width over 40 m, level (half-octaves of the refractive index) over 2.
-FIELD_FEATURES = 3
+# Per-field observation row: radius over 1000 m and the level as ln n (queue item 27, author
+# 2026-11-29: the band width, the same 160 m on every field, dropped; the level in half-octaves
+# over 2 became ln n, the ship's medium input's units; v2's inputs.py had all three).
+FIELD_FEATURES = 2
 
 
 NO_PENDING = JOINT  # Obs.pending of a row whose pending action is not observed
