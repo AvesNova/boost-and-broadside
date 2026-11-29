@@ -164,7 +164,9 @@ def run(game_settings: dict) -> float:
     member = torch.tensor(holders, device=device)[pick]
     carry = dataclasses.replace(carry, member=member, slot=slot)
     state, carry = segment(state, carry)  # RL: the routing graph plays the networks
-    learn_update(config, policy, optimiser, store, generator=generator, compiled=True)
+    learn_update(
+        config, policy, optimiser, store, teacher_weight=0.5, generator=generator, compiled=True
+    )
     if device.type == "cuda":
         torch.cuda.synchronize()
     return time.perf_counter() - PROCESS_START
