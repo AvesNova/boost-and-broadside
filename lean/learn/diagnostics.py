@@ -59,8 +59,9 @@ PAIR_UNITS = {
 # The diagnostics pass's splits (queue item 25, author 2026-11-29): ship pairs nearer than
 # PAIR_NEAR_RANGE (about the 589 m gun range) or not; the gun error's rows with the target
 # within NOSE_ANGLE of the gun's line (where the aim's precision decides a hit: the 8 mrad
-# tolerance at 300 m); ship-field pairs whose edge is nearer than FIELD_NEAR (inside included)
-# or not.
+# tolerance at 300 m); ship-field pairs whose edge is within FIELD_NEAR on either side
+# (|signed distance| < FIELD_NEAR, author 2026-11-29: queue item 26) or not, and the pairs with
+# the ship inside the field (signed distance < 0) on their own.
 PAIR_NEAR_RANGE = 600.0
 NOSE_ANGLE = 0.1
 FIELD_NEAR = 500.0
@@ -369,6 +370,14 @@ def split_errors(
         )
 
 
+def field_groups(distance: Tensor, valid: Tensor) -> dict[str, Tensor]:
+    """The field edge's row groups ({name: mask}, "" every valid row) from the signed distance
+    (negative inside): near the edge on either side (|distance| < FIELD_NEAR), far (the rest)
+    and inside (distance < 0)."""
+    near = distance.abs() < FIELD_NEAR
+    return {"": valid, "near": valid & near, "far": valid & ~near, "inside": valid & (distance < 0)}
+
+
 def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
     """The geometry heads' errors in game units (lean.learn.geometry.geometry_losses with
     `errors`), RATIO measures over the rows and weights the losses use, each with its
@@ -377,8 +386,9 @@ def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
     `heads/pair/{error,baseline}[/near|/far]/<column>_<unit>` (near: closer than
     PAIR_NEAR_RANGE) and `heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| below
     NOSE_ANGLE);
-    `heads/field/{error,baseline}[/near|/far]/field_edge_m` (near: the edge closer than
-    FIELD_NEAR, inside included).
+    `heads/field/{error,baseline}[/near|/far|/inside]/field_edge_m` (near: the edge within
+    FIELD_NEAR on either side, |distance| < FIELD_NEAR; far the rest; inside: the ship inside
+    the field, distance < 0).
     edge = (target (..., N), observed rows, count); pairs = stacked_pair_targets' (values,
     valid, weight, distance) and the pair count; fields = (distance, Sampled, count) or None."""
     config = policy.config
@@ -415,8 +425,6 @@ def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
         column = config.field_column
         table = policy.support("field")
         error = column_error(column, outputs.fields, distance, table.centres[0])
-        near = distance < FIELD_NEAR
-        valid = sample.valid
         split_errors(
             out,
             "heads/field",
@@ -424,8 +432,8 @@ def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
             column,
             error,
             distance,
-            torch.where(valid, sample.weight, 0.0),
-            {"": valid, "near": valid & near, "far": valid & ~near},
+            torch.where(sample.valid, sample.weight, 0.0),
+            field_groups(distance, sample.valid),
         )
     return out
 
@@ -444,7 +452,7 @@ def head_error_names(config) -> set[str]:
     add("heads/damage", "damage_points", ("",))
     if config.geometry_heads:
         add("heads/edge", "map_edge_m", ("",))
-        add("heads/field", "field_edge_m", ("", "near", "far"))
+        add("heads/field", "field_edge_m", ("", "near", "far", "inside"))
         for column in config.pair_columns:
             unit = PAIR_UNITS.get(column.name, ("", 1.0))[0]
             groups = ("", "near", "far") + (("nose",) if column.name == "gun_error" else ())

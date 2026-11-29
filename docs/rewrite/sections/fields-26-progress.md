@@ -21,3 +21,16 @@
 - 17:55 E5 started: the whole model trained on the field loss alone from the checkpoint (CPU,
   12 views x 24 ticks, Adam 3e-4, 1,500 steps, ~0.55 s/step): offset vs zero offset vs head-only
   vs fresh init. ETA 18:12 (worst 18:25).
+- 18:00 E2 measurement check (hand-made rows, perfect head = log of its own HL-Gauss target,
+  constant head at the mean): decoded error 1.5-14 m for the perfect head, the constant head
+  equals the baseline in every group, the baseline matches a hand computation. Not a
+  measurement bug. The near group's baseline is the global constant's deviation, so near
+  error < near baseline is a weak test.
+- 18:05 Author (via coordinator): check the sign; near should be |d| < 500. Sign checked end to
+  end: target |ship - centre| - r (negative inside), bins -2,095..8,442 m (symlog, signed),
+  symexp decode signed, prior's P(inside) 5.5% vs measured 4.8% (prior bias == field_last
+  bias). Consistent. Fixed the split: near = |d| < FIELD_NEAR, plus an `inside` group
+  (`field_groups`, test_field_groups_split_on_the_edge_either_side). test_wandb_views fails
+  before and after on this machine (wandb_workspaces not installed): not this change.
+  On real.pt the checkpoint head predicts a mean of 1,554 m for inside rows (target -450),
+  2,035 for |d| < 500 (target 118), 2,477 for far (2,655); corr(pred, target) 0.41.

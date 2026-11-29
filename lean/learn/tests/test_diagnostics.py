@@ -332,6 +332,19 @@ def test_baselines_and_splits_on_constructed_rows():
     assert out[f"{d.RATIO}heads/pair/error/range_m"].tolist() == [9.0, 4.0]
 
 
+def test_field_groups_split_on_the_edge_either_side():
+    """Catches the field edge's near group taken one-sided (distance < FIELD_NEAR, every row
+    inside however deep: the split before queue item 26): near is |signed distance| <
+    FIELD_NEAR on either side of the edge, far the rest, inside the negative rows."""
+    distance = torch.tensor([-1200.0, -300.0, 0.0, 450.0, 600.0, 3000.0])
+    valid = torch.tensor([True, True, True, True, True, False])
+    groups = d.field_groups(distance, valid)
+    assert groups[""].tolist() == valid.tolist()
+    assert groups["near"].tolist() == [False, True, True, True, False, False]
+    assert groups["far"].tolist() == [True, False, False, False, True, False]
+    assert groups["inside"].tolist() == [True, True, False, False, False, False]
+
+
 def test_the_incoming_measures_against_the_base_rate():
     """Catches the incoming-hit measures off their rows or the base rate's log-loss off the
     measured shares: predicted and realised bullet and collision shares and -log p(label)."""

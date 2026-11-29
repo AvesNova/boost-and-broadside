@@ -207,13 +207,15 @@ SECTIONS = (
                 "heads/pair/baseline/nose/gun_error_mrad",
             ),
             panel(
-                "field edge (m): error, baseline; near, far",
+                "field edge (m): error, baseline; near, far, inside",
                 "heads/field/error/field_edge_m",
                 "heads/field/baseline/field_edge_m",
                 "heads/field/error/near/field_edge_m",
                 "heads/field/baseline/near/field_edge_m",
                 "heads/field/error/far/field_edge_m",
                 "heads/field/baseline/far/field_edge_m",
+                "heads/field/error/inside/field_edge_m",
+                "heads/field/baseline/inside/field_edge_m",
             ),
             panel(
                 "map edge (m): error, baseline",
