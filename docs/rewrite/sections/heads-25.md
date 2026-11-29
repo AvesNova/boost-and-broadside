@@ -81,8 +81,8 @@ the train angle stays uniform (author, 2026-11-29). The gun error's knee (0.02) 
 bins together put 2.2 mrad bins at the 8 mrad tolerance.
 
 **Cost.** The pair logits are (T, B, 2K, 6, 127) with K = 8: 12,192 floats per view and tick
-(6,048 at 63, 3,072 before at 32), against about 100k floats of stored trunk activations per
-view and tick; the loss runs in float32. To check on the GPU: steps/s and peak memory against
+(6,048 at 63, 3,072 before at 32); a rough count of the trunk's saved activations per view and
+tick is of order 100k floats, so this is not free; the loss runs in float32. To check on the GPU: steps/s and peak memory against
 core (section 6).
 
 ## 2. The fused heads
@@ -164,8 +164,16 @@ norm is added (a norm discards magnitude).
   Sources: value levels (perfect-critic Monte Carlo returns), next-state and geometry columns:
   item 15's 4v4 collection (1M-row subsamples); the damage and the incoming-hit shares: the
   collection below.
-- **Prior means**: the critic's level priors read a mean near 0 (the self-play returns are
-  symmetric), not exactly 0 as a uniform softmax did.
+- **Prior means (flag)**: a fresh critic now decodes damage -0.0005, kill_death -0.007 and
+  **outcome +0.97** (of +-10), not 0 as the uniform softmax did (lean/learn/config.py: "an
+  untrained critic reads 0"). The outcome marginal is over living ships' rows, and the winners
+  keep more ships alive (survivorship), so it leans positive. Built as decided (the measured
+  marginal); mirroring the critic's marginals (the mean of each with its reverse) would restore
+  the 0 reading if wanted.
+- **Initial losses**: each head's prior entropy against ln(bins): value 3.1-3.3 of 4.14,
+  next-state 2.8-3.9 of 4.14, pairs 4.4-4.8 of 4.84, field 3.4 and map edge 3.7 of 4.14,
+  damage 2.2 of 3.43 (nats; on the measured data, the cross-entropy at the start is about
+  these plus the 0.01 of the floor).
 
 ## 5. The incoming-hit and damage heads
 
@@ -244,4 +252,39 @@ In `lean/learn/diagnostics.py`; the item 22 names are kept, these are added (pan
 
 ## 7. Checks
 
-CHECKS_PLACEHOLDER
+CPU only (OMP 4; the GPU held bnb-22-rl-resume).
+
+- Quick tier on the touched files (`-m "not slow"`): lean/model/tests/test_model.py,
+  test_priors.py, lean/learn/tests/test_geometry.py, test_diagnostics.py, test_learn.py,
+  test_hit_head.py, test_recipe.py, test_gradients.py, test_rewards.py, test_wandb_views.py:
+  all pass. test_wandb_views' offline build needs `wandb_workspaces`, which the v2-run22b
+  venv lacks (an environment gap, not this branch: it passes with the v2-logging22 venv).
+- lean/learn/tests/test_compiled.py (slow, CPU): 5 passed in 17 min (compiled collect and
+  update, the loss equal to eager, fullgraph, static through the league); the only warning
+  is the existing lru_cache one at returns.py:49.
+- ruff check and format: clean.
+- Traced operations (Dynamo, compile_check's miniature on the CPU with the counting backend;
+  core e71df993 -> heads-25), one graph each, no graph break:
+
+| Graph | core | heads-25 | change |
+|---|---|---|---|
+| minibatch_loss | 1,779 (AOT forward 2,008, backward 2,223) | 1,656 (1,947, 2,271) | -6.9% (AOT -3.0%, +2.2%) |
+| advance | 3,360 | 3,357 | -0.1% |
+| act | 577 | 577 | 0 |
+| scripted_actions | 7,036 | 7,036 | 0 |
+| slot_actions | 720 | 720 | 0 |
+| merge_league | 27 | 27 | 0 |
+
+  The loss graph shrank: the six per-column pair Linears, targets and cross-entropies became
+  one each; the new heads (incoming, damage, the base-rate measure) and the norms cost less
+  than that saved. advance: the shield column out, the two damage sums in (3 fewer).
+- Bin-count tests now check 2^n - 1 counts; the prior tests check every default support has a
+  matching record; the bf16 test's value tolerance is 0.12 (0.074 to 0.090 measured over
+  eight seeds with the prior biases, which bf16 rounds by about 0.02; the bug it guards drifted
+  0.18 to 0.26).
+
+For the coordinator (GPU): the cold compile against the 175 s budget (compile_check.py); steps/s
+and peak memory against core on the real trainer for a few updates (the pair logits are
+12,192 floats per view and tick at 127 bins, 4x item 8c's; the loss is float32); and that
+the first update's `next_state`, `pair`, `value` start below ln(bins) (the priors), and
+`incoming` near `heads/incoming/base_rate_nats`.

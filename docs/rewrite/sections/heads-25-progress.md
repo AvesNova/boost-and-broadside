@@ -23,3 +23,20 @@ bnb-22-rl-resume until ~15:00).
   damage heads off the next-state record (no new rollout record), diagnostics with RATIO
   measures, wandb panels, tests updated. Waiting on the damage collection (CPU, 256 x 4,000
   ticks 4v4, ETA 14:13) for the class shares and the damage support.
+- 14:10 the damage collection done (6.17M ship steps, 46,039 hit steps): none / bullet /
+  collision 99.254 / 0.703 / 0.043%; damage median 7.1, 99.9th 51. Damage support 0-60,
+  knee 8, 31 bins. priors.json written (make_priors.py).
+- 14:12 tried: the bf16 test failed (value logits 0.082 > 0.08). Measured 8 seeds: 0.074-0.090
+  with the priors, 0.047-0.085 without (the priors' size, rounded by bf16). Tolerance 0.12.
+- 14:14 the quick tier on the touched files: 136 passed, 2 failed (test_wandb_views' offline
+  build: `wandb_workspaces` missing from the v2-run22b venv; passes with v2-logging22's).
+  The panel check needed every possible split name (a smoke run has no near pairs or hits):
+  `diagnostics.head_error_names`. Committed and pushed (06624a7c, 3e28bcc3).
+- 14:16 found: masked pair rows' NaN targets would reach the diagnostics' sums (0 x NaN);
+  fixed (rows without weight zeroed in split_errors), committed 80208447.
+- 14:17 compile check (CPU, counting backend): minibatch_loss 1,779 -> 1,656, advance 3,360
+  -> 3,357, the rest unchanged; one graph each, no break.
+- 14:20 flag found: the outcome prior decodes +0.97 (survivorship in the living rows), not 0.
+  Built as decided; written up in heads-25.md section 4.
+- 14:35 test_compiled.py (slow, CPU): 5 passed (17 min). Docs, NOTES done. Next (the
+  coordinator, GPU): cold compile against 175 s, steps/s and peak memory against core.
