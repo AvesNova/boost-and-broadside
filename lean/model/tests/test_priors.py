@@ -27,26 +27,23 @@ def test_every_default_support_has_a_recorded_prior():
             column.knee,
         )
         assert prior is not None, column.name
-    for column in (
-        *config.pair_columns,
-        config.field_column,
-        config.edge_column,
-        config.damage_column,
-    ):
-        assert column_log_prior(column) is not None, column.name
+    assert column_log_prior(config.damage_column) is not None
+    # Only the model's heads have records (queue item 27: the pair, field-edge and map-edge
+    # records went with those heads).
+    assert {name.split("/")[0] for name in records()} == {"next_state", "geometry"}
+    assert [name for name in records() if name.startswith("geometry/")] == ["geometry/damage"]
 
 
 def test_a_prior_is_a_floored_log_distribution_and_needs_its_own_support():
     """Catches a prior that is not a distribution, a bin below the floor (unreachable), and a
     record used on a support it was not measured on."""
     config = ModelConfig()
-    for column in (*config.pair_columns, config.edge_column, config.damage_column):
-        prior = column_log_prior(column)
-        assert prior.shape == (column.bins,)
-        assert torch.allclose(prior.exp().sum(), torch.tensor(1.0), atol=1e-5)
-        assert prior.min() >= math.log(PRIOR_FLOOR / column.bins) - 1e-5
-        record = records()[f"geometry/{column.name}"]
-        assert len(record["marginal"]) == column.bins
-    edge = config.edge_column
-    assert log_prior("geometry/map_edge", edge.bins, edge.low, edge.high + 1.0, edge.knee) is None
-    assert log_prior("geometry/map_edge", 31, edge.low, edge.high, edge.knee) is None
+    column = config.damage_column
+    prior = column_log_prior(column)
+    assert prior.shape == (column.bins,)
+    assert torch.allclose(prior.exp().sum(), torch.tensor(1.0), atol=1e-5)
+    assert prior.min() >= math.log(PRIOR_FLOOR / column.bins) - 1e-5
+    assert len(records()["geometry/damage"]["marginal"]) == column.bins
+    name = "geometry/damage"
+    assert log_prior(name, column.bins, column.low, column.high + 1.0, column.knee) is None
+    assert log_prior(name, 63, column.low, column.high, column.knee) is None

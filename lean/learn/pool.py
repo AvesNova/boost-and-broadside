@@ -295,8 +295,8 @@ class League:
         return torch.where(played, rate, torch.full_like(rate, 0.5))
 
     def scripted_win_rate(self) -> float:
-        """Win rate against the yardstick for the BC gate; 0 until a game is played (so the BC
-        term starts at full weight), not the sampler's 0.5 prior."""
+        """Win rate against the yardstick (a monitor: the update's line and W&B); 0 until a
+        game is played, not the sampler's 0.5 prior."""
         if float(self.games[SCRIPTED]) <= 0.0:
             return 0.0
         return float(self.win_rates()[SCRIPTED])

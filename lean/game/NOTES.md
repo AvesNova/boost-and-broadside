@@ -30,12 +30,14 @@ other packages: `lean/contract.py`.
   generator)` draws the noise and steps: the game half of the rollout's, the evaluation
   runner's and the sandbox's tick.
 - `observe(config, state, team)`: that team's `Obs`, built under fog from `team_view` only.
-- Relative geometry (`core.py`, for the learner's geometry heads; one source with the step and
-  the observation): `boundary_distance` (beyond the edge, negative inside; boundary damage and
-  the observation's boundary scalar read it), `field_edge_distance` (to the middle of a field's
+- Relative geometry (`core.py`, for the learner's pair probe and seen label; one source with
+  the step and the observation): `boundary_distance` (beyond the edge, negative inside;
+  boundary damage and the observation's zone-distance scalar read it), `field_edge_distance` (to the middle of a field's
   band, negative inside; `medium` reads it), `world_velocity`, `launch_velocity` (`_fire`'s
   launch before the spread), `bullet_reach` / `bullet_flight_time` (the drag law; `gun_range`
-  reads `bullet_reach`), `visible_rows` (Obs.visible), `geometry_record` and `pair_geometry`
+  reads `bullet_reach`), `visible_rows` (Obs.visible), `tracked_by_enemy` /
+  `sighted_by_enemy` (the sight test; the learner's seen label), `geometry_record` (7 columns
+  since queue item 27: the map-edge column went with the map-edge head) and `pair_geometry`
   (range, range rate, line-of-sight rate, energy difference, train angle, gun solution error).
 - `card.py` (the ship card, one row per type; today the P-51D) and `tuning.py` (not imported
   by the step): ship design, option C (`docs/rewrite/p51d-model.md`, "Design inputs"). A
@@ -174,9 +176,17 @@ other packages: `lean/contract.py`.
   card's reaches). With equal reaches the egg is a circle and tracking changes nothing (tested).
 - **Observation:** `Obs.pending` holds own living ships' joint action, `NO_PENDING` (42)
   elsewhere. The ship row has no position scalars; `Obs.pos` carries position for the model's
-  position code and rotary. The ship row's boundary scalar is the distance inside the current
-  zone's edge (over 1,000 m, clipped to [-1, 1]) and its outward direction is from the zone's
-  centre. The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
+  position code and rotary. The ship row's zone-distance scalar is symlog of the signed
+  distance inside the current zone's edge over 300 m (unclipped since queue item 27; over
+  1,000 m clipped to [-1, 1] before, which saturated in most rows until the zone closed in)
+  and its outward direction is from the zone's centre. The ship row's last three scalars are
+  the medium at the ship (queue item 27, author 2026-11-29): ln n and its world-frame gradient
+  d ln n / dx, d ln n / dy, the values the physics set from `medium` (the state's `log_index`,
+  `gradient_x`, `gradient_y`; an enemy's as last seen), so a ship knows the field it is in
+  without attending to the field rows. A field row is its radius over 1,000 m and its level
+  as ln n (`FIELD_FEATURES` 2; until item 27 also the band width over 40 m, 160 m on every
+  field, a constant 4.0, and the level in half-octaves over 2): the ship's ln n and the
+  field's share units. The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
   staged zones): the current circle (centre x, y, radius) and the next (centre x, y, radius;
   here the zone at the stage's end: the map centre, -300 m), each over `ZONE_SCALE` 1,000 m,
   the time to the stage's end over `ZONE_TIME_SCALE` 60 s (2.14 at the deal, 0 from 128.6 s),
@@ -298,8 +308,23 @@ other packages: `lean/contract.py`.
 | angle of attack | linear / 0.25 rad | -0.245 / 0.244 rad |
 | store, shield fraction | linear | 0.002 / 0.68; 0 / 1 |
 | shield wait | linear / 3 s, clipped | 3 / 3 s |
-| inside the boundary (the zone's edge since 2026-11-28) | linear / 1,000 m, clipped to [-1, 1] | 752 / 4,049 m (fixed arena) |
+| inside the zone's edge (signed) | symlog(x / 300 m), unclipped (item 27; linear / 1,000 m clipped to [-1, 1] before) | 240 / 3,511 m (0.1% -28, 99.9% 3,864; -348 to 4,164) |
 | gun cooldown | whole ticks | 0 / 0 |
+| ln n at the ship (item 27) | linear, ln n itself | -0.693 / 0.693 (the four levels +-0.35, +-0.69; 55% of rows exactly 0, outside every field) |
+| d ln n / dx, d ln n / dy, world frame (item 27) | linear / 0.004 per m | -0.0036 / 0.0037 (0.1% / 99.9% +-0.0074; max 0.0128 where bands overlap; 86% exactly 0) |
+| field level (field row, item 27) | linear, ln n itself | +-0.35, +-0.69 |
+
+The medium and zone scales (queue item 27, 2026-11-29; the default scripted agent against
+itself, 4v4, training game, 128 environments x 6,000 ticks on the CPU, every living ship,
+a quarter subsample of 1.14M rows; `docs/rewrite/sections/heads-27/collect_seen.py`): ln n is
+bounded by the strongest level (ln 2), so it is left as ln n, in the field rows' units. The
+gradient's scale 0.004 per m is about half a lone strongest field's peak slope (1.875 ln 2 /
+160 m = 0.0081 per m, the smootherstep's peak over the band): |scaled| at most about 2 on a
+lone field, 3.2 at the measured maximum; |grad| median 0.0021 per m where nonzero, 99th
+0.0081. The zone distance runs from about -350 m (a ship beyond the edge; the boundary
+damage ramps over 300 m) to 4,160 m (the arena's centre at the deal); over 300 m (the ramp)
+in symlog it spans -0.77 to 2.71, the median 1.82, one unit of the scalar about the ramp near
+the edge (0.69 at 300 m inside) and resolution kept near the edge, where it decides damage.
 
 Checked 2026-11-28 (queue item 15, the core rules with the shrinking zone; the default scripted
 agent, 1v1 / 4v4 / 16v16, every 8th tick, the attended rows of both views;
@@ -309,7 +334,7 @@ percentile (max): world velocity 0.43 / 1.04 (1.54), speed 0.63 / 1.19, nose rat
 kept), store 0.87 / 1.0, shield 0.49 / 1.0, shield wait 1 / 1, inside the zone's edge 1 / 1 (p1
 0.18: clipped at 1,000 m in most rows until the zone closes in), bullet share 0 / 0.75; the
 globals' zone radius 3.4 / 4.2 (p1 1.5), the next radius 0.3 (fixed), time left 1.8 / 2.1;
-fields 0.65 / 1.94 (radius), 4 (band, fixed), 1 (level). 1v1 and 16v16 alike (1v1 angle of
+fields 0.65 / 1.94 (radius), 4 (band, fixed: dropped by item 27), 1 (level). 1v1 and 16v16 alike (1v1 angle of
 attack median 0.19). Nothing has most values above 10 or below 0.01; constant columns (gun
 cooldown 0, field band 4, the zone centres 0, the next radius 0.3) are as designed.
 

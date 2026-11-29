@@ -23,7 +23,7 @@ LEVEL_NAMES = ("damage", "kill_death", "objective_progress", "objective", "outco
 OWN_LEVEL_NAMES = ("damage", "kill_death")  # each ship's own; the rest are team-wide
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
 level_names(objective_levels)  # -> the levels that train: all five, or without the objectives
-SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 18 scalars + 4 flags + type one-hot; 9; 3
+SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 21 scalars + 4 flags + type one-hot; 9; 2
 GLOBAL_COLUMNS  # the game token's row: zone x, y, radius; next zone x, y, radius; stage time left; own, enemy alive
 BULLET_SLOTS = 12  # also every bullet's life in ticks: the ring (slot tick mod 12) is its clock
 GHOST, REAL, CONTACTED = 0, 1, 2  # State.bullet_state
@@ -102,10 +102,12 @@ step(config, state, action, noise) -> tuple[State, StepOut]
 tick(config, state, action, generator) -> tuple[State, StepOut]   # draw_noise, then step
 observe(config, state, team) -> Obs
 visible_rows(config, state, team) -> Tensor   # (E, N) bool, Obs.visible
-# The learner's geometry targets (lean.game.core "relative geometry"):
+tracked_by_enemy(state) -> Tensor             # (E, N) bool, held by the tracking circle
+sighted_by_enemy(state, tracked=None) -> Tensor   # (E, N) bool, in a living enemy's sight
+field_edge_distance(centre_x, centre_y, radius, x, y) -> Tensor   # negative inside
+# The learner's pair-probe targets (lean.game.core "relative geometry"):
 geometry_record(config, state) -> Tensor      # (E, N, len(GEOMETRY_COLUMNS))
 pair_geometry(first_position, first_heading, first, second_position, second) -> dict[str, Tensor]
-field_edge_distance(centre_x, centre_y, radius, x, y) -> Tensor   # negative inside
 ```
 
 ## `lean/scripted`
@@ -128,12 +130,13 @@ ModelConfig(); Policy(config)
 Policy.initial_carry(envs, slots, device) -> Tensor        # (blocks, E, 1 + N, 4, width)
 Policy.step(obs, carry, position_offset=None, reset=None) -> (logits, value_logits, carry)
     # logits (E, N, 42), value_logits (E, N, value_levels, BINS)
-Policy.sequence(obs, carry, reset, position_offset=None, pairs=None) -> Sequence
+Policy.sequence(obs, carry, reset, position_offset=None) -> Sequence
     # obs fields have a leading T, reset (T, E) bool; a Sequence (NamedTuple): logits,
-    # value_logits, next-state logits (T, E, N, 6, BINS), hit logits (T, E, N, 3), the final
-    # carry, map-edge logits (T, E, N, 16), and for a PairQuery the pairwise head's logits
-    # (lean.model.geometry)
-next_state_target(config, state, next_state, step_out, tick_length) -> Tensor   # (E, N, 6)
+    # value_logits, next-state logits (T, E, N, 5, BINS), hit logits (T, E, N, 3), the final
+    # carry, incoming-hit logits (T, E, N, 3), damage logits (T, E, N, 31), seen logits
+    # (T, E, N, 2), the ships' trunk tokens (T, E, N, width)
+next_state_target(config, state, next_state, step_out, tick_length, sighted) -> Tensor
+    # (E, N, 8): 5 next-state columns, 2 incoming damage columns, the seen label
 ```
 
 How a network acts (shared by the learner and the evaluator), `lean/model/agent.py`:
@@ -147,7 +150,7 @@ weights), `seat_view`, `sample_joint`, `reset_carry`, `precision`. The model rea
 
 ```python
 collect(config, game_config, policy, opponent, state, carry, ticks, generator, *, compiled, store, segment) -> Rollout
-update(config, policy, optimiser, data, *, teacher_weight, cloning, step_index, generator, compiled) -> dict[str, float]
+update(config, policy, optimiser, data, *, cloning, step_index, generator, compiled, gradients, diagnose_heads, probe) -> dict[str, float]
 Evaluator(Store(path), GameConfig())     # ensure / adaptive / report / elo (lean/eval/NOTES.md)
 ```
 

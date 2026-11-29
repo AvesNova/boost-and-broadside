@@ -2945,16 +2945,15 @@ def team_view(state: State, team: int) -> State:
 
 # --------------------------------------------------------------------------- relative geometry
 
-# The learner's geometry heads read the game through these (lean.model's pairwise head, the
-# map-edge column; one source of truth for their targets). Per-ship columns of
-# `geometry_record`, besides the position and heading the observation carries.
+# The learner's pair probe reads the game through these (lean.learn.probe; one source of truth
+# for its targets). Per-ship columns of `geometry_record`, besides the position and heading the
+# observation carries.
 GEOMETRY_COLUMNS = (
     "velocity_x",  # world velocity, m/s (the stored velocity over the refractive index)
     "velocity_y",
     "launch_x",  # a shot's launch velocity over the map without the spread, m/s
     "launch_y",
     "energy",  # the store
-    "edge",  # signed distance beyond the zone's edge now, m (negative inside: `boundary_distance`)
     "bullet_drag",  # the ship's bullet drag, 1/m
     "bullet_life",  # a bullet's life, s (BULLET_SLOTS ticks)
 )
@@ -3016,8 +3015,9 @@ def longest_game_ticks(config: GameConfig) -> int:
 def boundary_distance(constants, tick: Tensor, x: Tensor, y: Tensor) -> Tensor:
     """The signed distance beyond the zone's edge after `tick` (E,) ticks, metres (negative
     inside), of points x, y (E, N): boundary damage rises over the ramp from 0
-    (`_boundary_damage`); the observation's boundary scalar is its negative; the map-edge
-    head's target. The zone's edge is `zone_at_tick`'s circle (`field_edge_distance` to it)."""
+    (`_boundary_damage`); the observation's zone-distance scalar is symlog of its negative
+    over ZONE_DISTANCE_SCALE. The zone's edge is `zone_at_tick`'s circle
+    (`field_edge_distance` to it)."""
     centre_x, centre_y, radius = zone_at_tick(constants, tick)
     return field_edge_distance(centre_x, centre_y, radius, x, y)
 
@@ -3074,7 +3074,7 @@ def visible_rows(config: GameConfig, state: State, team) -> Tensor:
 def geometry_record(config: GameConfig, state: State) -> Tensor:
     """(E, N, GEOMETRY_COLUMNS) float32: each ship's per-ship geometry now (its true state; the
     learner keeps only the rows a team sees). With the position and heading (Obs.pos,
-    Obs.heading) it is what `pair_geometry` and the map-edge target read."""
+    Obs.heading) it is what `pair_geometry` reads."""
     velocity_x, velocity_y = world_velocity(state)
     launch_x, launch_y = launch_velocity(state)
     inverse_index = torch.exp(-state.log_index)
@@ -3085,7 +3085,6 @@ def geometry_record(config: GameConfig, state: State) -> Tensor:
         "launch_x": launch_x * inverse_index,
         "launch_y": launch_y * inverse_index,
         "energy": state.energy,
-        "edge": boundary_distance(state.constants, state.tick, state.x, state.y),
         "bullet_drag": drag if isinstance(drag, Tensor) else torch.full_like(state.x, drag),
         "bullet_life": torch.full_like(state.x, BULLET_SLOTS * config.tick_length),
     }
@@ -3162,14 +3161,21 @@ NOSE_RATE_SCALE = 1.0  # rad/s, symlog
 ANGLE_SCALE = 0.25  # rad, linear: the angle of attack, about the stall angle
 SHIELD_SCALE = 100.0  # shield points, linear
 SHIELD_WAIT_SCALE = 3.0  # s, linear, clipped to [0, 1]: the recharge delay
-BOUNDARY_CLIP = 1000.0  # m, linear, clipped to [-1, 1]
+# m, symlog: the signed distance inside the current zone's edge (negative beyond it), one ramp
+# of the boundary damage (300 m: queue item 27, author 2026-11-29; until then over 1,000 m,
+# linear, clipped to [-1, 1]).
+ZONE_DISTANCE_SCALE = 300.0
 ZONE_SCALE = 1000.0  # m, linear: the globals' zone centres and radii (4.2 to -0.3 by default)
 ZONE_TIME_SCALE = 60.0  # s, linear: the globals' time to the zone stage's end (2.14 to 0)
 
 
 FIELD_RADIUS_SCALE = 1000.0  # m (v2's inputs.py)
-FIELD_BAND_SCALE = 40.0  # m
-FIELD_LEVEL_SCALE = 2.0  # half-octaves
+# The medium (queue item 27, author 2026-11-29): a field row's level and the ship's medium are
+# both ln n itself (linear, no scale: +-0.35 and +-0.69 for the four levels, the strongest
+# ln 2), so the two share units; the ship's world-frame gradient d ln n / dx, d ln n / dy over
+# MEDIUM_GRADIENT_SCALE (per metre, linear). Until item 27 the field row was radius, band width
+# over 40 m (160 m on every field: a constant) and level in half-octaves over 2.
+MEDIUM_GRADIENT_SCALE = 0.004
 
 
 def observe(config: GameConfig, state: State, team: int) -> Obs:
@@ -3177,13 +3183,15 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     from `team_view` only (enemies as last seen), so nothing in it depends on what the team
     cannot see.
 
-    ship (E, N, SHIP_FEATURES): 18 scalars [symlog of world velocity x, y and world speed over
+    ship (E, N, SHIP_FEATURES): 21 scalars [symlog of world velocity x, y and world speed over
     200 m/s and of the nose rate over 1 rad/s; angle of attack over 0.25 rad, its cos and sin;
     store and shield as fractions of the type's full values; shield over 100; shield wait over
-    3 s, clipped to 1; gun cooldown in whole ticks; distance inside the current zone's edge
-    over 1000 m clipped to [-1, 1]; the outward unit direction x, y from the zone's centre;
-    heading cos, sin; the share of bullet slots in flight], then flags [same team as the
-    viewer, alive, exists, fired last tick], then the ship-type one-hot. Rows of slots that do
+    3 s, clipped to 1; gun cooldown in whole ticks; symlog of the signed distance inside the
+    current zone's edge over ZONE_DISTANCE_SCALE (negative beyond it, no clip); the outward
+    unit direction x, y from the zone's centre; heading cos, sin; the share of bullet slots in
+    flight; the medium at the ship: ln n, and its world-frame
+    gradient d ln n / dx, d ln n / dy over MEDIUM_GRADIENT_SCALE], then flags [same team as
+    the viewer, alive, exists, fired last tick], then the ship-type one-hot. Rows of slots that do
     not exist are zero. Fired last tick is the step's stored flag; the share of bullet slots in
     flight counts real bullets not yet contacted (ghosts and contacted bullets are not
     observed). Position is not a scalar (Obs.pos carries it, for the position code and the
@@ -3252,6 +3260,7 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
             -1,
         )
     )
+    zone_distance = symlog((radius - distance) / ZONE_DISTANCE_SCALE)
     narrow = [
         view.angle / ANGLE_SCALE,
         view.angle_cos,
@@ -3261,12 +3270,17 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
         view.shield / SHIELD_SCALE,
         (view.shield_wait / SHIELD_WAIT_SCALE).clamp(0.0, 1.0),
         view.cooldown,
-        ((radius - distance) / BOUNDARY_CLIP).clamp(-1.0, 1.0),
+        zone_distance,
         out_x * inverse_distance,
         out_y * inverse_distance,
         view.heading_cos,
         view.heading_sin,
         bullet_share,
+        # The medium the physics set at the ship's position (lean.game.medium; zero with no
+        # fields); an enemy's as last seen.
+        view.log_index,
+        view.gradient_x / MEDIUM_GRADIENT_SCALE,
+        view.gradient_y / MEDIUM_GRADIENT_SCALE,
     ]
     flags = [same_team, alive, exists, fired_last & alive]
     one_hot = torch.nn.functional.one_hot(state.type, SHIP_TYPES)
@@ -3301,12 +3315,10 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     )
     assert globals_.shape[-1] == GLOBAL_FEATURES
     fields = state.fields
-    field_level = fields[:, FIELD_TARGET] / card.LN_SQRT2
     field = torch.stack(
         [
             fields[:, FIELD_RADIUS] / FIELD_RADIUS_SCALE,
-            fields[:, FIELD_BAND] / FIELD_BAND_SCALE,
-            field_level / FIELD_LEVEL_SCALE,
+            fields[:, FIELD_TARGET],
         ],
         -1,
     )

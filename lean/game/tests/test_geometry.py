@@ -156,7 +156,8 @@ def test_a_bullet_fired_along_the_gun_solution_meets_its_target():
 def test_the_geometry_record_reads_the_step_and_the_observation():
     """Catches a record column that drifts from the game: the launch velocity is the fire
     stage's without the spread (over the map), the velocity is the observation's world
-    velocity, the edge is minus the observation's boundary distance."""
+    velocity, and the observation's zone-distance scalar is symlog of minus the boundary
+    distance over ZONE_DISTANCE_SCALE (queue item 27: unclipped)."""
     state = played()
     record = core.geometry_record(CONFIG, state)
     column = {name: index for index, name in enumerate(core.GEOMETRY_COLUMNS)}
@@ -177,9 +178,10 @@ def test_the_geometry_record_reads_the_step_and_the_observation():
     own = observation.own
     seen = core.symlog(record[..., column["velocity_x"]] / core.SPEED_SCALE)
     assert torch.allclose(seen[own], observation.ship[..., 0][own], atol=1e-5)
-    boundary = observation.ship[..., 12]  # the observation's clipped boundary scalar
-    expected = (-record[..., column["edge"]] / core.BOUNDARY_CLIP).clamp(-1.0, 1.0)
-    assert torch.allclose(boundary[own], expected[own], atol=1e-6)
+    boundary = observation.ship[..., 12]  # the observation's zone-distance scalar
+    distance = core.boundary_distance(state.constants, state.tick, state.x, state.y)
+    expected = core.symlog(-distance / core.ZONE_DISTANCE_SCALE)
+    assert torch.allclose(boundary[own], expected[own], atol=1e-5)
     assert torch.allclose(
         record[..., column["bullet_life"]], torch.tensor(BULLET_SLOTS * CONFIG.tick_length)
     )

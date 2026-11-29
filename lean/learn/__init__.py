@@ -21,7 +21,7 @@ from lean.learn.rollout import (
     start,
 )
 from lean.learn.store import RolloutStore
-from lean.learn.training import TeacherTerm, make_optimiser, update
+from lean.learn.training import make_optimiser, update
 from lean.learn.weights import WeightAverages, load_checkpoint, policy_weights, save_checkpoint
 
 __all__ = [
@@ -32,7 +32,6 @@ __all__ = [
     "Opponent",
     "Rollout",
     "RolloutStore",
-    "TeacherTerm",
     "WeightAverages",
     "collect",
     "draw_team_sizes",

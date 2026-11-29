@@ -28,10 +28,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `store.py`: `RolloutStore`, an update's segments, compact, streamed to pinned host memory on a GPU.
 - `returns.py`: GAE per level, chaining across segments, advantage scaling and shares, the value
   supports' range monitoring.
-- `training.py`: `update` (both stages), `TeacherTerm`, `make_optimiser`, the losses.
-- `geometry.py`: the rows the auxiliary losses train (`observed_rows`), the geometry heads'
-  pairs (`pair_query`: K sampled per view and tick from `draw_keys`' uniform keys), targets
-  (lean.game's functions) and losses (`geometry_losses`).
+- `training.py`: `update` (both stages), `make_optimiser`, the losses.
+- `probe.py`: the detached pair probe on the diagnostics pass (`Probe`, `PairProbe`,
+  `draw_rows`; below "Pair probe"). `rollout.observed_rows` gives the rows the auxiliary
+  losses train.
 - `gradients.py`: the gradient decomposition (a diagnostic, below).
 - `diagnostics.py`: the logging-22 measures (below "Logging"): the policy's factors, the
   teacher's agreement, the critic's fit and calibration, the heads in game units,
@@ -81,35 +81,42 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   half against the scripted agent). Loss: cross-entropy of the 42-way policy against the scripted
   teacher's full distribution (its joint over the 42 actions, flight x fire, `lean.scripted.Choice`) at 1.0, plus the
   entropy bonus (0.003, as RL: author 2026-11-24, "on for the whole run, teacher phase
-  included"; applied since 2026-11-28, item 11), value, next-state, hit and the geometry heads; no
+  included"; applied since 2026-11-28, item 11), value and the auxiliary heads; no
   surrogate. 96 updates (100.7M ticks, v2's 100M-tick stage). The hand-off is the
   stage's EMA, with a fresh optimiser, warm-up, league and averages.
-- **Teacher term in RL:** the same cross-entropy at 0.5 x 0.95^k at RL update k; off for good once
-  the league's win rate against the scripted agent reaches 0.45 or the weight falls below 0.005.
+- **No teacher term in RL** (author 2026-11-29: removed, with `TeacherTerm` and
+  `teacher_coefficient`, `teacher_decay`, `teacher_gate`, `teacher_cutoff`). v2 had none in RL
+  and did not collapse; arm 3's RL ran without it (its gate tripped at update 0 on a 1.000 win
+  rate from the few short games that ended in the first 512-tick segment) and is ahead of arm
+  1b. Until then RL added the BC cross-entropy at 0.5 x 0.95^k, off for good at a 0.45 win
+  rate against the scripted agent. RL's loss graph is the BC stage's with the BC weight 0 and
+  a zero teacher record (nothing copied); RL logs no `bc`, `bc_kl` or `bc/` measures and no
+  `teacher_weight`.
 - **The scripted agent where it is used** (2026-11-28, item 6; audit findings 5 and 6):
   `rollout.scripted_moves` calls it on the league environments every tick (the scripted slots'
-  moves; rows playing networks are computed and unused) and, while the teacher is used (BC; RL
-  until the term is off for good: `collect(teacher=...)` from lean.train), on the self-play
-  environments too. The two calls are one graph (`scripted_actions`, the same sizes at
-  self_play_share 0.5), both from the first tick, so the term switching off drops a call and
-  compiles nothing. The teacher's record (`Rollout.teacher`, (T, S, M, 22) float16) holds the
+  moves; rows playing networks are computed and unused) and, in the BC stage (the teacher:
+  `collect(teacher=...)` from lean.train), on the self-play environments too. The two calls
+  are one graph (`scripted_actions`, the same sizes at self_play_share 0.5). The teacher's record (`Rollout.teacher`, (T, S, M, 22) float16) holds the
   seat's own rows only (`own_slots`: its living ships in slot order, M = team_size_maximum,
   zero past them) as the 21 flight probabilities and the fire probability; the loss gathers
-  the policy's own rows and forms the joint in float32 (`teacher_joint`). With the term's
-  weight 0 the record is neither written nor copied (a zero record of the same shape goes into
-  the same loss graph; scoring it costs nothing measurable) and once the term is off the store
-  drops it (`RolloutStore.drop`).
+  the policy's own rows and forms the joint in float32 (`teacher_joint`). In RL the record is
+  neither written nor copied (a zero record of the same shape goes into the same loss graph;
+  scoring it costs nothing measurable) and the store drops it (`RolloutStore.drop`). The BC
+  stage needs it (its loss).
 - **Averages:** an EMA (0.95 per update) and a uniform mean from the end of the warm-up; side
   copies never read by training, saved with the live weights.
-- **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 1.0, a non-finite step
+- **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 2.0 (author 2026-11-29:
+  3.0 in arm 3 never bound, arm 3's BC peaking at a norm of 2.6; 1.0 before bound on 97-99% of
+  RL steps), a non-finite step
   skipped and counted; learning rate 3e-4 after a 2,000-step linear warm-up per stage, then
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
   advantages summed over levels and divided by their standard deviation, mean kept.
 - **Loss coefficients** (fixed, on scale-free terms): value 0.25 (0.05 until 2026-11-28: author, literature-loss-balance.md), next-state 0.1, hit 0.05, entropy
-  0.003 on the joint 42-way entropy in both stages; the geometry heads (PROVISIONAL, 2026-11-28, for the
-  author) ship pairs 0.1, ship-field pairs 0.05, map edge 0.05; the incoming-hit and damage
-  heads (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each.
+  0.003 on the joint 42-way entropy in both stages; the incoming-hit and damage heads
+  (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL,
+  queue item 27, as hit) 0.05. The pair, field-edge and map-edge terms are gone (queue item
+  27, author 2026-11-29; below).
 - **Incoming hit and damage** (queue item 25, author 2026-11-29; lean/model/NOTES.md): the
   target's view of the step's hits, from the next-state record's last two columns (the
   damage the ship took from bullets and from collisions; no new rollout record, the store
@@ -120,10 +127,14 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   weighs as a row of any other per-ship head, and the term's size follows the hit rate; the
   minibatch's hit count is not among the store's counts). Longer horizons (4, 16, 32 ticks)
   are planned and would mask the rows whose horizon passes a segment's or episode's end.
-- **Fused heads** (item 25): the pair columns are one Linear and one batched target,
-  log-softmax and cross-entropy (`lean.model.geometry.support_targets`); `heads/pair` and
-  the gradient decomposition's `pair_<column>` parts are slices of one (C,) sum.
-- **Auxiliary rows** (author 2026-11-28): next-state, hit and the geometry heads train on the
+- **Seen** (queue item 27, author 2026-11-29; lean/model/NOTES.md "Seen head"): P(in a living
+  enemy's sight after the step), nats per own row, on the viewer's own living rows only (an
+  enemy's "seen by us" is observed). The label is the next-state record's last column,
+  computed in `advance` by the game's sight test (`sighted_by_enemy` of the state after the
+  step, the tracking circle from the state before: what the step's perceive tests); one
+  float16 column more per ship-tick in the store. Measures `heads/seen/{predicted,realised,
+  base_rate_nats}`.
+- **Auxiliary rows** (author 2026-11-28): next-state, hit, incoming-hit and damage train on the
   rows the seat sees (`observed`: its living ships and the enemies visible this tick; hidden
   enemies and dead ships masked). A next-state row also needs the ship alive and visible to
   the seat after the step (its target is what the team sees on both ticks) and the episode
@@ -133,15 +144,6 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   unlabels every row whose miss would land after its episode's last tick or the update's last
   tick (`store.unresolved_rows`, in `end_segment`: the 11 rows before each such end;
   2026-11-28, training-review-2 part 1).
-- **Geometry heads** (lean/model/NOTES.md "Geometry heads"): per view and tick K = 8 valid ship
-  pairs of the 28 (4v4) and K = 8 valid ship-field pairs of the 80 (`pair_samples`,
-  `field_pair_samples`), drawn without replacement before the pair layers; the uniform keys
-  are drawn eagerly per micro-batch (`draw_keys`, the update's generator when it lives on the
-  device) and passed into the compiled loss, so its shapes are fixed. A sampled pair counts c /
-  min(K, c) (c valid pairs on its tick) and the sum is divided by the minibatch's valid pairs:
-  an unbiased estimate of the mean over every valid pair, exact when K >= c. Losses in nats per
-  column: the ship pairs' symmetric columns on the upper triangle, the train angle and gun
-  error averaged over both orders. Off for an ablation: `ModelConfig(geometry_heads=False)`.
 - **Rewards:** v2's levels (the objective levels off by default); value supports from measured
   returns (2026-11-28, queue item 15: the core rules with the shrinking zone, every game
   ending; the default scripted agent, 1v1, 4v4 and 16v16; Monte Carlo returns, a perfect
@@ -159,8 +161,11 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   knees); its thresholds (`range_narrow_bins` 8, `range_bin_share`) are unchanged.
 - **Store:** positions, the geometry record and PPO numbers float32, other floats float16,
   actions int8. The geometry record (`lean.game.geometry_record`: world velocity, launch
-  velocity, store, map edge, bullet drag and life; 8 floats per ship and tick) adds 32 bytes
-  per ship-tick; `observed` is resident (counted on the device).
+  velocity, store, bullet drag and life; 7 floats per ship and tick since item 27, the map
+  edge column gone) adds 28 bytes per ship-tick and is read only by the pair probe (the
+  update's loss reads no geometry); `observed` is resident (counted on the device). The
+  counts per view are own, next_valid, labelled and observed tokens (the pair counts went
+  with the pair losses).
 
 ## The league
 
@@ -222,7 +227,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
 - Snapshots: v2's schedule (5, 10, ... 160M RL steps, then every 30M) and retention (newest 8,
   plus the nearest to each age 2^k back, at most 12).
 - Checkpoints: every 10M environment steps, `DIR/checkpoints/<stage>_<steps>.pt`, none deleted:
-  live weights, averages, optimiser, league tallies, teacher term, counters, the games in progress
+  live weights, averages, optimiser, league tallies, counters, the games in progress
   and the generators' states. Each snapshot's weights are written once to `DIR/snapshots/`.
   `--resume` continues with the checkpoint's settings and plan, giving the same updates as a run
   that never stopped (to rounding; `test_train.py`).
@@ -312,18 +317,18 @@ runs it on updates 0, N, 2N, ... of each stage. On the update's first minibatch 
 its first Adam step), before that step, `minibatch_loss(..., parts=True)` runs eagerly (never
 compiled: the training graphs are unchanged) and returns its weighted terms; each basic term's
 gradient (coefficient applied, before the clip) is summed over two halves of the minibatch's
-micro-batches. Terms: surrogate (0 in BC), the teacher cross-entropy (`bc` in BC, `teacher` in
-RL), entropy (the bonus with its sign), value (and `value_<level>`), next_state (and
-`next_state_<column>`), hit, pair (and `pair_<column>`), field, edge. Measures: norm and share
+micro-batches. Terms: surrogate (0 in BC), the teacher cross-entropy (`bc`, BC only), entropy (the bonus with its sign), value (and `value_<level>`), next_state (and
+`next_state_<column>`), hit, incoming, damage, seen (until item 27 also pair and
+`pair_<column>`, field, edge). Measures: norm and share
 of the step (<g_t, g> / |g|^2, the top-level shares sum to 1) per scope (`model`, `trunk`),
 pairwise trunk cosines, group agreement, coherent fraction between the halves, the next-state
-columns' and pair targets' coherent shares, actor/critic share in the trunk. The trunk is the
+columns' coherent shares, actor/critic share in the trunk. The trunk is the
 `encoder` and the `blocks` (1,829,952 of the default model's 2,269,524 parameters); the heads,
-auxiliary heads and pair head are outside it. The trainer prints a table line (trunk share,
+auxiliary heads are outside it. The trainer prints a table line (trunk share,
 norm, cosine with the policy term, coherent fraction) and a `gradients_json` line with every
-measure. The pass draws its pair keys from its own generator, leaves .grad alone, and the
-training's results are the same with it on (tests). Cost: one eager forward per micro-batch of
-the minibatch and a backward per non-zero term (about 20). First measurement:
+measure. The pass draws nothing, leaves .grad alone, and the training's results are the same
+with it on (tests). Cost: one eager forward per micro-batch of the minibatch and a backward per
+non-zero term (about 15). First measurement:
 docs/rewrite/sections/gradients-11-progress.md.
 
 ## Logging (item 22, 2026-11-29)
@@ -340,13 +345,14 @@ loss terms (names kept), every update logs (all defaults on):
   `fire_rate` (sampled), `usage/stick/<k>`, `usage/power/{coast,dive,climb}`,
   `log_ratio_mean_absolute`, `far_ratio_share` (|r - 1| > 2 clip), `kl_first` (the first
   minibatch before any step: the behaviour-learner mismatch).
-- `bc/` (only while the teacher's record is read: BC, RL until the term is off):
+- `bc/` (the BC stage only, with `bc` and `bc_kl`: RL reads no teacher record):
   `kl/{flight,fire}`, `agreement/{fire,flight}` (fire above one half alike; flight top-1),
   `fire_probability/{teacher,student}`.
-- `heads/`: `next_state/<column>` and `pair/<target>` (nats per column), `hit/{predicted,
+- `heads/`: `next_state/<column>` (nats per column), `hit/{predicted,
   realised}_{enemy,team}`, `incoming/{predicted,realised}_{bullet,collision}` and
   `incoming/base_rate_nats` (the log-loss of the measured class shares, the head's initial
-  prediction, against the `incoming` loss; item 25). Loss terms `incoming` and `damage`.
+  prediction, against the `incoming` loss; item 25), `seen/{predicted,realised,base_rate_nats}`
+  (item 27). Loss terms `incoming`, `damage` and `seen`.
 - `optimiser/`: `clip_share` (steps whose norm exceeded the clip), `gradient_norm_max`,
   `parameter_norm/<module>`, `update_ratio/<module>` (|w after - w before| / |w before| over
   the update; one copy of the weights).
@@ -366,16 +372,14 @@ loss terms (names kept), every update logs (all defaults on):
   between updates `gpu_temperature_c`, `gpu_clock_mhz`, `gpu_power_w`.
 
 On a cadence (`LearnConfig.diagnostics_every`, 16; `--diagnostics-every`), the diagnostics pass
-(`diagnostics.diagnose`: eager, no backward, the first `diagnostics_views` (64) views of the
-update's first minibatch before its step, its own pair draw): `heads/next_state/error/<column>_
-<unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), `heads/pair/error/
-<target>_<unit>`, `heads/field/error/field_edge_m`, `heads/edge/error/map_edge_m` (decoded
-expectations against the targets; angles by circular mean, wrapped; units m, mps, mrad,
-mradps, store, points); since item 25 each geometry error has a `.../baseline/...` twin (the
-constant predictor of the rows: a linear or symlog column's weighted mean, an angle's median,
-per micro-batch), the pair columns and the field edge split `.../error/near/...` and
-`.../error/far/...` (pairs nearer than 600 m, about the 589 m gun range; fields whose edge is
-nearer than 500 m, inside included) with their baselines, the gun error near the nose
+(`diagnostics.diagnose`: eager, no backward through the policy, the first `diagnostics_views`
+(64) views of the update's first minibatch before its step): `heads/next_state/error/<column>_
+<unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), the pair probe's
+held-out `heads/pair/error/<target>_<unit>` (below "Pair probe"; decoded expectations against
+the targets; angles by circular mean, wrapped; units m, mps, mrad, mradps, store, points) with
+its `.../baseline/...` twin (the constant predictor of the held-out rows: a linear or symlog
+column's mean, an angle's median), split `.../near/...` and `.../far/...` (pairs nearer than
+600 m, about the 589 m gun range), the gun error near the nose
 `heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| under 0.1 rad), and the damage
 head `heads/damage/{error,baseline}/damage_points` (the hit rows; the baseline their mean
 damage). These are RATIO measures (numerator and denominator summed over the pass's
@@ -387,12 +391,34 @@ explained variance is below 0 from update 8 of a stage. The compiled loss and ad
 reductions only (same graphs, static); the training's results are the same
 (test_diagnostics.py).
 
+## Pair probe (queue item 27, author 2026-11-29)
+
+The ship-pair geometry stopped being a loss term (`pair_coefficient` 0.1 until item 27): a
+measurement of what the trunk holds, not a shaping of it (`probe.py`). On every diagnostics
+pass, `diagnose` takes the ships' trunk tokens of the diagnosed views (detached: no gradient
+reaches the policy), draws `probe_pairs` (32,768) observed ordered pairs (i on j, both
+observed) spread evenly over the micro-batches from the probe's own generator, with the six
+targets of `lean.game.pair_geometry` (the same supports, PAIR_COLUMNS, 127 bins), and fits a
+fixed probe: RMSNorm per token, u = Linear(128 -> 128) of the first ship, v = Linear of the
+second, GELU(RMSNorm(u x v)), Linear to 6 x 127 (the pairwise head's form, 131,578
+parameters). Every `probe_held_out_every`-th (4th) micro-batch is held out (whole views). Adam
+at 1e-3 on minibatches of 2,048 rows; every 25 steps the held-out loss; it stops after 3
+checks without a gain of 0.002 nats, at most 2,000 steps, and keeps the best check's weights.
+The next pass starts from them (the warm start; `lean.train` keeps one `Probe` per stage, not
+checkpointed: a resume starts it cold). Metrics: the held-out errors above, and
+`probe/pair/{held_out_nats,fit_steps,fit_seconds,fit_rows,held_out_rows}`. Isolation: the
+tokens are copies, the probe's weights, Adam and draws are its own (its construction inside
+`fork_rng`: nn.Linear's default initialisation would otherwise draw from torch's default
+generator, which the compiled rollout draws from), and a test checks the training is the same
+with the pass on. Stability and cost: docs/rewrite/sections/heads-27.md.
+
 ## Tests
 
 All run the real game, scripted agent and model at tiny sizes (`tests/setting.py`).
 `test_recipe.py` (the teacher's compact record, its BC loss equal to the whole joint record's
-within float16 rounding, the scripted calls without the teacher and the weight-0 update, soft cross-entropy, BC ignores the advantages, the teacher
-term's decay and gate, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
+within float16 rounding, the scripted calls without the teacher and RL's update with no
+teacher record, soft cross-entropy, BC ignores the advantages, the scripted win rate's first
+reading, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
 `test_train.py` (BC then RL, checkpoints, an exact resume with the league's slots and routes,
 SIGTERM in a subprocess: the update finished, a checkpoint, exit 0, the resume equal to a run
 that never stopped, a second signal exits at once; W&B offline keeps one run id through a resume),
@@ -401,9 +427,10 @@ level 1's slots by share, a new snapshot dealt games on its first ticks and its 
 one longest game, dealt shares converging to the targets, surplus slots closing, shapes
 static as members join and leave, drain, personas per row, routing, state round trip,
 schedule and retention), `test_learn.py` (also the chunked live-policy step equals one call, the critic's
-support built once), `test_hit_head.py`, `test_geometry.py` (sampling unbiased and exact at K >=
-c, distinct valid pairs, the upper triangle, the trained rows are the visible ships in a fogged
-rollout, the pair loss with every pair equals a direct sum of the game's targets),
+support built once), `test_hit_head.py`, `test_probe.py` (the trained rows are the visible ships
+in a fogged rollout, the seen label, the probe reads only its two tokens and the order, its rows
+are the observed pairs with the game's targets and no NaN from masked rows, it fits to a plateau
+below the baseline and a warm start stops sooner, it leaves torch's default generator alone),
 `test_rewards.py`, `test_store.py`, `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training
@@ -416,19 +443,17 @@ start through loads, closings, several slots per member and a retention drop).
 
 ## Open
 
-- The geometry heads' coefficients (0.1 / 0.05 / 0.05) and K = 8 are provisional (for the
-  author): the coefficients by analogy (ship pairs like the next state, the single-column
-  field and edge targets like hit), K from the cost table in
-  docs/rewrite/sections/heads-8c-progress.md. Whether these heads help is a training question
-  (an arm with `geometry_heads=False`).
+- The seen head's coefficient (0.05) is provisional, as hit's.
+- The pair probe's settings (32,768 pairs, the plateau rule) are set from a CPU study on arm
+  3's BC weights (heads-27.md); check its cost on the GPU (`probe/pair/fit_seconds`).
 - The league's personas are placeholders (round 1's strongest four) until the persona study
   picks them; the cheese agents (step C) would join the same way, as scripted members with
   their own parameter rows.
 - Early in RL the PFSP targets themselves are mostly scripted (yardstick + 4 personas against
   the EMA and few snapshots, the learner losing to the scripted ones): whether the personas
   should share one member's share is the author's call.
-- The teacher term's numbers (0.5, 0.95, cut-off 0.005) and the BC length are defaults with
-  reasons, not measured; v2's BC ran 8x the Adam steps per update.
+- The BC length is a default with reasons, not measured; v2's BC ran 8x the Adam steps per
+  update.
 - The KL warning fired on every update after the first in the first BC check (3 updates, GPU,
   2026-11-23); if it fires routinely in a longer run, make 0.02 a stop checked after each epoch
   (for the author).
