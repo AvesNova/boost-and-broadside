@@ -251,7 +251,7 @@ between updates (pynvml is not installed, so torch.cuda.temperature is unavailab
 Checks (CPU, OMP 4): test_diagnostics.py 12 and test_wandb_views.py 4 pass; the quick tier
 lean/learn + lean/model + lean/eval 216 passed, 2 skipped (one earlier run of it had 12
 failures and 4 errors in lean/eval that did not recur: the rerun and test_style.py alone
-pass; not explained); test_compiled.py (slow, CPU) 5 passed before the stacking change;
+pass; not explained); test_compiled.py (slow, CPU: compiled collect and update, loss equal to eager, fullgraph, static through the league) 5 passed on the final tree;
 ruff clean. Traced operations (Dynamo, compile_check's miniature on the CPU with a counting
 backend; core 757ceb27 -> branch): minibatch_loss 1,645 -> 1,779 (+8.1%), advance 3,260 ->
 3,360 (+3.1%), the others unchanged, no graph break. GPU counts can differ; the tripwire's
