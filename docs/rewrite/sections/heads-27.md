@@ -159,4 +159,19 @@ each other.) The probe is eager: no new graph.
 
 ## 6. Test results
 
-(filled in at the end, below)
+- Quick tier on the files in section 5 (CPU, OMP 12): 220 passed, 2 skipped, 2 failed: the
+  known `test_wandb_views` offline builds (`wandb_workspaces` not installed in this venv);
+  `test_every_panel_plots_a_logged_series` passes for both stages.
+- lean/learn/tests/test_compiled.py (slow, CPU): 5 passed in 25 min (compiled collect and
+  update, the loss equal to eager, fullgraph, static through the league).
+- New tests: test_probe.py (6), test_observe's medium inputs, test_diagnostics' seen measures,
+  test_fields' field row, the zone scalar in test_zone and test_geometry.
+
+## 7. For the coordinator (GPU)
+
+- Cold compile against the 175 s budget (compile_check.py): minibatch_loss is 30% smaller,
+  advance 3% larger; expect a shorter cold compile. Steps/s against core: the loss graph lost
+  the pair layers ((T, B, 2K, 6, 127) logits per micro-batch), advance gained one sight test.
+- The probe's cost per diagnostics pass: `probe/pair/fit_seconds` (expect about 1.5-2 s on the
+  first, cold pass and under 1 s warm) and `perf/diagnostics_seconds` on updates 0 and 16.
+- The first update's `seen` near `heads/seen/base_rate_nats` (0.678), then below it.
