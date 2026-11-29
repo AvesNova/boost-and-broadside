@@ -39,3 +39,17 @@ Rows in data/perf29/rows.jsonl.
   committed 8f3147c0.
 - 00:14 attention inputs cast explicitly under autocast (policy.autocast_inputs; outside vmap
   the values autocast passes); league tick re-measured.
+- 00:16 bf16-stacked Linear weights: league 10.8 -> 9.8 ms (host 2.4 ms). 00:18 GPU check
+  (league_check.py): carries against each slot's own eager step within 0.035, the bf16
+  reference's own error from float32 0.033.
+- 00:25 RL at cap, scan + batched league: collect 18.1 -> 14.0 s, loss loop 104.6 -> 100.6 s,
+  8,434 -> 9,008 steps/s; committed a929883e.
+- 00:29 cold compile check: 5 graphs (league_networks replaces slot_actions + merge_league),
+  no break, no recompile, cold 149.3 s (budget 175); fails only on the new function's name
+  (baseline to update at the end).
+- 00:34 / 00:39 micro-batch 4 / 1 (BC, update 1): loss loop 108.1 / 100.7 s against 100.4 at
+  2: 2 stays.
+- 00:45 stored target pass in chunks of 128 views: 1.74 -> 0.19 s an update; committed.
+  (Update 2 of that run was disturbed by a CPU test I ran alongside: load 6.6; update 1 used.)
+- 00:46 gradients summed per micro-batch with one multi-tensor add (training.accumulate) in
+  place of backward's per-parameter accumulation; measuring.
