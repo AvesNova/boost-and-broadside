@@ -517,7 +517,7 @@ class Spatial(nn.Module):
         key = torch.cat([key, memory[:, :, 0]], 1).transpose(1, 2)
         value = torch.cat([value, memory[:, :, 1]], 1).transpose(1, 2)
         attended = F.scaled_dot_product_attention(
-            query.transpose(1, 2), key, value, attn_mask=key_mask
+            *autocast_inputs(query.transpose(1, 2), key, value, key_mask)
         ).transpose(1, 2)
         if self.rotate_values:  # back from the keys' frames to the query's
             attended = rotate(attended, token_cos[:, :, 0], -token_sin[:, :, 0])
@@ -525,6 +525,19 @@ class Spatial(nn.Module):
         tokens = tokens + self.output(attended.reshape(batch, count, width))
         gate, up = self.mlp_input(self.mlp_norm(tokens)).chunk(2, -1)
         return tokens + self.mlp_output(F.gelu(gate) * up)
+
+
+def autocast_inputs(*tensors: Tensor) -> tuple[Tensor, ...]:
+    """The tensors in autocast's dtype while autocast is on (else as they are): the casts
+    autocast gives scaled_dot_product_attention, made explicit because under torch.func.vmap
+    (the league's batched networks, lean.learn.rollout.league_networks) autocast does not
+    cast the attention's inputs and the attention ran in float32 (queue item 29). Outside vmap
+    the same values autocast would pass."""
+    device = tensors[0].device.type
+    if not torch.is_autocast_enabled(device):
+        return tensors
+    dtype = torch.get_autocast_dtype(device)
+    return tuple(tensor.to(dtype) for tensor in tensors)
 
 
 class HeadGroup(nn.Module):

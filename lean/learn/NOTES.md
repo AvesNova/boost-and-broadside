@@ -17,7 +17,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 
 - `config.py`: `LearnConfig` (every number, with its reason), `learning_rate`.
 - `rollout.py`: `start`, `collect`, `abandon`, `Opponent`, `CollectCarry`, `Rollout`; seats, the
-  league side (`slot_actions`, capacity routing), hit labels, the teacher's record. A tick is
+  league side (`league_networks`: capacity routing, every network slot in one batched call),
+  hit labels, the teacher's record. A tick is
   `act` (returns a `Decision`: views, the live policy's sample through
   lean.model.agent.agent_step, value, the scripted agent's per-ship parameters; the live
   policy's seats in `policy_step_chunks` chunks, `chunked_step`, each chunk a nested compile
@@ -43,7 +44,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `rewards.py`: v2's reward levels (those that train, `LearnConfig.level_names`) and the damage
   ledger.
 - `compiled.py`: `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
-  count: one at self_play_share 0.5), slot_actions, merge_league, minibatch_values,
+  count: one at self_play_share 0.5), league_networks, minibatch_values,
   minibatch_loss. `LearnConfig.compile_shapes`: "static" (the default) compiles
   each for the run's sizes (environments, slots, fields, micro-batch, the league table: all
   fixed in a run) and any second compile raises; "dynamic" compiles once for every size (duck
@@ -230,8 +231,12 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   10-update windows 0.06 at 8,192 x 1 x 128 with 4 spares (0.04 with 8, 0.03 with 4 spares
   and capacity factor 1.5), 0.03 at 2,048 x 4 x 128 (0.02 with 8 spares); the sampling noise
   alone is 0.07 per update, about 0.02 per window. Core's: 0.7 and 0.3.
-- Compute: each network slot holding weights runs once on W = C rows (`slot_actions`, one
-  graph; free slots skipped); the merge takes S entries. Simulated network calls per tick
+- Compute: every network slot runs on W = C rows in one batched call (`league_networks`:
+  torch.func.vmap over the S slots' weights, which `League.prepare` stacks once per segment,
+  the matmul weights in bf16 under bf16; a free slot runs a filler no row reads), routing and
+  merge in the same graph (queue item 29: the per-slot calls, one graph called once per slot
+  holding weights, were host-bound, 1.04 ms of host time each, 16.6 of the league's 18.7 ms a
+  tick at the cap; batched 9.8 ms, docs/rewrite/sections/perf-29.md). Simulated network calls per tick
   16 (core 13) and rows 1.13 L (core 1.34 L) at 2,048 x 4 x 128; 16 (core 9) and 1.13 L (0.92
   L) at 8,192 x 1 x 128 with 4 spares. The EMA plays from RL's first tick, so the routing
   compiles there and never again (`test_the_league_tick_is_static_through_loads_unloads_and_duplicates`).

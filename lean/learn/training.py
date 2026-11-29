@@ -77,6 +77,11 @@ MEASURES = (
     "approximate_kl",
     "clip_fraction",
 )
+# Views per micro-batch of the target pass from the stored values (no network runs there):
+# fewer, larger chunks than the loss's micro-batches, so fewer host round trips (queue item
+# 29: 1,536 chunks of 2 views took 1.7-1.9 s an update on the laptop). GAE is per view; the
+# sums change only in their order of addition.
+STORED_TARGET_VIEWS = 128
 # The update's own tallies beside the measures.
 UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")
 # Power indices (lean.game.card: coast, dive, climb).
@@ -126,6 +131,24 @@ def make_optimiser(config: LearnConfig, policy) -> torch.optim.Optimizer:
     return torch.optim.Adam(
         policy.parameters(), lr=config.learning_rate, eps=config.adam_epsilon, fused=True
     )
+
+
+def accumulate(summed: list | None, gradients) -> list:
+    """`summed` + `gradients` per parameter (None: nothing yet), in place, as backward's
+    accumulation into .grad (the same additions in the same order) in one multi-tensor add;
+    a parameter without a gradient (None) keeps none until one arrives."""
+    if summed is None:
+        return list(gradients)
+    both = [
+        index
+        for index, (total, gradient) in enumerate(zip(summed, gradients, strict=True))
+        if total is not None and gradient is not None
+    ]
+    torch._foreach_add_([summed[index] for index in both], [gradients[index] for index in both])
+    for index, gradient in enumerate(gradients):
+        if summed[index] is None and gradient is not None:
+            summed[index] = gradient
+    return summed
 
 
 def masked_sum(values: Tensor, mask: Tensor) -> Tensor:
@@ -580,7 +603,11 @@ def update(
     )
     store.ready()
     orders = orders.cpu()
-    target_index = store.chain_index(size)
+    # The critic's target pass runs the network on micro-batches only when it recomputes the
+    # values (targets_every_epoch); from the stored values it takes larger chunks.
+    target_index = store.chain_index(
+        size if config.targets_every_epoch else max(size, STORED_TARGET_VIEWS)
+    )
     counts = store.counts()
     loss_names = store.observation_names + LOSS_NAMES
     # The teacher's record only in the BC stage (audit finding 6): in RL a zero record of its
@@ -605,6 +632,8 @@ def update(
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
+    parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
+    summed = None  # the current minibatch's gradients so far (accumulate)
     for epoch in range(config.epochs):
         if config.targets_every_epoch or epoch == 0:
             flags, sums, critic_part = target_pass(
@@ -672,9 +701,15 @@ def update(
                 denominators,
                 support,
             )
-            loss.backward()
-            for name, measure in measures.items():
-                totals[name] = totals[name] + measure if name in totals else measure.clone()
+            # The gradients summed over the minibatch's micro-batches as backward would, in
+            # one multi-tensor add per micro-batch in place of one kernel per parameter.
+            summed = accumulate(summed, torch.autograd.grad(loss, parameters, allow_unused=True))
+            # The measures' sums likewise (the first micro-batch's start them).
+            fresh = [name for name in measures if name not in totals]
+            for name in fresh:
+                totals[name] = measures[name].clone()
+            kept = [name for name in measures if name not in fresh]
+            torch._foreach_add_([totals[name] for name in kept], [measures[name] for name in kept])
             epoch_kl[epoch] += measures["approximate_kl"]
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
@@ -682,6 +717,9 @@ def update(
                 rate = learning_rate(config, step_index + steps)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
+                for parameter, gradient in zip(parameters, summed, strict=True):
+                    parameter.grad = gradient
+                summed = None
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.parameters(), config.gradient_clip
                 ).detach()

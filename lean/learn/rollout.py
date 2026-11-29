@@ -1,16 +1,20 @@
 """Rollout collection: the live policy on its seats, the league on the other side."""
 
+import contextlib
 import dataclasses
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import torch
 from torch import Tensor
+from torch.func import functional_call, vmap
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from lean import game, scripted
 from lean.contract import (
     EPISODE_CONSTANT,
     POWERS,
+    SEAT_AXIS,
     STICKS,
     Obs,
     random_keywords,
@@ -23,10 +27,9 @@ from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
 from lean.model import draw_position_offset, next_state_target
 from lean.model.agent import (
-    Network,
     agent_step,
-    merge_routed,
-    routed_step,
+    precision,
+    sample_joint,
     seat_view,
     select_environments,
 )
@@ -441,57 +444,77 @@ def scripted_rows(opponent: Opponent, state, carry: CollectCarry) -> dict | None
     return rows
 
 
-def slot_actions(
-    network_: Network,
-    slot: Tensor,
+def league_networks(
+    template,
+    bf16: bool,
+    parameters: dict[str, Tensor],
+    buffers: dict[str, Tensor],
     positions: Tensor,
+    network: Tensor,
     views: tuple[Obs, Obs],
     carry: CollectCarry,
+    scripted_action: Tensor,
     generator,
-) -> tuple[Tensor, Tensor]:
-    """One network slot's moves (lean.model.agent.routed_step, the routing the evaluation
-    runner shares): the league environments it plays (carry.slot == `slot`, a 0-d long) run
-    on a W-row batch (W = positions.shape[0], League.prepare's table width, fixed for the run:
-    never fewer than the slot's environments) from their league side's view. Returns the
-    batch's actions (W, N, 3) and carry (merge_league puts them back). No host read, and one
-    compiled graph for every slot (an empty slot runs on no rows)."""
+) -> LeagueMove:
+    """The league side's move with the segment's network table (League.prepare: the S network
+    slots' weights stacked, `parameters` and `buffers` {name: (S, ...)}, W = positions.shape[0]
+    rows each, both fixed for the run): capacity routing, mixture-of-experts style. Each league
+    environment whose slot plays a network (`network` (entries,) bool, League.slot_network)
+    takes row k of its slot's W rows, k its rank among the slot's environments (no slot holds
+    more than W); every slot's network runs on its own rows, all S in one batched call
+    (torch.func.vmap over the stacked weights, through the weightless `template`, in the
+    networks' precision `bf16`; a free slot runs a filler's weights on padding rows); each such
+    environment reads its sampled action and carry back, the others (scripted slots: the
+    yardstick and the personas) keep the scripted agent's action `scripted_action` (L, N, 3)
+    and their carry. Padding rows run on league environment 0's input and are never read. No
+    host read; one compiled graph for the run (queue item 29: one call in place of one per
+    slot, whose host time bound the league tick)."""
     league_envs = carry.member.shape[0]
     envs = carry.learner_team.shape[0]
     first = envs - league_envs
+    slots, width = next(iter(parameters.values())).shape[0], positions.shape[0]
+    rows = slots * width
+    played = network.index_select(0, carry.slot.clamp(min=0)) & (carry.slot >= 0)
+    owner = carry.slot.clamp(min=0, max=slots - 1)
+    counts = torch.nn.functional.one_hot(owner, slots) * played[:, None].long()
+    rank = counts.cumsum(0).gather(1, owner[:, None]).squeeze(1) - 1
+    row = torch.where(played, owner * width + rank.clamp(min=0, max=width - 1), rows)
+    source = torch.zeros(rows + 1, dtype=torch.long, device=row.device)
+    source = source.scatter(0, row, torch.arange(league_envs, device=row.device))[:-1]
+    environment = first + source
+    view = seat_view(views, environment, 1 - carry.learner_team.index_select(0, environment))
+    view = {
+        field.name: getattr(view, field.name).unflatten(0, (slots, width))
+        for field in dataclasses.fields(view)
+    }
+    rows_carry = carry.opponent.index_select(SEAT_AXIS, source).unflatten(SEAT_AXIS, (slots, width))
+    offset = carry.position_offset[first:].index_select(0, source).unflatten(0, (slots, width))
+    reset = carry.reset[first:].index_select(0, source).unflatten(0, (slots, width))
 
-    def view_of(environment: Tensor) -> Obs:
-        return seat_view(
-            views, first + environment, 1 - carry.learner_team.index_select(0, first + environment)
+    def one_slot(slot_parameters, slot_buffers, slot_view, slot_carry, slot_offset, slot_reset):
+        return functional_call(
+            template,
+            (slot_parameters, slot_buffers),
+            (Obs(**slot_view), slot_carry, slot_offset, slot_reset),
         )
 
-    return routed_step(
-        network_,
-        carry.slot == slot,
-        positions,
-        view_of,
-        carry.opponent,
-        carry.position_offset[first:],
-        generator,
-        carry.reset[first:],
+    # Eagerly, vmap hands the fused attention kernels a mask layout they reject on the GPU;
+    # the math kernel takes any. Compiled, the attention is decomposed.
+    attention = (
+        contextlib.nullcontext() if torch.compiler.is_compiling() else sdpa_kernel(SDPBackend.MATH)
     )
-
-
-def merge_league(
-    carry: CollectCarry,
-    scripted_action: Tensor,
-    actions: list[Tensor],
-    carries: list[Tensor],
-    network: Tensor,
-) -> LeagueMove:
-    """The league side's move from the slots' outputs (slot_actions, all S in slot order,
-    a skipped slot's a filler no row reads, NetworkTable): each league environment whose slot
-    plays a network (`network` (entries,) bool, League.slot_network) takes its slot's action
-    and carry (lean.model.agent.merge_routed), the others (scripted slots: the yardstick and
-    the personas) the scripted agent's action `scripted_action` (L, N, 3), computed with their
-    rows' parameters (scripted_rows), and their carry. One pass over the league environments."""
-    routed = torch.where(network.index_select(0, carry.slot.clamp(min=0)), carry.slot, -1)
-    action, new_carry = merge_routed(routed, actions, carries, scripted_action, carry.opponent)
-    return LeagueMove(action, new_carry)
+    with precision(carry.opponent.device, bf16), attention:
+        logits, _, new_carry = vmap(
+            one_slot, in_dims=(0, 0, 0, SEAT_AXIS, 0, 0), out_dims=(0, 0, SEAT_AXIS)
+        )(parameters, buffers, view, rows_carry, offset, reset)
+    read = row.clamp(max=rows - 1)
+    logits = logits.flatten(0, 1).index_select(0, read).float()
+    sampled = split_joint(sample_joint(logits, generator))
+    action = torch.where(played[:, None, None], sampled, scripted_action)
+    new_carry = new_carry.flatten(SEAT_AXIS, SEAT_AXIS + 1).index_select(SEAT_AXIS, read)
+    chosen = played.view(*[1] * SEAT_AXIS, -1, *[1] * (carry.opponent.dim() - SEAT_AXIS - 1))
+    new_carry = torch.where(chosen, new_carry.to(carry.opponent.dtype), carry.opponent)
+    return LeagueMove(action, new_carry.contiguous())
 
 
 def network_actions(
@@ -501,34 +524,23 @@ def network_actions(
     carry: CollectCarry,
     scripted_action: Tensor,
     generator,
-    step=slot_actions,
-    merge=merge_league,
+    networks=league_networks,
 ) -> LeagueMove:
-    """The league side's move: each slot of the league's network table (League.prepare: the
-    slots holding weights) runs on its own environments (`step`: slot_actions or its compiled
-    form), one call per listed slot, the same calls every tick of a segment; then `merge`
-    (merge_league or its compiled form) puts the moves back from S entries, the unlisted
-    slots' the table's zero fillers (made at the segment's first tick, shaped as a slot's
-    output), so the merge's shapes never change."""
+    """The league side's move: every slot of the league's network table (League.prepare: the
+    S slots' stacked weights) on its own environments in one call (`networks`:
+    league_networks or its compiled form), the same call every tick of the run."""
     table = league.table
-    outputs = {}
-    for index, slot, parameters, buffers in table.slots:
-        network_ = Network(league.template, parameters, buffers, config.bf16)
-        outputs[index] = step(network_, slot, table.positions, views, carry, generator)
-    if table.fillers is None:
-        action, new_carry = next(iter(outputs.values()))
-        table.fillers = {
-            index: (torch.zeros_like(action), torch.zeros_like(new_carry))
-            for index in range(table.count)
-            if index not in outputs
-        }
-    entries = [outputs.get(index) or table.fillers[index] for index in range(table.count)]
-    return merge(
+    return networks(
+        league.template,
+        config.bf16,
+        table.parameters,
+        table.buffers,
+        table.positions,
+        league.slot_network,
+        views,
         carry,
         scripted_action,
-        [entry[0] for entry in entries],
-        [entry[1] for entry in entries],
-        league.slot_network,
+        generator,
     )
 
 
@@ -539,19 +551,17 @@ def league_actions(
     carry: CollectCarry,
     scripted_action: Tensor,
     generator,
-    step=slot_actions,
-    merge=merge_league,
+    networks=league_networks,
 ) -> LeagueMove:
     """The league side's move in every league environment: the scripted agent's actions of
     the league environments `scripted_action` (L, N, 3, scripted_moves) and the unchanged
     opponent carry while the league has no network table (no network slot holds weights: the
-    BC stage), then network_actions (`step` the per-slot function and `merge`, or their compiled
-    forms)."""
+    BC stage), then network_actions (`networks` league_networks or its compiled form)."""
     league = opponent.league
     league_envs = carry.member.shape[0]
     if league is None or league.table is None or league_envs == 0:
         return LeagueMove(scripted_action, carry.opponent)
-    return network_actions(config, league, views, carry, scripted_action, generator, step, merge)
+    return network_actions(config, league, views, carry, scripted_action, generator, networks)
 
 
 def start(config: LearnConfig, game_config, policy, opponent: Opponent, envs: int, generator):
@@ -915,14 +925,14 @@ def collect(
 
         compiled_graphs = graphs(config.compile_shapes)
         act_part, advance_part = compiled_graphs.act, compiled_graphs.advance
-        networks, merge = compiled_graphs.slot_actions, compiled_graphs.merge_league
+        networks = compiled_graphs.league_networks
         scripted_call = compiled_graphs.scripted_actions
         generator = None
         # A fresh state can hold broadcast (stride 0) tensors where a re-dealt one holds
         # whole ones (even empty ones: fields with F = 0).
         state = whole_state(state)
     else:
-        act_part, advance_part, networks, merge = act, advance, slot_actions, merge_league
+        act_part, advance_part, networks = act, advance, league_networks
         scripted_call = scripted_actions
     if opponent.league is not None:
         opponent.league.prepare(carry.member.shape[0], carry.slot)
@@ -957,7 +967,6 @@ def collect(
             scripted_action,
             generator,
             networks,
-            merge,
         )
         state, carry, tick_records = advance_part(
             config,

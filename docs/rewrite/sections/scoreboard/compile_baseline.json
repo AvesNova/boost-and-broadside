@@ -1,78 +1,67 @@
 {
- "cold_s": 164.7,
- "graphs": 6,
+ "cold_s": 150.9,
+ "graphs": 5,
  "graph_breaks": 0,
- "operations": 11511,
+ "operations": 11397,
  "functions": {
   "act": {
    "graphs": 1,
-   "operations": 555,
+   "operations": 585,
    "aot": [
     [
      "forward",
-     661
+     683
     ]
    ],
-   "backend_s": 15.4
+   "backend_s": 16.0
   },
   "scripted_actions": {
    "graphs": 1,
-   "operations": 5258,
+   "operations": 5249,
    "aot": [
     [
      "forward",
-     5528
+     5533
     ]
    ],
-   "backend_s": 34.7
+   "backend_s": 32.9
   },
   "advance": {
    "graphs": 1,
-   "operations": 3306,
+   "operations": 3489,
    "aot": [
     [
      "forward",
-     3536
+     3751
     ]
    ],
-   "backend_s": 19.5
+   "backend_s": 19.6
   },
   "minibatch_loss": {
    "graphs": 1,
-   "operations": 1645,
+   "operations": 1175,
    "aot": [
     [
      "forward",
-     2086
+     1653
     ],
     [
      "backward",
-     2223
+     1950
     ]
    ],
-   "backend_s": 24.1
+   "backend_s": 14.3
   },
-  "slot_actions": {
+  "league_networks": {
    "graphs": 1,
-   "operations": 720,
+   "operations": 899,
    "aot": [
     [
      "forward",
-     1114
+     1331
     ]
    ],
-   "backend_s": 10.1
-  },
-  "merge_league": {
-   "graphs": 1,
-   "operations": 27,
-   "aot": [
-    [
-     "forward",
-     43
-    ]
-   ],
-   "backend_s": 0.6
+   "backend_s": 11.2
   }
  },
  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",

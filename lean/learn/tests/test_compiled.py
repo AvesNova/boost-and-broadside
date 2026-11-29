@@ -25,11 +25,10 @@ from lean.learn.rollout import (
     advance,
     draw_next_episodes,
     league_actions,
-    merge_league,
+    league_networks,
     scripted_actions,
     scripted_moves,
     self_play_count,
-    slot_actions,
 )
 from lean.learn.tests.setting import add_snapshots, place
 
@@ -140,9 +139,10 @@ def test_compiled_loss_matches_eager():
 
 
 def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
-    """The routing (slot_actions, one call per network slot) and the tick's halves (act with
-    the per-row scripted parameters; advance with the tallies and level 2's slot draws at
-    re-deal) trace as single graphs: no graph break, so no host read in the tick path."""
+    """The routing (league_networks, every network slot in one batched call) and the tick's
+    halves (act with the per-row scripted parameters; advance with the tallies and level 2's
+    slot draws at re-deal) trace as single graphs: no graph break, so no host read in the
+    tick path."""
     torch._dynamo.reset()
     torch.manual_seed(0)
     config = LearnConfig(
@@ -165,7 +165,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
     carry = dataclasses.replace(carry, next_episodes=deals)
     graphs("dynamic")  # duck sizing off, as in a dynamic compile
     first_half = torch.compile(act, fullgraph=True, dynamic=True)
-    routing = torch.compile(slot_actions, fullgraph=True, dynamic=True)
+    routing = torch.compile(league_networks, fullgraph=True, dynamic=True)
     second_half = torch.compile(advance, fullgraph=True, dynamic=True)
     compiled_scripted = torch.compile(scripted_actions, fullgraph=True, dynamic=True)
     for _ in range(4):  # a game ends on the third tick: re-deals draw slots within capacity
@@ -185,7 +185,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
 
 def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
     """Under the static compile (training's: a recompile raises), the tick's graphs (act,
-    advance, the routing, the merge) compile once at RL's start, where the league opens with
+    advance, the routing) compile once at RL's start, where the league opens with
     the EMA and the personas, and serve every later table unchanged: snapshots joining (loads
     into free slots), targets moving so that the EMA holds several slots and then closes them
     slots (duplicates), a snapshot dropped by retention (its slots drain), the network slots
@@ -211,7 +211,7 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
 
     # Its own graphs: graphs() is per process.
     first_half, second_half = compile_graph(act, "static"), compile_graph(advance, "static")
-    routing, merge = compile_graph(slot_actions, "static"), compile_graph(merge_league, "static")
+    routing = compile_graph(league_networks, "static")
     scripted_call = compile_graph(scripted_actions, "static")
     slots = state.exists.shape[1]
     calls, duplicated, drained = [], False, False
@@ -236,7 +236,6 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
                 scripted_action,
                 None,
                 routing,
-                merge,
             )
             state, carry, _ = second_half(
                 config, game_config, policy, opponent, state, carry, decision, league_move, None
