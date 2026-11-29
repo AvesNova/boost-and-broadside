@@ -10,9 +10,11 @@ from .core import (
     observe,
     pair_geometry,
     reset,
+    sighted_by_enemy,
     step,
     take_deal,
     tick,
+    tracked_by_enemy,
     train_angle,
     visible_rows,
 )
@@ -28,8 +30,10 @@ __all__ = [
     "pair_geometry",
     "train_angle",
     "reset",
+    "sighted_by_enemy",
     "step",
     "take_deal",
     "tick",
+    "tracked_by_enemy",
     "visible_rows",
 ]

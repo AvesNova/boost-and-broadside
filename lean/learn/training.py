@@ -13,6 +13,7 @@ from lean.learn.config import LearnConfig, learning_rate
 from lean.learn.diagnostics import (
     HIT_NAMES,
     POLICY_NAMES,
+    SEEN_NAMES,
     TEACHER_NAMES,
     critic_metrics,
     critic_sums,
@@ -26,8 +27,8 @@ from lean.learn.diagnostics import (
     masked_mean_vector,
     next_state_errors,
     parameter_groups,
+    seen_measures,
 )
-from lean.learn.geometry import draw_keys, geometry_losses, observed_rows, pair_query
 from lean.learn.returns import (
     ValueSupport,
     advantage_shares,
@@ -42,11 +43,11 @@ from lean.learn.returns import (
     usage_metrics,
     value_support,
 )
-from lean.learn.rollout import TEACHER_WIDTH, Rollout, own_slots, teacher_joint
+from lean.learn.rollout import TEACHER_WIDTH, Rollout, observed_rows, own_slots, teacher_joint
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
-from lean.model.policy import incoming_targets, next_state_cross_entropy
+from lean.model.policy import incoming_targets, next_state_cross_entropy, seen_targets
 from lean.model.value import decode_value, hl_gauss_targets
 
 # What each pass reads from the store besides the carry and the observation's per-tick fields
@@ -61,7 +62,6 @@ LOSS_NAMES = OBSERVED + (
     "next_state",
     "next_valid",
     "hit_label",
-    "geometry",
 )
 MEASURES = (
     "loss",
@@ -72,9 +72,7 @@ MEASURES = (
     "hit",
     "incoming",
     "damage",
-    "pair",
-    "field",
-    "edge",
+    "seen",
     "bc",
     "bc_kl",
     "approximate_kl",
@@ -91,6 +89,7 @@ NAMED_VECTORS = {
     "policy/factors": POLICY_NAMES,
     "bc/factors": TEACHER_NAMES,
     "heads/hit": HIT_NAMES,
+    "heads/seen": SEEN_NAMES,
 }
 
 
@@ -101,8 +100,6 @@ def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | N
         return tuple(config.level_names)
     if name == "heads/next_state":
         return tuple(column.name for column in policy.config.next_state_columns)
-    if name == "heads/pair":
-        return tuple(column.name for column in policy.config.pair_columns)
     if name == "heads/incoming":
         return incoming_labels(policy.config.incoming_classes)
     if name == "policy/usage/stick":
@@ -163,7 +160,7 @@ def hit_loss(
     """Cross-entropy (nats) of the hit head summed over the rows in `rows` that are labelled
     (label >= 0), divided by `denominator` (default: their count, so a mean), and that mask.
     hit_logits (..., HIT_CLASSES), label and rows (...) (the learner passes the observed rows,
-    lean.learn.geometry.observed_rows). Other rows contribute nothing, to the loss or to the
+    lean.learn.rollout.observed_rows). Other rows contribute nothing, to the loss or to the
     gradient; no labelled row gives 0."""
     labelled = rows & (label >= 0)
     log_probability = (
@@ -221,9 +218,6 @@ def minibatch_loss(
     next_target: Tensor,
     next_valid: Tensor,
     hit_label: Tensor,
-    geometry: Tensor | None,
-    pair_keys: Tensor | None,
-    field_keys: Tensor | None,
     weights: Tensor,
     denominators: Tensor,
     support: ValueSupport | None = None,
@@ -233,45 +227,33 @@ def minibatch_loss(
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
     the whole minibatch's count, `denominators` = (own tokens, next_valid tokens, labelled
-    observed tokens, observed tokens, ship pairs, ship-field pairs; RolloutStore.counts), so
-    the micro-batches' losses and gradients add up to the minibatch's.
+    observed tokens, observed tokens; RolloutStore.counts), so the micro-batches' losses and
+    gradients add up to the minibatch's.
     teacher (T, B, M, TEACHER_WIDTH) the teacher's record on each view's own rows
     (Rollout.teacher; zeros when its weight is 0 and nothing was copied, `update`).
     weights = (surrogate, entropy bonus, teacher cross-entropy) coefficients. weights and
     denominators are tensors so that a compiled graph does not take each new value as a
     constant. `support` (returns.value_support) the critic's support on the device, else
-    built here. geometry (T, B, N, GEOMETRY_COLUMNS) the geometry record, pair_keys and
-    field_keys the pair draw (lean.learn.geometry.draw_keys); all unused without the
-    policy's geometry heads. `parts` (the gradient diagnostic, lean.learn.gradients; never
-    compiled) also returns the loss's weighted terms, with their graphs, summing to the loss:
-    surrogate, teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus,
-    negative), value_<level>, next_state_<column>, hit and with the geometry heads
-    pair_<column>, field and edge. `errors` (the diagnostics pass, lean.learn.diagnostics;
-    never compiled) adds the heads' errors in game units to the measures.
+    built here. `parts` (the gradient diagnostic, lean.learn.gradients; never compiled) also
+    returns the loss's weighted terms, with their graphs, summing to the loss: surrogate,
+    teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus, negative),
+    value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
+    diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
+    units to the measures, and the ships' trunk tokens as `trunk` (detached, as every measure:
+    the pair probe's input, lean.learn.probe).
 
     The measures beyond the loss terms (logging-22; extra reductions, none written back):
     the policy's per factor (diagnostics.factor_measures), the teacher's
     (diagnostics.teacher_measures: meaningful only when the teacher's record is read), the
-    hit head's predicted against realised shares, and three vectors: `critic/value_loss`
-    (LEVELS,), `heads/next_state` (NEXT_STATE,) and `heads/pair` (pair columns,; zeros
-    without the geometry heads), each in nats as their term."""
+    hit, incoming-hit and seen heads' predicted against realised shares, and two vectors:
+    `critic/value_loss` (LEVELS,) and `heads/next_state` (NEXT_STATE,), each in nats as their
+    term."""
     own = observation.own
     observed = observed_rows(observation)
     own_count, next_count, labelled_count, observed_count = denominators[:4].clamp(min=1.0).unbind()
     surrogate_weight, entropy_weight, teacher_weight = weights.unbind()
-    geometry_heads = policy.config.geometry_heads
-    query = ships = field_sample = None
-    if geometry_heads:
-        query, ships, field_sample = pair_query(
-            observed,
-            observation.field_pos.shape[-2],
-            pair_keys,
-            field_keys,
-            config.pair_samples,
-            config.field_pair_samples,
-        )
     with precision(carry.device, config.bf16):
-        outputs = policy.sequence(observation, carry, reset, position_offset, query)
+        outputs = policy.sequence(observation, carry, reset, position_offset)
     # The losses in float32.
     logits, value_logits, next_state, hit_logits = (output.float() for output in outputs[:4])
     log_policy = torch.log_softmax(logits, -1)
@@ -311,6 +293,7 @@ def minibatch_loss(
             f"{model.next_state_record_size} columns), the record is {tuple(next_target.shape)}"
         )
     incoming_label, damage_target = incoming_targets(model, next_target)
+    seen_label = seen_targets(model, next_target)
     next_target = next_target[..., : model.next_state_size].float()
     next_cross_entropy = next_state_cross_entropy(
         model, next_state, next_target, policy.next_state_centres, policy.next_state_knees
@@ -342,6 +325,15 @@ def minibatch_loss(
         model.next_state_sigma,
     )[..., 0]
     damage = masked_sum(damage_cross, struck) / observed_count
+    # The seen head (the viewer's own living rows only: an enemy's "seen by us" is observed),
+    # nats per own row.
+    seen_logits = outputs.seen.float()
+    seen = (
+        masked_sum(
+            -torch.log_softmax(seen_logits, -1).gather(-1, seen_label[..., None])[..., 0], own
+        )
+        / own_count
+    )
     with torch.no_grad():
         extra.update(hit_measures(hit_logits, hit_label, labelled, labelled_count))
         extra.update(
@@ -349,30 +341,11 @@ def minibatch_loss(
                 incoming_logits, incoming_label, observed, observed_count, policy.incoming_log_prior
             )
         )
+        extra.update(seen_measures(seen_logits, seen_label, own, own_count, policy.seen_log_prior))
     if errors:
         extra.update(next_state_errors(policy, next_state, next_target, next_valid, next_count))
         extra.update(damage_errors(policy, damage_logits, damage_target, struck))
-
-    pair = field = edge = torch.zeros((), device=logits.device)
-    pair_columns = None
-    extra["heads/pair"] = torch.zeros(len(policy.config.pair_columns), device=logits.device)
-    if geometry_heads:
-        pair, field, edge, pair_columns, *error_measures = geometry_losses(
-            policy,
-            outputs,
-            observation,
-            geometry,
-            query,
-            ships,
-            field_sample,
-            denominators[3:],
-            by_column=True,
-            errors=errors,
-        )
-        # nats per column (the parts sum to the pair loss, a mean over the columns)
-        extra["heads/pair"] = pair_columns.detach() * len(policy.config.pair_columns)
-        if errors:
-            extra.update(error_measures[0])
+        extra["trunk"] = outputs.ships  # the ships' trunk tokens, for the pair probe
 
     loss = (
         surrogate_weight * surrogate
@@ -382,9 +355,7 @@ def minibatch_loss(
         + config.hit_coefficient * hit
         + config.incoming_coefficient * incoming
         + config.damage_coefficient * damage
-        + config.pair_coefficient * pair
-        + config.field_coefficient * field
-        + config.edge_coefficient * edge
+        + config.seen_coefficient * seen
         + teacher_weight * bc
     )
     with torch.no_grad():
@@ -397,9 +368,7 @@ def minibatch_loss(
             "hit": hit,
             "incoming": incoming,
             "damage": damage,
-            "pair": pair,
-            "field": field,
-            "edge": edge,
+            "seen": seen,
             "bc": bc,
             "bc_kl": masked_sum(teacher_cross - teacher_entropy, teacher_own) / own_count,
             "approximate_kl": masked_sum(ratio - 1.0 - log_ratio, own) / own_count,
@@ -426,11 +395,7 @@ def minibatch_loss(
     terms["hit"] = config.hit_coefficient * hit
     terms["incoming"] = config.incoming_coefficient * incoming
     terms["damage"] = config.damage_coefficient * damage
-    if geometry_heads:
-        for index, column in enumerate(policy.config.pair_columns):
-            terms[f"pair_{column.name}"] = config.pair_coefficient * pair_columns[index]
-        terms["field"] = config.field_coefficient * field
-        terms["edge"] = config.edge_coefficient * edge
+    terms["seen"] = config.seen_coefficient * seen
     return loss, measures, terms
 
 
@@ -506,27 +471,12 @@ def target_pass(
     return usage_flags(counts, paid, config), sums, (critic, advantage_absolute)
 
 
-def loss_inputs(
-    config: LearnConfig, policy, store: RolloutStore, batch: dict, blank_teacher, generator
-) -> tuple:
-    """minibatch_loss's arguments from `observation` to `field_keys` for one micro-batch of
-    store.batches (the advantages and targets from the store's current ones): the pair draw's
-    keys from `generator` (draw_keys), the teacher's record or `blank_teacher` when not None."""
+def loss_inputs(store: RolloutStore, batch: dict, blank_teacher) -> tuple:
+    """minibatch_loss's arguments from `observation` to `hit_label` for one micro-batch of
+    store.batches (the advantages and targets from the store's current ones): the teacher's
+    record or `blank_teacher` when not None."""
     views = batch["views"]
     observation, offset = store.observation(batch)
-    pair_keys, field_keys = None, None
-    if policy.config.geometry_heads:
-        ticks, width, slots = observation.key_mask.shape
-        pair_keys, field_keys = draw_keys(
-            config.pair_samples,
-            config.field_pair_samples,
-            ticks,
-            width,
-            slots,
-            observation.field_pos.shape[-2],
-            generator,
-            store.device,
-        )
     return (
         observation,
         batch["carry"],
@@ -540,9 +490,6 @@ def loss_inputs(
         batch["next_state"],
         batch["next_valid"],
         batch["hit_label"],
-        batch["geometry"],
-        pair_keys,
-        field_keys,
     )
 
 
@@ -559,6 +506,7 @@ def update(
     compiled: bool = False,
     gradients: bool = False,
     diagnose_heads: bool = False,
+    probe=None,
 ) -> dict[str, float]:
     """One update on the views of `data` (a RolloutStore, or one collected Rollout). Returns
     means over all minibatches as floats.
@@ -573,7 +521,9 @@ def update(
     `gradients` adds the gradient decomposition's measures (lean.learn.gradients, on the
     first minibatch before its step; eager, the training's results unchanged);
     `diagnose_heads` the diagnostics pass's (lean.learn.diagnostics.diagnose: the heads' errors
-    in game units, representation health; the same way). Every update also returns the
+    in game units, the pair probe's, representation health; the same way; `probe` the
+    stage's lean.learn.probe.Probe, kept between passes for its warm start, None a cold one).
+    Every update also returns the
     logging-22 measures (docs/rewrite/sections/logging-22.md): minibatch_loss's beyond the
     terms (vectors as `<name>/<label>`, vector_labels), the critic's from the target pass
     (diagnostics.critic_metrics, the values at collection: out of sample), the optimiser's
@@ -720,6 +670,7 @@ def update(
                 blank_teacher,
                 weights,
                 support,
+                probe,
             )
             diagnostics["perf/diagnostics_seconds"] = time.perf_counter() - began
         index_device = to_device(index, device)
@@ -738,7 +689,7 @@ def update(
             loss, measures = loss_of(
                 config,
                 policy,
-                *loss_inputs(config, policy, store, batch, blank_teacher, generator),
+                *loss_inputs(store, batch, blank_teacher),
                 weights,
                 denominators,
                 support,
@@ -848,10 +799,6 @@ def update(
     metrics["adam_steps"] = steps
     if blank_teacher is not None:  # no record read: the teacher's measures are of zeros
         metrics = {name: value for name, value in metrics.items() if not name.startswith("bc/")}
-    if not policy.config.geometry_heads:
-        metrics = {
-            name: value for name, value in metrics.items() if not name.startswith("heads/pair/")
-        }
     if gradients:
         metrics.update(diagnosis)
     metrics.update(diagnostics)

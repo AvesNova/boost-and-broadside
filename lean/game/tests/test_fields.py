@@ -65,10 +65,12 @@ def test_a_re_deal_redraws_fields_only_where_a_game_ended():
 
 
 def test_the_observation_carries_the_fields():
-    """The observation has one row per field: centre, radius, band and level (v2's scales)."""
+    """The observation has one row per field: centre, radius over 1,000 m and the level as ln n
+    (queue item 27: no band width, the same on every field)."""
     state, _, _ = fresh(envs=4)
     observation = core.observe(CONFIG, state, 0)
-    assert observation.field.shape == (4, CONFIG.field_count, 3)
+    assert observation.field.shape == (4, CONFIG.field_count, 2)
+    assert torch.equal(observation.field[..., 1], state.fields[:, core.FIELD_TARGET])
     assert torch.allclose(observation.field_pos[..., 0], state.fields[:, core.FIELD_X])
     assert torch.allclose(
         observation.field[..., 0] * core.FIELD_RADIUS_SCALE, state.fields[:, core.FIELD_RADIUS]

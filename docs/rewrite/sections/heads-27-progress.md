@@ -1,0 +1,5 @@
+# Queue item 27 progress (branch heads-27)
+
+- 20:29 started; read fields-26, heads-25, the model, learner and game files.
+- 20:35 core traced operations counted (count_operations.py, aot_autograd counting backend, CPU): act 577, scripted_actions 7,036, advance 3,391, minibatch_loss 1,656 (AOT fw 1,980 / bw 1,721), slot_actions 720, merge_league 27. Seen/feature collection running (128 envs x 6,000 ticks). Model geometry + policy edited.
+- 20:43 model/learn/game code edited: pair/field/edge heads out, probe module lean/learn/probe.py, seen head, new ship scalars (scales provisional until the collection ends).

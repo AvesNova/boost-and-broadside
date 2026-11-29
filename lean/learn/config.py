@@ -128,25 +128,15 @@ class LearnConfig:
     value_coefficient: float = 0.05
     next_state_coefficient: float = 0.1
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
-    # The relative-geometry heads (lean.learn.geometry; off with ModelConfig.geometry_heads),
-    # nats per column: ship pairs (PROVISIONAL, as next_state: the same kind of shaping
-    # target), ship-field pairs and the map edge (PROVISIONAL, as hit: simpler targets, one
-    # column each).
-    pair_coefficient: float = 0.1
-    field_coefficient: float = 0.05
-    # Map edge 0.02 (author 2026-11-29, arm 3; 0.05 before): 8% of the trunk gradient in arm
-    # 2 at 35 m error, a fraction of a bin.
-    edge_coefficient: float = 0.02
     # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
     # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
     # the damage's cross-entropy is summed over the rows with a hit, so each such row weighs
     # as a row of any other per-ship head).
     incoming_coefficient: float = 0.05
     damage_coefficient: float = 0.05
-    # K: ship pairs and ship-field pairs sampled per view and tick (lean.learn.geometry; at or
-    # above the pair count every pair trains). 4v4: 28 ship pairs, 80 ship-field pairs.
-    pair_samples: int = 8
-    field_pair_samples: int = 8
+    # The seen head (queue item 27, author 2026-11-29; lean.model.policy SEEN_RATE): nats per
+    # own living row (PROVISIONAL, as hit).
+    seen_coefficient: float = 0.05
     # A warning when an epoch's mean approximate KL to the collecting policy exceeds this
     # (a monitor: no early stop, docs/rewrite/literature-recipe-1.md section 3).
     kl_warning: float = 0.02
@@ -162,12 +152,26 @@ class LearnConfig:
     # same with it on (logging-22).
     diagnostics_every: int = 16
     diagnostics_views: int = 64
+    # The detached pair probe on the diagnostics pass (lean.learn.probe, queue item 27, author
+    # 2026-11-29: the relative geometry of ship pairs measured from the trunk's tokens, no longer
+    # a loss term): probe_pairs ordered pairs drawn over the diagnosed views, every
+    # probe_held_out_every-th micro-batch held out; Adam at probe_learning_rate on minibatches
+    # of probe_batch rows to the plateau (no gain of probe_tolerance nats in the held-out loss
+    # over probe_patience checks, one every probe_check_every steps; at most probe_max_steps).
+    probe_pairs: int = 32768
+    probe_held_out_every: int = 4
+    probe_batch: int = 2048
+    probe_learning_rate: float = 1e-3
+    probe_check_every: int = 25
+    probe_patience: int = 3
+    probe_tolerance: float = 0.002
+    probe_max_steps: int = 2000
 
     # The BC stage (lean.train --stage bc): the student plays its own games (the same
     # rollouts as RL, the league holding only the scripted agent) and every head learns:
     # the policy by the cross-entropy to the scripted teacher's full distribution
     # (lean.scripted.decide's joint over the 42 actions) with weight bc_coefficient, no
-    # surrogate; the entropy bonus, the critics, next-state, hit and geometry heads as in RL.
+    # surrogate; the entropy bonus, the critics and the auxiliary heads as in RL.
     # 96 updates at parity (2,048 x 4 x 128) is 100.7M environment ticks: v2's 100M-tick BC
     # stage, and the v1/v2 target of BC within 100M.
     bc_updates: int = 96

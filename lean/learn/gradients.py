@@ -9,14 +9,15 @@ applied, before the global clip) is accumulated separately over two halves of th
 micro-batches and the measures come from their Gram matrices, so no pair of gradients is ever
 held twice. The terms: the policy's (surrogate in RL; in the BC stage its weight is 0), the
 teacher cross-entropy (`bc` in the BC stage, `teacher` in RL), entropy (the bonus, with its
-minus sign), value, next_state, hit, incoming, damage, and with the geometry heads pair,
-field and edge; value is also split by level (`value_<level>`), next_state by column
-(`next_state_<column>`) and pair by target (`pair_<column>`), the parts summing to their term.
+minus sign), value, next_state, hit, incoming, damage and seen; value is also split by level
+(`value_<level>`) and next_state by column (`next_state_<column>`), the parts summing to their
+term (the pair head's terms went with it: queue item 27, now the detached probe,
+lean.learn.probe).
 A term whose coefficient is 0 has a zero gradient (no backward is run for it).
 
 The measures (keys of the returned dict), scopes `model` (every parameter) and `trunk`
 (TRUNK_MODULES: the encoder and the blocks, the parameters every head shares; the heads, the
-auxiliary heads and the pair head are outside it):
+auxiliary heads are outside it):
 - `gradient/norm/{scope}/{term}`: the term's gradient norm;
 - `gradient/share/{scope}/{term}`: its projection on the step's direction, <g_t, g> / |g|^2
   with g the sum of the top-level terms (the top-level shares sum to 1; a part's shares sum
@@ -25,18 +26,18 @@ auxiliary heads and the pair head are outside it):
   cosines are pulled to 0 by the heads' disjoint parameters); NaN for a zero gradient;
 - `gradient/agreement/{scope}/{group}`: |sum g_i| / sum |g_i| over a group's terms (1 when
   they all point one way, near 0 when they cancel): `terms` (the top level), `value`,
-  `next_state`, `pair`;
+  `next_state`;
 - `gradient/coherent_fraction/{term}`: <g_A, g_B> / ((|g_A|^2 + |g_B|^2) / 2) between the
   two halves, in the trunk (1: the halves agree, about 0: the term's gradient is noise);
-- `gradient/coherent_share/{part}`: each next-state column's (and pair target's) share of its
-  term's coherent part, sum_p <g_A, g_B>_p;
+- `gradient/coherent_share/{part}`: each next-state column's share of its term's coherent
+  part, sum_p <g_A, g_B>_p;
 - `gradient/actor_share` with `gradient/actor_norm` and `gradient/critic_norm`: in the trunk,
   |g_actor| / (|g_actor| + |g_critic|), the actor the policy terms (surrogate, teacher or bc,
   entropy), the critic the value term.
 
 Under Adam a gradient share is not an update share (docs/rewrite/literature-loss-balance.md
 section 1.3). Cost: one eager forward per micro-batch of the minibatch and one backward per
-basic term with a non-zero coefficient (about 20); memory 2 x terms x parameters float32.
+basic term with a non-zero coefficient (about 15); memory 2 x terms x parameters float32.
 """
 
 import itertools
@@ -45,9 +46,6 @@ import torch
 from torch import Tensor
 
 TRUNK_MODULES = ("encoder", "blocks")
-# The pair draw's own generator, so the diagnostic draws nothing from the update's generator or
-# torch's default ones (the training step's results do not change).
-DIAGNOSTIC_SEED = 11
 
 
 def trunk_first(policy: torch.nn.Module) -> tuple[list[torch.nn.Parameter], int]:
@@ -147,7 +145,7 @@ def decomposition(
     return out
 
 
-SPLIT = ("value", "next_state", "pair")  # the terms split into parts (`<term>_<part>`)
+SPLIT = ("value", "next_state")  # the terms split into parts (`<term>_<part>`)
 
 
 def top_level_of(name: str) -> str:
@@ -171,9 +169,7 @@ def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float
         "hit": config.hit_coefficient,
         "incoming": config.incoming_coefficient,
         "damage": config.damage_coefficient,
-        "pair": config.pair_coefficient,
-        "field": config.field_coefficient,
-        "edge": config.edge_coefficient,
+        "seen": config.seen_coefficient,
     }
 
 
@@ -193,7 +189,7 @@ def decompose(
     """The module's measures over the first minibatch (owner 0) of the micro-batches `index`
     (store.batch_index's, host), split into two halves of its micro-batches; `counts`
     (RolloutStore.counts), `loss_names`, `blank_teacher`, `weights` and `support` as `update`
-    uses them. Leaves every .grad as it was; draws from its own generator only."""
+    uses them. Leaves every .grad as it was; draws nothing."""
     from lean.learn.training import loss_inputs, minibatch_loss
 
     device = store.device
@@ -204,7 +200,6 @@ def decompose(
     halves = [first[: (len(rows) + 1) // 2], first[(len(rows) + 1) // 2 :]]
     parameters, trunk_size = trunk_first(policy)
     size = sum(parameter.numel() for parameter in parameters)
-    generator = torch.Generator(device=device).manual_seed(DIAGNOSTIC_SEED)
     coefficient = coefficients(config, tuple(weights.tolist()))
     names, accumulated = None, None
     for half, half_index in enumerate(halves):
@@ -214,7 +209,7 @@ def decompose(
             _, _, terms = minibatch_loss(
                 config,
                 policy,
-                *loss_inputs(config, policy, store, batch, blank_teacher, generator),
+                *loss_inputs(store, batch, blank_teacher),
                 weights,
                 denominators,
                 support,
@@ -239,7 +234,7 @@ def decompose(
             if basic == name or basic in parts.get(name, ()):
                 combination[row, column] = 1.0
     groups = {"terms": top_level, **{term: members for term, members in parts.items() if members}}
-    families = {term: parts[term] for term in ("next_state", "pair") if parts[term]}
+    families = {term: parts[term] for term in ("next_state",) if parts[term]}
     actor = tuple(dict.fromkeys(("surrogate", teacher, "entropy")))
     out = decomposition(
         grams(accumulated.flatten(0, 1), trunk_size),

@@ -9,9 +9,10 @@ Three places, by cost:
 - in the target pass (eager, every update, the values stored at collection, so before any
   step: out of sample; `critic_sums` then `critic_metrics` on the host);
 - the diagnostics pass (`diagnose`, every LearnConfig.diagnostics_every updates, eager, no
-  backward, the first `diagnostics_views` views of the update's first minibatch before its
-  step): the heads' decoded expectations against their targets in game units and the trunk
-  blocks' effective rank, dormant share and activation RMS (v2's representation series).
+  backward through the policy, the first `diagnostics_views` views of the update's first
+  minibatch before its step): the heads' decoded expectations against their targets in game
+  units, the detached pair probe's held-out errors (lean.learn.probe) and the trunk blocks'
+  effective rank, dormant share and activation RMS (v2's representation series).
 
 Units of the head errors (the name's suffix): metres `_m`, metres per second `_mps`,
 milliradians `_mrad`, milliradians per second `_mradps`, store units `_store`, shield points
@@ -38,8 +39,6 @@ TAIL_CHASE_ANGLE = math.radians(120.0)
 # The representation sample (v2: REPRESENTATION_TOKENS, DORMANT_THRESHOLD).
 REPRESENTATION_TOKENS = 4096
 DORMANT_THRESHOLD = 0.1
-# The diagnostics pass's pair draw has its own generator (the update's draws are untouched).
-DIAGNOSTIC_SEED = 22
 # Game units of the heads' columns: (suffix, scale from the head's units).
 NEXT_STATE_UNITS = {
     "along": ("m", 1.0),
@@ -56,15 +55,12 @@ PAIR_UNITS = {
     "train_angle": ("mrad", 1000.0),
     "gun_error": ("mrad", 1000.0),
 }
-# The diagnostics pass's splits (queue item 25, author 2026-11-29): ship pairs nearer than
+# The pair probe's splits (queue item 25, author 2026-11-29): ship pairs nearer than
 # PAIR_NEAR_RANGE (about the 589 m gun range) or not; the gun error's rows with the target
 # within NOSE_ANGLE of the gun's line (where the aim's precision decides a hit: the 8 mrad
-# tolerance at 300 m); ship-field pairs whose edge is within FIELD_NEAR on either side
-# (|signed distance| < FIELD_NEAR, author 2026-11-29: queue item 26) or not, and the pairs with
-# the ship inside the field (signed distance < 0) on their own.
+# tolerance at 300 m).
 PAIR_NEAR_RANGE = 600.0
 NOSE_ANGLE = 0.1
-FIELD_NEAR = 500.0
 # A diagnostics-pass measure named RATIO + name holds (numerator, denominator); `diagnose` sums
 # both over the micro-batches and reports numerator / denominator under the name (a mean over
 # all the diagnosed rows, whatever the micro-batching).
@@ -216,6 +212,25 @@ def incoming_measures(
     realised = torch.nn.functional.one_hot(index, logits.shape[-1]).float()
     per_row = torch.cat([probability[..., 1:], realised[..., 1:], -log_prior[index][..., None]], -1)
     return {"heads/incoming": masked_mean_vector(per_row, rows, count)}
+
+
+SEEN_NAMES = (
+    "heads/seen/predicted",
+    "heads/seen/realised",
+    "heads/seen/base_rate_nats",
+)
+
+
+def seen_measures(
+    logits: Tensor, label: Tensor, rows: Tensor, count: Tensor, log_prior: Tensor
+) -> dict:
+    """`heads/seen` (SEEN_NAMES): the seen head's predicted against realised share of rows in
+    an enemy's sight over `rows` (sums over the minibatch's `count`: the own rows), and the
+    log-loss in nats of the base-rate predictor (the measured rate, `log_prior`: the head's
+    initial biases), the head's own loss (`seen`) to compare it with."""
+    probability = torch.softmax(logits.float(), -1)[..., 1]
+    per_row = torch.stack([probability, label.float(), -log_prior[label]], -1)
+    return {"heads/seen": masked_mean_vector(per_row, rows, count)}
 
 
 # ---- the critic, from the target pass
@@ -370,94 +385,14 @@ def split_errors(
         )
 
 
-def field_groups(distance: Tensor, valid: Tensor) -> dict[str, Tensor]:
-    """The field edge's row groups ({name: mask}, "" every valid row) from the signed distance
-    (negative inside): near the edge on either side (|distance| < FIELD_NEAR), far (the rest)
-    and inside (distance < 0)."""
-    near = distance.abs() < FIELD_NEAR
-    return {"": valid, "near": valid & near, "far": valid & ~near, "inside": valid & (distance < 0)}
+def head_error_names() -> set[str]:
+    """Every name damage_errors and the pair probe (lean.learn.probe.Probe.fit) can report on a
+    diagnostics pass (a group without rows on a pass, such as the near pairs or the hits of a
+    short run, is left out of that pass)."""
+    from lean.learn.probe import probe_metric_names
 
-
-def geometry_errors(policy, outputs, edge, pairs, fields) -> dict:
-    """The geometry heads' errors in game units (lean.learn.geometry.geometry_losses with
-    `errors`), RATIO measures over the rows and weights the losses use, each with its
-    baseline (baseline_deviation):
-    `heads/edge/{error,baseline}/map_edge_m`;
-    `heads/pair/{error,baseline}[/near|/far]/<column>_<unit>` (near: closer than
-    PAIR_NEAR_RANGE) and `heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| below
-    NOSE_ANGLE);
-    `heads/field/{error,baseline}[/near|/far|/inside]/field_edge_m` (near: the edge within
-    FIELD_NEAR on either side, |distance| < FIELD_NEAR; far the rest; inside: the ship inside
-    the field, distance < 0).
-    edge = (target (..., N), observed rows, count); pairs = stacked_pair_targets' (values,
-    valid, weight, distance) and the pair count; fields = (distance, Sampled, count) or None."""
-    config = policy.config
-    out: dict[str, Tensor] = {}
-    edge_target, observed, _ = edge
-    table = policy.support("edge")
-    error = column_error(config.edge_column, outputs.edge, edge_target, table.centres[0])
-    split_errors(
-        out,
-        "heads/edge",
-        "map_edge_m",
-        config.edge_column,
-        error,
-        edge_target,
-        observed.float(),
-        {"": torch.ones_like(observed)},
-    )
-    values, valid, weight, distance, _ = pairs
-    table = policy.support("pair")
-    near = distance < PAIR_NEAR_RANGE
-    for index, column in enumerate(config.pair_columns):
-        unit, scale = PAIR_UNITS.get(column.name, ("", 1.0))
-        target = values[..., index]
-        error = column_error(column, outputs.pairs[..., index, :], target, table.centres[index])
-        groups = {"": valid, "near": valid & near, "far": valid & ~near}
-        if column.name == "gun_error":
-            groups["nose"] = valid & (wrapped(target).abs() < NOSE_ANGLE)
-        part = torch.where(valid, weight[..., index], 0.0)
-        split_errors(
-            out, "heads/pair", f"{column.name}_{unit}", column, error, target, part, groups, scale
-        )
-    if fields is not None:
-        distance, sample, _ = fields
-        column = config.field_column
-        table = policy.support("field")
-        error = column_error(column, outputs.fields, distance, table.centres[0])
-        split_errors(
-            out,
-            "heads/field",
-            "field_edge_m",
-            column,
-            error,
-            distance,
-            torch.where(sample.valid, sample.weight, 0.0),
-            field_groups(distance, sample.valid),
-        )
-    return out
-
-
-def head_error_names(config) -> set[str]:
-    """Every name geometry_errors and damage_errors can report for a ModelConfig (a group
-    without rows on a pass, such as the near pairs or the hits of a short run, is left out of
-    that pass)."""
-    names = set()
-
-    def add(prefix: str, suffix: str, groups: tuple[str, ...]) -> None:
-        for kind in ("error", "baseline"):
-            for group in groups:
-                names.add(f"{prefix}/{kind}{'/' + group if group else ''}/{suffix}")
-
-    add("heads/damage", "damage_points", ("",))
-    if config.geometry_heads:
-        add("heads/edge", "map_edge_m", ("",))
-        add("heads/field", "field_edge_m", ("", "near", "far", "inside"))
-        for column in config.pair_columns:
-            unit = PAIR_UNITS.get(column.name, ("", 1.0))[0]
-            groups = ("", "near", "far") + (("nose",) if column.name == "gun_error" else ())
-            add("heads/pair", f"{column.name}_{unit}", groups)
-    return names
+    names = {f"heads/damage/{kind}/damage_points" for kind in ("error", "baseline")}
+    return names | probe_metric_names()
 
 
 def damage_errors(policy, logits: Tensor, target: Tensor, hit: Tensor) -> dict:
@@ -611,11 +546,16 @@ def diagnose(
     blank_teacher: Tensor | None,
     weights: Tensor,
     support,
+    probe=None,
 ) -> dict[str, float]:
-    """The heads' errors in game units and the representation measures on the first
-    `config.diagnostics_views` views of the first minibatch (owner 0) of the micro-batches
-    `index` (store.batch_index's, host), before its step: eager minibatch_loss with `errors`,
-    the trunk tapped. Means over those views' valid rows. Draws from its own generator only."""
+    """The heads' errors in game units, the pair probe's and the representation measures on
+    the first `config.diagnostics_views` views of the first minibatch (owner 0) of the
+    micro-batches `index` (store.batch_index's, host), before its step: eager minibatch_loss
+    with `errors`, the trunk tapped and its ship tokens drawn for the pair probe (`probe`, a
+    lean.learn.probe.Probe kept by the caller for the warm start; None a fresh one), which is
+    then fitted. Means over those views' valid rows. Draws from the probe's generators only."""
+    from lean.learn.probe import PairRows, Probe, draw_rows
+    from lean.learn.rollout import observed_rows
     from lean.learn.training import loss_inputs, minibatch_loss
 
     device = store.device
@@ -624,17 +564,28 @@ def diagnose(
     rows = rows[: max(1, math.ceil(config.diagnostics_views / size))]
     chosen = index[rows]
     denominators = counts.index_select(0, chosen.flatten().to(device)).sum(0)
-    generator = torch.Generator(device=device).manual_seed(DIAGNOSTIC_SEED)
+    probe = Probe(config) if probe is None else probe
+    per_batch = probe.per_batch(len(rows))
+    pairs = PairRows()
     taps = Taps(policy)
     totals: dict[str, Tensor] = {}
     try:
-        for batch in store.batches(loss_names, chosen):
-            inputs = loss_inputs(config, policy, store, batch, blank_teacher, generator)
+        for batch in store.batches(loss_names + ("geometry",), chosen):
+            inputs = loss_inputs(store, batch, blank_teacher)
             observation = inputs[0]
             game_token = torch.ones_like(observation.key_mask[..., :1])
             taps.mask = torch.cat([game_token, observation.key_mask], -1).flatten(0, 1)
             _, measures = minibatch_loss(
                 config, policy, *inputs, weights, denominators, support, errors=True
+            )
+            draw_rows(
+                pairs,
+                measures.pop("trunk"),
+                observation,
+                batch["geometry"],
+                observed_rows(observation),
+                per_batch,
+                probe.draws,
             )
             for name, value in measures.items():
                 if name.startswith(RATIO) or "/error/" in name or "/baseline/" in name:
@@ -656,6 +607,7 @@ def diagnose(
         out.update(taps.measures())
     finally:
         taps.remove()
+    out.update(probe.fit(pairs))
     return out
 
 

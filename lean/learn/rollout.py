@@ -19,7 +19,6 @@ from lean.contract import (
 )
 from lean.learn.config import LearnConfig
 from lean.learn.diagnostics import tick_game_sums
-from lean.learn.geometry import observed_rows
 from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
 from lean.model import draw_position_offset, next_state_target
@@ -172,14 +171,15 @@ class Rollout:
     reward: (T, S, N, LEVELS). done: (T, S) the seat's episode ended on this tick.
     reset: (T, S) the seat's environment was re-dealt just before this tick.
     position_offset: (T, S, 2).
-    next_state: (T, S, N, NEXT_STATE) lean.model.next_state_target of the game step;
+    next_state: (T, S, N, record size) lean.model.next_state_target of the game step (the
+    next-state columns, the incoming damage by kind and the seen label);
     next_valid: (T, S, N) that row is a target (observed now, alive and visible to the seat
     after the step, and the episode did not end on the tick).
     observed: (T, S, N) bool, the rows the seat sees (its living ships and the visible living
-    enemies, lean.learn.geometry.observed_rows): the rows the next-state, hit and geometry
+    enemies, observed_rows): the rows the next-state, hit, incoming-hit and damage
     losses train (author 2026-11-28; hidden enemies masked).
     geometry: (T, S, N, lean.game.GEOMETRY_COLUMNS) lean.game.geometry_record, every slot of
-    the seat's environment (the losses read the observed rows only).
+    the seat's environment (the pair probe reads the observed rows only, lean.learn.probe).
     fallen: (T, S, N) bool, the seat's team's dead ships still in the match (their value in
     the returns on the team-wide levels is their living team-mates' mean,
     returns.fallen_team_values).
@@ -247,6 +247,13 @@ class Rollout:
         "fallen",
         "deal_row",
     )
+
+
+def observed_rows(observation) -> Tensor:
+    """(..., N) bool: the rows the team sees (its living ships and the visible living enemies):
+    the rows the next-state, hit, incoming-hit and damage losses train and the pair probe
+    reads (lean.learn.probe)."""
+    return observation.key_mask & observation.visible
 
 
 def generator_device(generator):
@@ -795,6 +802,11 @@ def advance(
     seat_done = done.index_select(0, seat_environment)
     reward, ledger = reward_step(config, carry.ledger, tick_events(step_out, state), state.team)
     observed = observed_rows(observation)
+    # The seen head's label: in a living enemy's sight after the step, as the step's perceive
+    # tests it (the tracking circle for a ship its enemies held on the tick before, read from
+    # `state`'s sightings; with fog off the sight egg alone).
+    tracked = game.tracked_by_enemy(state) if game_config.fog and game_config.fog_tracking else None
+    sighted = game.sighted_by_enemy(next_state, tracked)
     # Visible to the seat after the step (its next view's Obs.visible), for the next-state
     # targets of enemies: what the team sees on both ticks.
     visible_after = torch.where(
@@ -808,7 +820,7 @@ def advance(
         "done": seat_done,
         "reset": carry.reset.index_select(0, seat_environment),
         "next_state": next_state_target(
-            policy.config, state, next_state, step_out, game_config.tick_length
+            policy.config, state, next_state, step_out, game_config.tick_length, sighted
         ).index_select(0, seat_environment),
         "next_valid": observed
         & next_state.alive.index_select(0, seat_environment)

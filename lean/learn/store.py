@@ -66,7 +66,6 @@ import torch
 from torch import Tensor
 
 from lean.contract import BULLET_SLOTS, EPISODE_CONSTANT, SEAT_AXIS, Obs
-from lean.learn.geometry import pair_counts
 
 # Per-tick records kept on the device: one byte per token, counted and indexed there.
 RESIDENT = ("own", "observed", "done", "reset", "next_valid", "fallen", "hit_label", "deal_row")
@@ -352,19 +351,16 @@ class RolloutStore:
         return seconds
 
     def counts(self) -> Tensor:
-        """(V + 1, 6) float per view: own tokens, next_valid tokens, labelled observed tokens,
-        observed tokens, valid ship pairs and valid ship-field pairs (lean.learn.geometry)."""
+        """(V + 1, 4) float per view: own tokens, next_valid tokens, labelled observed tokens
+        and observed tokens (lean.learn.rollout.observed_rows)."""
         own, observed = self.resident["own"], self.resident["observed"]
         labelled = observed & (self.resident["hit_label"] >= 0)
-        pairs, field_pairs = pair_counts(observed, self.constants["field_pos"].shape[1])
         return torch.stack(
             [
                 own.sum((0, 2)).float(),
                 self.resident["next_valid"].sum((0, 2)).float(),
                 labelled.sum((0, 2)).float(),
                 observed.sum((0, 2)).float(),
-                pairs.sum(0),
-                field_pairs.sum(0),
             ],
             1,
         )
