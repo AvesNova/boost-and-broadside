@@ -487,7 +487,7 @@ class League:
                 for slot in sorted(loaded, key=lambda slot: (rows[slot], -slot))[
                     : max(0, len(loaded) - max(desired[member], 1))
                 ]:
-                    self.slot_state[slot] = CLOSING
+                    self._close(slot, rows)
                 for slot in self.listed(member):
                     if len(self._loaded(member)) >= desired[member]:
                         break
@@ -532,7 +532,11 @@ class League:
         if not served:
             return
         member = min(served, key=lambda member: (self._short(member, share), -member))
-        slot = min(self._loaded(member), key=lambda slot: (rows[slot], -slot))
+        self._close(min(self._loaded(member), key=lambda slot: (rows[slot], -slot)), rows)
+
+    def _close(self, slot: int, rows: list[int]) -> None:
+        """A loaded slot stops counting towards its member's capacity: it frees at once
+        without games, else closes (freed once empty)."""
         if rows[slot] == 0:
             self._free(slot)
         else:
