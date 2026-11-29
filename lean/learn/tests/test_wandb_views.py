@@ -65,10 +65,7 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     # absent from a smoke run's few ticks: their names from sums where every event happened.
     # The same for the league's dealt shares (a game dealt within the update).
     keys = logged[stage] | set(game_metrics([1.0] * GAME_WIDTH, 1.0 / 30.0))
-<<<<<<< HEAD
     keys |= {"league/dealt_share/yardstick", "league/share_distance"}
-=======
-    keys |= {"league/dealt_share/yardstick"}
     # The heads' error splits that need rows of a kind (near pairs, the nose, a hit): every
     # name the diagnostics can report, after checking the smoke run reported no other.
     possible = head_error_names(ModelConfig())
@@ -76,7 +73,6 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     heads = ("heads/pair/", "heads/field/", "heads/edge/", "heads/damage/")
     assert {key for key in reported if key.startswith(heads)} <= possible
     keys |= possible
->>>>>>> origin/heads-25
     missing = []
     for section in wandb_views.sections_for(stage):
         for item in section.panels:
