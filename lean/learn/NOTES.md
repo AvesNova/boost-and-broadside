@@ -33,6 +33,9 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   pairs (`pair_query`: K sampled per view and tick from `draw_keys`' uniform keys), targets
   (lean.game's functions) and losses (`geometry_losses`).
 - `gradients.py`: the gradient decomposition (a diagnostic, below).
+- `diagnostics.py`: the logging-22 measures (below "Logging"): the policy's factors, the
+  teacher's agreement, the critic's fit and calibration, the heads in game units,
+  representation health, the update sizes, the training games' statistics.
 - `weights.py`: `WeightAverages` (EMA and uniform), checkpoints.
 - `pool.py`: `League` (the pool of members and tallies, level 1 `allocate`, level 2 `draw` /
   `slot_draws`, draining slots, the persona parameter table), `SnapshotSchedule`, `retained`.
@@ -49,6 +52,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `lean/train.py`: the stages, checkpoints, `--resume`, the graceful stop (`StopRequest`).
 - `lean/wandb_log.py`: W&B logging (`WandbLog`, `update_record`, the run's name and kept id);
   the backfill from a train.log is docs/rewrite/sections/ops-19/backfill.py.
+- `lean/wandb_views.py`: the W&B workspaces (one per stage, sections per group; built
+  offline, `--save` writes them).
 
 ## The recipe
 
@@ -283,6 +288,54 @@ training's results are the same with it on (tests). Cost: one eager forward per 
 the minibatch and a backward per non-zero term (about 20). First measurement:
 docs/rewrite/sections/gradients-11-progress.md.
 
+## Logging (item 22, 2026-11-29)
+
+The review, the v2 cross-check and the costs: docs/rewrite/sections/logging-22.md. Beside the
+loss terms (names kept), every update logs (all defaults on):
+
+- `critic/`: per level `explained_variance` (1 - Var(G - V) / Var(G), V the values stored at
+  collection, so out of sample; v2's), `value_bias`, `return_mean`, `return_std`,
+  `calibration_error` and `calibration/<level>/{predicted,realised,share}_<bin>` (8 bins of V,
+  equal in the support's bin space), `value_loss/<level>`, `advantage_mean_absolute`. From
+  float64 sums in the target pass (eager, epoch 0); free.
+- `policy/`: `entropy/{flight,fire}` (the 42-way joint's marginals), `fire_probability`,
+  `fire_rate` (sampled), `usage/stick/<k>`, `usage/power/{coast,dive,climb}`,
+  `log_ratio_mean_absolute`, `far_ratio_share` (|r - 1| > 2 clip), `kl_first` (the first
+  minibatch before any step: the behaviour-learner mismatch).
+- `bc/` (only while the teacher's record is read: BC, RL until the term is off):
+  `kl/{flight,fire}`, `agreement/{fire,flight}` (fire above one half alike; flight top-1),
+  `fire_probability/{teacher,student}`.
+- `heads/`: `next_state/<column>` and `pair/<target>` (nats per column), `hit/{predicted,
+  realised}_{enemy,team}`.
+- `optimiser/`: `clip_share` (steps whose norm exceeded the clip), `gradient_norm_max`,
+  `parameter_norm/<module>`, `update_ratio/<module>` (|w after - w before| / |w before| over
+  the update; one copy of the weights).
+- `game/` (the training games, summed in the advance graph each tick, read once per
+  update): per ship-minute shots, bullet hits, collision hits, deaths; `hits_per_shot`,
+  `tail_share` (lean.eval.style's rear cone), `death_cause/{bullet,collision,zone}` (the
+  largest part of the death tick's damage), `friendly_damage_share`, `length_seconds`,
+  `draw_share`, `games_ended` per kind (self_play, league); the same for the league
+  opponents' ships as `game/opponent/...`.
+- `league/` (RL): per present member by label `win_rate`, `target_share` (PFSP), `games`,
+  `slots`, `dealt_share` (since the last update), `snapshot_steps`; `sampling_entropy`.
+- `perf/`: `update_seconds`, `collect_seconds` (CUDA events on a GPU, read after the
+  update's own host read), `learn_seconds`, `peak_allocated_update_gib`, and from nvidia-smi
+  between updates `gpu_temperature_c`, `gpu_clock_mhz`, `gpu_power_w`.
+
+On a cadence (`LearnConfig.diagnostics_every`, 16; `--diagnostics-every`), the diagnostics pass
+(`diagnostics.diagnose`: eager, no backward, the first `diagnostics_views` (64) views of the
+update's first minibatch before its step, its own pair draw): `heads/next_state/error/<column>_
+<unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), `heads/pair/error/
+<target>_<unit>`, `heads/field/error/field_edge_m`, `heads/edge/error/map_edge_m` (decoded
+expectations against the targets; angles by circular mean, wrapped; units m, mps, mrad,
+mradps, store, points), `representation/{effective_rank,dormant_share,activation_rms}/
+block_<i>` (hooks on each block's last sublayer, live tokens, up to 4,096), and
+`perf/diagnostics_seconds`. The trainer prints a `detail` line per update (DETAIL in
+lean/train.py), a `diagnostics_json` line on the cadence, and a WARNING when a level's
+explained variance is below 0 from update 8 of a stage. The compiled loss and advance gain
+reductions only (same graphs, static); the training's results are the same
+(test_diagnostics.py).
+
 ## Tests
 
 All run the real game, scripted agent and model at tiny sizes (`tests/setting.py`).
@@ -298,7 +351,11 @@ retention), `test_learn.py` (also the chunked live-policy step equals one call, 
 support built once), `test_hit_head.py`, `test_geometry.py` (sampling unbiased and exact at K >=
 c, distinct valid pairs, the upper triangle, the trained rows are the visible ships in a fogged
 rollout, the pair loss with every pair equals a direct sum of the game's targets),
-`test_rewards.py`, `test_store.py`, `test_gradients.py` (shares sum to 1 and parts to their
+`test_rewards.py`, `test_store.py`, `test_diagnostics.py` (explained variance and calibration
+on constructed data, decoding against known targets, factor and teacher measures,
+representation, game sums against the rollout's own rows, league per member, the training
+unchanged with the pass on), `test_wandb_views.py` (every panel's series logged by a smoke
+run), `test_gradients.py` (shares sum to 1 and parts to their
 term, a zero-coefficient term has zero share, the training unchanged with the diagnostic on,
 the weighted terms sum to the loss, the trunk's parameters, BC applies the entropy bonus); slow, `test_compiled.py` (compiled collect and update, loss
 equal to eager, the league tick fullgraph, and static for the whole run: one compile at RL's

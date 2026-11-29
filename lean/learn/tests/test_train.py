@@ -73,9 +73,9 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
 
 
 def without_timing(lines: list[str], numbers) -> list[str]:
-    """The update lines of RL updates `numbers`, without the wall-clock rate."""
+    """The update lines of RL updates `numbers`, without the wall-clock rate and times."""
     return [
-        re.sub(r" steps_per_second \d+", "", line)
+        re.sub(r" perf/\S+=\S+", "", re.sub(r" steps_per_second \d+", "", line))
         for line in lines
         if any(line.startswith(f"rl update {number} ") for number in numbers)
     ]
