@@ -127,6 +127,12 @@ class LearnConfig:
     pair_coefficient: float = 0.1
     field_coefficient: float = 0.05
     edge_coefficient: float = 0.05
+    # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
+    # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
+    # the damage's cross-entropy is summed over the rows with a hit, so each such row weighs
+    # as a row of any other per-ship head).
+    incoming_coefficient: float = 0.05
+    damage_coefficient: float = 0.05
     # K: ship pairs and ship-field pairs sampled per view and tick (lean.learn.geometry; at or
     # above the pair count every pair trains). 4v4: 28 ship pairs, 80 ship-field pairs.
     pair_samples: int = 8

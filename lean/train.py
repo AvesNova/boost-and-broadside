@@ -85,6 +85,7 @@ from lean.learn import (
 )
 from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
+from lean.model import priors
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -96,6 +97,8 @@ SHOWN = (
     "value",
     "next_state",
     "hit",
+    "incoming",
+    "damage",
     "pair",
     "field",
     "edge",
@@ -580,8 +583,13 @@ def print_diagnostics(stage: str, index: int, metrics: dict) -> None:
                 "heads/next_state/error/",
                 "heads/next_state/baseline/",
                 "heads/pair/error/",
+                "heads/pair/baseline/",
                 "heads/field/error/",
+                "heads/field/baseline/",
                 "heads/edge/error/",
+                "heads/edge/baseline/",
+                "heads/damage/error/",
+                "heads/damage/baseline/",
             )
         )
     }
@@ -621,6 +629,26 @@ def print_gradients(stage: str, index: int, metrics: dict) -> None:
     )
     everything = {name: value for name, value in metrics.items() if name.startswith("gradient/")}
     print(f"{stage} update {index} gradients_json {json.dumps(everything)}", flush=True)
+
+
+def keep_value_priors(config: LearnConfig, policy) -> None:
+    """A fresh critic's level biases start at the recorded marginals (lean.model.priors) only
+    where the learner's support is the one they were measured on: elsewhere they go back to 0
+    (uniform), with a note."""
+    bins = policy.config.value_bins
+    bias = policy.heads.lasts[1].bias.view(policy.config.value_levels, bins)
+    supports = zip(
+        config.level_names,
+        config.per_level(config.value_low),
+        config.per_level(config.value_high),
+        config.per_level(config.value_knee),
+        strict=True,
+    )
+    for level, (name, low, high, knee) in enumerate(supports):
+        if not priors.value_prior_matches(name, bins, low, high, knee):
+            with torch.no_grad():
+                bias[level].zero_()
+            print(f"value prior: {name}'s support differs from the recorded one, uniform start")
 
 
 def latest_checkpoint(path: Path) -> Path:
@@ -791,9 +819,11 @@ def main() -> None:
     torch.manual_seed(plan["seed"])
     # The critic's levels are the learner's (LearnConfig.level_names).
     fresh = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_levels=len(config.level_names)
+        game_config.arena_radius, value_level_names=config.level_names
     )
     policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
+    if resumed is None and plan["start"] is None:
+        keep_value_priors(config, policy)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
     planned = {"bc": plan["bc_updates"], "rl": plan["updates"]}
     if resumed is not None:

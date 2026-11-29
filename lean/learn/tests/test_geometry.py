@@ -1,6 +1,8 @@
 """The geometry losses' rows, pairs and draw (lean.learn.geometry), and the visible-ship
 next-state and hit rows (author 2026-11-28)."""
 
+import math
+
 import torch
 
 from lean import game
@@ -16,9 +18,29 @@ from lean.learn.geometry import (
 )
 from lean.learn.tests.setting import small
 from lean.learn.training import hit_loss
-from lean.model.geometry import column_cross_entropy
+from lean.model.value import hl_gauss_targets, symlog
 
 torch.set_num_threads(2)
+
+
+def column_cross_entropy(column, logits, values, centres, sigma):
+    """One column's cross-entropy written out apart from the stacked support_targets: the
+    linear and symlog columns by lean.model.value.hl_gauss_targets, an angle by the circle's
+    own formula (item 8c's circular_hl_gauss_targets)."""
+    if column.circular:
+        width = centres[1] - centres[0]
+        period = width * centres.shape[-1]
+        position = symlog(torch.atan2(torch.sin(values), torch.cos(values)), column.knee)
+        offset = torch.remainder(centres - position[..., None] + 0.5 * period, period)
+        offset = offset - 0.5 * period
+        scale = sigma * width * math.sqrt(2.0)
+        mass = 0.5 * (
+            torch.erf((offset + 0.5 * width) / scale) - torch.erf((offset - 0.5 * width) / scale)
+        )
+        target = mass / mass.sum(-1, keepdim=True)
+    else:
+        target = hl_gauss_targets(values, centres, column.knee, sigma)
+    return -(target * torch.log_softmax(logits.float(), -1)).sum(-1)
 
 
 def test_sampling_is_unbiased_and_exact_when_k_covers_the_valid_pairs():
@@ -129,8 +151,9 @@ def test_the_pair_loss_with_every_pair_is_the_mean_over_the_valid_pairs():
             observation.pos[..., one, :],
             rollout.geometry[..., one, :],
         )
-        for column, logits in zip(policy.config.pair_columns, outputs.pairs, strict=True):
-            centres = policy.geometry_centres(column)
+        for at, column in enumerate(policy.config.pair_columns):
+            logits = outputs.pairs[..., at, :]
+            centres = policy.support("pair").centres[at]
             sigma = policy.config.next_state_sigma
             cross = column_cross_entropy(
                 column, logits[:, :, index], forward[column.name], centres, sigma

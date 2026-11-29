@@ -108,7 +108,21 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   advantages summed over levels and divided by their standard deviation, mean kept.
 - **Loss coefficients** (fixed, on scale-free terms): value 0.25 (0.05 until 2026-11-28: author, literature-loss-balance.md), next-state 0.1, hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the geometry heads (PROVISIONAL, 2026-11-28, for the
-  author) ship pairs 0.1, ship-field pairs 0.05, map edge 0.05.
+  author) ship pairs 0.1, ship-field pairs 0.05, map edge 0.05; the incoming-hit and damage
+  heads (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each.
+- **Incoming hit and damage** (queue item 25, author 2026-11-29; lean/model/NOTES.md): the
+  target's view of the step's hits, from the next-state record's last two columns (the
+  damage the ship took from bullets and from collisions; no new rollout record, the store
+  keeps the record float16). Both on the `observed` rows (alive at the step's start: the
+  step that kills a ship is a hit, no later tick needed, so no row is lost at a segment's
+  end), nats per observed row: the incoming class (none, bullet, collision) on every such
+  row, the damage's HL-Gauss cross-entropy summed over the rows with a hit (so each hit row
+  weighs as a row of any other per-ship head, and the term's size follows the hit rate; the
+  minibatch's hit count is not among the store's counts). Longer horizons (4, 16, 32 ticks)
+  are planned and would mask the rows whose horizon passes a segment's or episode's end.
+- **Fused heads** (item 25): the pair columns are one Linear and one batched target,
+  log-softmax and cross-entropy (`lean.model.geometry.support_targets`); `heads/pair` and
+  the gradient decomposition's `pair_<column>` parts are slices of one (C,) sum.
 - **Auxiliary rows** (author 2026-11-28): next-state, hit and the geometry heads train on the
   rows the seat sees (`observed`: its living ships and the enemies visible this tick; hidden
   enemies and dead ships masked). A next-state row also needs the ship alive and visible to
@@ -330,7 +344,9 @@ loss terms (names kept), every update logs (all defaults on):
   `kl/{flight,fire}`, `agreement/{fire,flight}` (fire above one half alike; flight top-1),
   `fire_probability/{teacher,student}`.
 - `heads/`: `next_state/<column>` and `pair/<target>` (nats per column), `hit/{predicted,
-  realised}_{enemy,team}`.
+  realised}_{enemy,team}`, `incoming/{predicted,realised}_{bullet,collision}` and
+  `incoming/base_rate_nats` (the log-loss of the measured class shares, the head's initial
+  prediction, against the `incoming` loss; item 25). Loss terms `incoming` and `damage`.
 - `optimiser/`: `clip_share` (steps whose norm exceeded the clip), `gradient_norm_max`,
   `parameter_norm/<module>`, `update_ratio/<module>` (|w after - w before| / |w before| over
   the update; one copy of the weights).
@@ -355,7 +371,15 @@ update's first minibatch before its step, its own pair draw): `heads/next_state/
 <unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), `heads/pair/error/
 <target>_<unit>`, `heads/field/error/field_edge_m`, `heads/edge/error/map_edge_m` (decoded
 expectations against the targets; angles by circular mean, wrapped; units m, mps, mrad,
-mradps, store, points), `representation/{effective_rank,dormant_share,activation_rms}/
+mradps, store, points); since item 25 each geometry error has a `.../baseline/...` twin (the
+constant predictor of the rows: a linear or symlog column's weighted mean, an angle's median,
+per micro-batch), the pair columns and the field edge split `.../error/near/...` and
+`.../error/far/...` (pairs nearer than 600 m, about the 589 m gun range; fields whose edge is
+nearer than 500 m, inside included) with their baselines, the gun error near the nose
+`heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| under 0.1 rad), and the damage
+head `heads/damage/{error,baseline}/damage_points` (the hit rows; the baseline their mean
+damage). These are RATIO measures (numerator and denominator summed over the pass's
+micro-batches, then divided), `representation/{effective_rank,dormant_share,activation_rms}/
 block_<i>` (hooks on each block's last sublayer, live tokens, up to 4,096), and
 `perf/diagnostics_seconds`. The trainer prints a `detail` line per update (DETAIL in
 lean/train.py), a `diagnostics_json` line on the cadence, and a WARNING when a level's
