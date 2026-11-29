@@ -110,8 +110,9 @@ def main() -> None:
         noises.append(0.5 * float((free / free.sum() - aim).abs().sum()))
         window_games.append(games)
         window_aimed.append(aimed)
-        rows = torch.bincount(member.clamp(min=0), weights=(member != RETIRED).float(),
-                              minlength=league.members)
+        rows = torch.bincount(
+            member.clamp(min=0), weights=(member != RETIRED).float(), minlength=league.members
+        )
         network = [m for m in league.network_members if bool(league.present[m])]
         capped = [m for m in network if rows[m] >= int(league.member_capacity[m])]
         summary = league.summary()
