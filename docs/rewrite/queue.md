@@ -176,6 +176,12 @@ port), 3 (docs cleanup), 7 (correctness review): see the Log.
    winner is the teacher for the first overnight BC arm (step 2, vs tonight's BC, same seed and
    budget); RL from it if BC improves (step 3). Then the environment-count arm and a second seed.
 
+22. Logging review and implementation (author 2026-11-29 ~10:20): an independent list of what to
+   log (need / want / nice to have: critic explained variance and calibration, etc.), cross-
+   checked against v2 (src/bnb/runtime/metrics.py, dashboards.py, src/bnb/learn/gradients.py,
+   docs/rewrite/diagnostics.md), a final list with each item's cost (step time; most should be
+   free), then built in lean, with W&B dashboard views as v2 had. On for the next runs.
+
 ## Waiting on the author (not in the queue)
 
 - After R3: the five persona decisions (yardstick = robust centre with crowd rows on?, persona
@@ -248,3 +254,10 @@ scripted delay is a bug; next-state and hit on all visible ships; the pairwise h
 - ~07:45 arm 1 BC rated: score vs its (tolerance-10) teacher 0.250 at 4v4 (dry run 0.084 vs the same teacher), 0.362 at 1v1, 0.008 at 16v16; vs the old teacher 0.293 (dry run 0.10); bullet hits per ship-minute 14.6 vs the teacher's 16.8. New teacher vs old: 0.551. Dry-run RL vs the new teacher: 0.852. Arm 1b (RL from arm 1's BC) started (bnb-21-rl).
 - ~08:46 arm 1b RL at update 29: win rate vs its teacher 0.78-0.79 in league games (the dry run's RL at update 31: 0.33), teacher term already off (gate), 8,560-8,600 steps/s.
 - ~09:49 coordinator: lean.train gains --segments-per-update and --league-spare-slots (for the environment-count arm; stored in the checkpoint's LearnConfig so resumes keep them); smoke RL + train tests pass.
+- ~10:20 author: logging review and implementation (item 22, `logging-22`); diagnostics enabled for the next runs.
+- ~10:30 author: option (a): start the next arm when arm 1b ends, with today's logging; the new logging lands for the arm after.
+- ~11:10 arm 1b ended 11:04:46, exit 0, 100.7M ticks (league win rate vs teacher 0.986 at update 86). Rating it (bnb-21-rleval, data/runs/arm1-tol10-2026-11-29/eval/rl-eval.sh), ETA ~11:30 (worst 11:45). Arm 2 queued behind it on the GPU lock (bnb-22-rl, worktree v2-run22 at a5355b37, data/runs/arm2-wide-2026-11-29/rl): RL from arm 1's bc.pt, --envs 8192 --segments-per-update 1 --league-spare-slots 8 (R 8 is a second difference from arm 1b). ETA ~14:50 (worst ~15:40). /tmp quota full again: deleted /tmp/pytest-of-vizia (2.6 GB).
+- ~11:15 item 22 agent done on logging-22 (daee4ed2, not merged): review in docs/rewrite/sections/logging-22.md; metrics (critic EV/calibration, policy factors, teacher agreement, heads in game units every 16 updates, representation, optimiser update ratios, training-game statistics, league per member, time split) and W&B views (lean.wandb_views, not saved online). CPU quick tier 216 passed; one earlier run had 12 lean/eval failures that did not recur (likely the /tmp quota filling at that time). Traced ops: loss +8.1%, advance +3.1%. GPU checks (compile within 175 s, steps/s within 1% of core) after arm 2; merge after those.
+- ~11:25 arm 1b rated (EMA score): vs new teacher 0.962 at 4v4 (live 0.946), 0.909 at 1v1, 0.961 at 16v16; vs old teacher 0.969; vs dry-run RL 0.789; vs its BC 0.990. ~1,560 Elo on the new teacher's scale (dry-run RL ~1,300). 16v16 now carries over. Sprays 320 shots/ship-min. Arm 2 started 11:22.
+- ~11:35 arm 2 steady: 8,680-8,730 steps/s (arm 1b 8,770-8,940 on the same updates, ~2% slower), peak 3.23 GiB (1b 1.89), GPU 78 C, 2,430 MHz. ETA ~14:40 (worst ~15:10).
+- ~11:55 author: pause arm 2 to test pause/resume, run the logging-22 GPU checks, merge, resume arm 2 with the new logging (replaces option (a)'s 'logging for the arm after').
