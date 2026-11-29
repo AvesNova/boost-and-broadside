@@ -738,22 +738,23 @@ def update(
     read = torch.cat([piece.double() for piece in pieces + extras]).tolist()
     metrics = {}
     position = 0
+    raw = {}  # the update's own tallies, not means
     for name, piece in zip(names, pieces, strict=True):
         values = read[position : position + piece.numel()]
         position += piece.numel()
+        if name in ("gradient_norm", "skipped_steps", "clipped_steps"):
+            raw[name] = values[0]
+            continue
         labels = vector_labels(name, config, policy)
         if labels is None:
             metrics[name] = values[0] / max(1, steps)
         else:
             for label, value in zip(labels, values, strict=True):
                 metrics[f"{name}/{label}"] = value / max(1, steps)
-    metrics["skipped_steps"] = metrics["skipped_steps"] * max(1, steps)
-    metrics["gradient_norm"] = (
-        metrics["gradient_norm"] * max(1, steps) / max(1, steps - metrics["skipped_steps"])
-    )
-    metrics["optimiser/clip_share"] = (
-        metrics.pop("clipped_steps") * max(1, steps) / max(1, steps - metrics["skipped_steps"])
-    )
+    taken = max(1, steps - raw["skipped_steps"])
+    metrics["skipped_steps"] = raw["skipped_steps"]
+    metrics["gradient_norm"] = raw["gradient_norm"] / taken
+    metrics["optimiser/clip_share"] = raw["clipped_steps"] / taken
     rows = [read[position + row * levels : position + (row + 1) * levels] for row in range(4)]
     metrics.update(usage_metrics(rows, config.level_names))
     position += 4 * levels
