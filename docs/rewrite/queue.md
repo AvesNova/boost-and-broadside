@@ -176,6 +176,12 @@ port), 3 (docs cleanup), 7 (correctness review): see the Log.
    winner is the teacher for the first overnight BC arm (step 2, vs tonight's BC, same seed and
    budget); RL from it if BC improves (step 3). Then the environment-count arm and a second seed.
 
+22. Logging review and implementation (author 2026-11-29 ~10:20): an independent list of what to
+   log (need / want / nice to have: critic explained variance and calibration, etc.), cross-
+   checked against v2 (src/bnb/runtime/metrics.py, dashboards.py, src/bnb/learn/gradients.py,
+   docs/rewrite/diagnostics.md), a final list with each item's cost (step time; most should be
+   free), then built in lean, with W&B dashboard views as v2 had. On for the next runs.
+
 ## Waiting on the author (not in the queue)
 
 - After R3: the five persona decisions (yardstick = robust centre with crowd rows on?, persona
@@ -248,3 +254,4 @@ scripted delay is a bug; next-state and hit on all visible ships; the pairwise h
 - ~07:45 arm 1 BC rated: score vs its (tolerance-10) teacher 0.250 at 4v4 (dry run 0.084 vs the same teacher), 0.362 at 1v1, 0.008 at 16v16; vs the old teacher 0.293 (dry run 0.10); bullet hits per ship-minute 14.6 vs the teacher's 16.8. New teacher vs old: 0.551. Dry-run RL vs the new teacher: 0.852. Arm 1b (RL from arm 1's BC) started (bnb-21-rl).
 - ~08:46 arm 1b RL at update 29: win rate vs its teacher 0.78-0.79 in league games (the dry run's RL at update 31: 0.33), teacher term already off (gate), 8,560-8,600 steps/s.
 - ~09:49 coordinator: lean.train gains --segments-per-update and --league-spare-slots (for the environment-count arm; stored in the checkpoint's LearnConfig so resumes keep them); smoke RL + train tests pass.
+- ~10:20 author: logging review and implementation (item 22, `logging-22`); diagnostics enabled for the next runs.
