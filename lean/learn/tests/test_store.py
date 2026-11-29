@@ -137,6 +137,7 @@ def test_micro_batches_give_the_one_pass_gradient(targets_every_epoch):
             twin,
             optimiser,
             store,
+            teacher_weight=1.0,
             generator=torch.Generator().manual_seed(2),
         )
         steps.append(
@@ -161,7 +162,8 @@ def test_micro_batches_give_the_one_pass_gradient(targets_every_epoch):
         "entropy",
         "next_state",
         "hit",
-        "seen",
+        "bc",
+        "bc_kl",
         "approximate_kl",
     ):
         assert small_metrics[name] == pytest.approx(whole_metrics[name], rel=1e-4, abs=1e-6), name

@@ -150,7 +150,7 @@ weights), `seat_view`, `sample_joint`, `reset_carry`, `precision`. The model rea
 
 ```python
 collect(config, game_config, policy, opponent, state, carry, ticks, generator, *, compiled, store, segment) -> Rollout
-update(config, policy, optimiser, data, *, cloning, step_index, generator, compiled, gradients, diagnose_heads, probe) -> dict[str, float]
+update(config, policy, optimiser, data, *, teacher_weight, cloning, step_index, generator, compiled, gradients, diagnose_heads, probe) -> dict[str, float]
 Evaluator(Store(path), GameConfig())     # ensure / adaptive / report / elo (lean/eval/NOTES.md)
 ```
 

@@ -283,6 +283,7 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
             make_optimiser(config, twin),
             rollout,
             cloning=cloning,
+            teacher_weight=0.0 if cloning else 0.5,
             generator=torch.Generator().manual_seed(5),
             diagnose_heads=diagnose_heads,
         )

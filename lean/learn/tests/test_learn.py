@@ -169,6 +169,7 @@ def run_updates(updates, snapshot=False):
                 policy,
                 optimiser,
                 rollout,
+                teacher_weight=2.0,
                 step_index=steps,
                 generator=generator,
             )
@@ -195,10 +196,10 @@ def test_rollout_shapes_and_a_clock_draw_pays_no_outcome():
     assert all(value == value for value in history[0].values())
 
 
-def test_rl_updates_stay_finite_with_no_teacher_term():
-    _, history = run_updates(3)
+def test_rl_updates_with_the_teacher_term_reduce_its_cross_entropy():
+    _, history = run_updates(6)
     assert all(torch.isfinite(torch.tensor(list(metrics.values()))).all() for metrics in history)
-    assert not any("bc" in metrics or "teacher_weight" in metrics for metrics in history)
+    assert history[-1]["bc"] < history[0]["bc"]
 
 
 def test_collect_pairs_actions_and_log_probabilities_under_the_action_delay():

@@ -9,8 +9,8 @@
 The BC stage clones the scripted teacher's full distribution on the student's own games
 (half self-play, half against the scripted agent) and trains every head and the critics;
 its averaged weights (LearnConfig.handoff, the EMA by default) start RL, with a fresh
-optimiser and warm-up. RL is PPO with no teacher term (author 2026-11-29), against the
-league (lean.learn.pool.League,
+optimiser and warm-up. RL is PPO with the teacher term shrinking every update until it
+switches off (lean.learn.training.TeacherTerm), against the league (lean.learn.pool.League,
 a pool of the yardstick scripted agent, its personas, the EMA and uniform averages and
 snapshots on v2's schedule, every member resident; each game draws its member at its start
 by PFSP). The league opens at RL's start, so the EMA plays from RL's first tick. Both
@@ -22,7 +22,7 @@ Checkpoints: with `--out`, every LearnConfig.checkpoint_every environment steps 
 DIR/checkpoints/<stage>_<steps>.pt holds everything a resume needs (none is deleted; each
 league snapshot's weights are written once to DIR/snapshots/<steps>.pt, and a checkpoint names
 them): the
-live weights, both averages, the optimiser's state, the league, the step
+live weights, both averages, the optimiser's state, the league, the teacher term, the step
 counters, the games in progress (game state and carry) and the random generators' states.
 `--resume` (a checkpoint, or a directory: its latest) continues the run with its own
 settings and plan; `--updates` may extend RL. A resumed run gives the same updates as one
@@ -73,6 +73,7 @@ from lean.learn import (
     LearnConfig,
     Opponent,
     RolloutStore,
+    TeacherTerm,
     WeightAverages,
     collect,
     load_checkpoint,
@@ -92,6 +93,7 @@ SHOWN = (
     "surrogate",
     "bc",
     "bc_kl",
+    "teacher_weight",
     "value",
     "next_state",
     "hit",
@@ -190,6 +192,7 @@ class Stage:
     optimiser: torch.optim.Optimizer
     averages: WeightAverages
     league: League
+    teacher: TeacherTerm
     state: object
     carry: object
 
@@ -223,6 +226,7 @@ def save_run(path: Path, stage: Stage, policy, config: LearnConfig, generator, p
         updates=stage.index,
         steps=stage.steps,
         adam_steps=stage.adam_steps,
+        teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
         optimiser=stage.optimiser.state_dict(),
         league=stage.league.state(),
@@ -257,6 +261,7 @@ def new_stage(
         make_optimiser(config, policy),
         averages,
         league,
+        TeacherTerm(),
         state,
         carry,
     )
@@ -293,6 +298,7 @@ def restored_stage(
         optimiser,
         averages,
         league,
+        TeacherTerm(**checkpoint["teacher"]),
         checkpoint["game_state"],
         checkpoint["carry"],
     )
@@ -331,9 +337,9 @@ def run_stage(
         began = time.perf_counter()
         timing = CollectTiming(device)
         game_sums = None
-        # The scripted teacher is recorded only in the BC stage (RL has no teacher term): in RL
-        # only the league's scripted games call the scripted agent.
-        teacher = stage.name == "bc"
+        # The scripted teacher runs and is recorded only while its term can weigh (BC; RL
+        # until the term is off for good): then only the league's scripted games need it.
+        teacher = stage.name == "bc" or not stage.teacher.off
         if not teacher:
             store.drop("teacher")
         for segment in range(config.segments_per_update):
@@ -359,7 +365,12 @@ def run_stage(
         before = stage.steps
         stage.steps += update_steps
         win_rate = league.scripted_win_rate()
-        options = dict(cloning=stage.name == "bc")
+        if stage.name == "bc":
+            options = dict(cloning=True)
+        else:
+            options = dict(
+                teacher_weight=stage.teacher.weight(config, win_rate, league.scripted_games())
+            )
         every = config.gradient_diagnostics_every
         metrics = update(
             config,
@@ -393,7 +404,7 @@ def run_stage(
         metrics.update(league.metrics(previous_dealt))
         previous_dealt = league.dealt.tolist()
         metrics.update(gpu_state(device))
-        shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN if name in metrics)
+        shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN)
         shares = " ".join(
             f"{value:.2f}" for name, value in metrics.items() if name.startswith("advantage_share_")
         )
@@ -501,6 +512,7 @@ def run_stage(
             updates=stage.index,
             steps=stage.steps,
             adam_steps=stage.adam_steps,
+            teacher=dataclasses.asdict(stage.teacher),
         )
         print(f"{stage.name}: saved {out / f'{stage.name}.pt'}", flush=True)
     return stage.averages
