@@ -1,5 +1,5 @@
 """The training recipe (docs/rewrite/core-decisions.md, 7.1 to 7.7): the BC stage on the
-teacher's full distribution, the shrinking teacher term and its gate, weight averages, the
+teacher's full distribution (RL has no teacher term since 2026-11-29), weight averages, the
 optimiser and its warm-up, the KL monitor and the advantage scaling."""
 
 import copy

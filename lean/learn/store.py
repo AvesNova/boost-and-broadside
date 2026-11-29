@@ -193,8 +193,8 @@ class RolloutStore:
         return sizes
 
     def drop(self, name: str) -> None:
-        """Free a large record no later update reads (the teacher's once the teacher term is
-        off for good, lean.train), with the staging buffers that copy it."""
+        """Free a large record no later update reads (the teacher's in RL, which has no
+        teacher term, lean.train), with the staging buffers that copy it."""
         self.data.pop(name, None)
         self._staging = {key: slots for key, slots in self._staging.items() if name not in key[0]}
 
