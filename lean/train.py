@@ -368,7 +368,9 @@ def run_stage(
         if stage.name == "bc":
             options = dict(cloning=True)
         else:
-            options = dict(teacher_weight=stage.teacher.weight(config, win_rate))
+            options = dict(
+                teacher_weight=stage.teacher.weight(config, win_rate, league.scripted_games())
+            )
         every = config.gradient_diagnostics_every
         metrics = update(
             config,

@@ -133,16 +133,21 @@ def make_optimiser(config: LearnConfig, policy) -> torch.optim.Optimizer:
 class TeacherTerm:
     """RL's teacher term: weight teacher_coefficient * teacher_decay ** k at RL update k (a
     reverse warm-up), off for good once the win rate against the scripted agent reaches
-    teacher_gate or the weight falls below teacher_cutoff. The win rate reads 0 until a game
-    against the scripted agent has been played (the policy is assumed to lose them all)."""
+    teacher_gate (with at least teacher_gate_games games against it ended: a few short early
+    games are no evidence) or the weight falls below teacher_cutoff. The win rate reads 0 until
+    a game against the scripted agent has been played (the policy is assumed to lose them
+    all)."""
 
     updates: int = 0
     off: bool = False
 
-    def weight(self, config: LearnConfig, scripted_win_rate: float) -> float:
-        """The term's weight for this update; advances the schedule by one update."""
+    def weight(self, config: LearnConfig, scripted_win_rate: float, scripted_games: float) -> float:
+        """The term's weight for this update; advances the schedule by one update.
+        `scripted_games`: the games ended against the scripted agent so far
+        (League.scripted_games)."""
         weight = config.teacher_coefficient * config.teacher_decay**self.updates
-        if scripted_win_rate >= config.teacher_gate or weight < config.teacher_cutoff:
+        gate = scripted_win_rate >= config.teacher_gate
+        if (gate and scripted_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
             self.off = True
         self.updates += 1
         return 0.0 if self.off else weight

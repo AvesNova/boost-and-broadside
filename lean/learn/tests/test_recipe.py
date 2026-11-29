@@ -234,19 +234,48 @@ def test_the_teacher_term_shrinks_every_update_and_switches_off_at_the_gate_for_
         teacher_coefficient=0.5, teacher_decay=0.9, teacher_gate=0.45, teacher_cutoff=0.001
     )
     term = TeacherTerm()
-    weights = [term.weight(config, 0.0) for _ in range(3)]
+    games = config.teacher_gate_games
+    weights = [term.weight(config, 0.0, games) for _ in range(3)]
     assert weights == pytest.approx([0.5, 0.45, 0.405])
-    assert term.weight(config, 0.44) == pytest.approx(0.5 * 0.9**3)  # below the gate: still on
-    assert term.weight(config, 0.45) == 0.0  # the gate reached
+    assert term.weight(config, 0.44, games) == pytest.approx(0.5 * 0.9**3)  # below: still on
+    assert term.weight(config, 0.45, games) == 0.0  # the gate reached
     assert (
-        term.off and term.weight(config, 0.0) == 0.0
+        term.off and term.weight(config, 0.0, games) == 0.0
     )  # and off for good, whatever the win rate after
+
+
+def test_a_handful_of_early_wins_does_not_trip_the_gate():
+    """Catches the gate tripping on no evidence (arm 3's RL, 2026-11-29: a win rate of 1.000
+    from the few short games that ended inside the first 512-tick segment switched the teacher
+    off at update 0): with fewer than teacher_gate_games games against the scripted agent
+    ended, a win rate of 1 keeps the term on; once enough have ended, it trips. The league's
+    count of ended games is not decayed."""
+    config = LearnConfig(teacher_gate=0.45, teacher_gate_games=100)
+    _, _, _, opponent, _, _, _ = small(league=True)
+    league = opponent.league
+    for _ in range(5):
+        league.record(
+            torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
+        )
+    assert league.scripted_win_rate() == 1.0 and league.scripted_games() == 5.0
+    term = TeacherTerm()
+    assert term.weight(config, league.scripted_win_rate(), league.scripted_games()) > 0.0
+    assert not term.off
+    for _ in range(95):
+        league.record(
+            torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
+        )
+    assert league.scripted_games() == 100.0  # not decayed (the win tallies are)
+    assert term.weight(config, league.scripted_win_rate(), league.scripted_games()) == 0.0
+    assert term.off
 
 
 def test_the_teacher_term_ends_by_its_decay_alone():
     config = LearnConfig(teacher_coefficient=0.5, teacher_decay=0.5, teacher_cutoff=0.1)
     term = TeacherTerm()
-    assert [term.weight(config, 0.0) for _ in range(4)] == pytest.approx([0.5, 0.25, 0.125, 0.0])
+    assert [term.weight(config, 0.0, 0.0) for _ in range(4)] == pytest.approx(
+        [0.5, 0.25, 0.125, 0.0]
+    )
     assert term.off
 
 

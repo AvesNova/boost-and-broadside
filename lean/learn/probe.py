@@ -178,8 +178,8 @@ class Probe:
             total, rows = 0.0, held[0].shape[0]
             for start in range(0, rows, self.config.probe_batch):
                 part = slice(start, start + self.config.probe_batch)
-                total += float(self._loss(*(column[part] for column in held))) * (
-                    held[0][part].shape[0]
+                total += (
+                    float(self._loss(*(column[part] for column in held))) * (held[0][part].shape[0])
                 )
             return total / max(1, rows)
 
@@ -200,6 +200,7 @@ class Probe:
         order = torch.Generator(device=device).manual_seed(
             int(torch.randint(0, 2**62, (1,), generator=self.draws))
         )
+
         def snapshot() -> dict[str, Tensor]:
             return {name: value.clone() for name, value in self.network.state_dict().items()}
 

@@ -192,17 +192,17 @@ class NetworkTable:
 class League:
     """The opponents of league games (see the module's docstring).
 
-    Device tensors read in the tick (no host reads there): `present` (members,) bool,
-    `games`, `wins`, `draws` (members,) the tallies, `dealt` (members,) the games dealt to
+    Device tensors read in the tick (no host reads there): `present` (members,) bool, `games`,
+    `wins`, `draws` (members,) the tallies, `ended` (members,) the games ended against each
+    member (not decayed: the teacher gate's evidence), `dealt` (members,) the games dealt to
     each member (not decayed: the realised shares), `scripted` (members,) bool (the scripted
-    members), `member_capacity` (members,) long (the rows a member may hold: loaded slots
-    times C, L for a scripted member, 0 when absent), `member_slots` (members, S) long (a
-    member's slots in routing order, padded with its last; a scripted member's its scripted
-    entry); per slot entry (S network slots, then 1 + personas scripted ones) `slot_network`
-    bool (a network's weights are there) and `slot_persona` long (a scripted entry's
-    parameter row; 0 for the networks'); `capacity` () long (C, set by `prepare`);
-    `persona_table` (1 + personas, rows) float32 (row 0 the yardstick; in the BC stage only
-    row 0 plays).
+    members), `member_capacity` (members,) long (the rows a member may hold: loaded slots times
+    C, L for a scripted member, 0 when absent), `member_slots` (members, S) long (a member's
+    slots in routing order, padded with its last; a scripted member's its scripted entry); per
+    slot entry (S network slots, then 1 + personas scripted ones) `slot_network` bool (a
+    network's weights are there) and `slot_persona` long (a scripted entry's parameter row; 0
+    for the networks'); `capacity` () long (C, set by `prepare`); `persona_table` (1 + personas,
+    rows) float32 (row 0 the yardstick; in the BC stage only row 0 plays).
 
     Host side: `kinds`, per network slot `slot_state`, `slot_holder` (the member of a loaded
     or closing slot, else None), `slot_source` (what its weights are: ("ema",), ("uniform",),
@@ -244,6 +244,7 @@ class League:
         self.games = torch.zeros(self.members, device=device)
         self.wins = torch.zeros(self.members, device=device)
         self.draws = torch.zeros(self.members, device=device)
+        self.ended = torch.zeros(self.members, device=device)
         self.dealt = torch.zeros(self.members, device=device)
         self.scripted = torch.tensor(
             [kind in (SCRIPTED_KIND, PERSONA_KIND) for kind in self.kinds], device=device
@@ -301,6 +302,11 @@ class League:
             return 0.0
         return float(self.win_rates()[SCRIPTED])
 
+    def scripted_games(self) -> float:
+        """Games ended against the yardstick so far (not decayed): the teacher gate trips only
+        with at least LearnConfig.teacher_gate_games of them (lean.learn.training.TeacherTerm)."""
+        return float(self.ended[SCRIPTED])
+
     def probabilities(self) -> Tensor:
         """(members,) the PFSP target shares: (1 - floor) by (1 - p)^2, floor uniform, both
         over the members present. Uniform in place of the first part when its weights sum
@@ -349,6 +355,7 @@ class League:
         added = (1.0 - factor) / (1.0 - self.decay)
         per_game = added / count.clamp(min=1.0)
         self.games = self.games * factor + added
+        self.ended = self.ended + count
         self.wins = self.wins * factor + wins * per_game
         self.draws = self.draws * factor + draws * per_game
 
@@ -757,6 +764,7 @@ class League:
         "games",
         "wins",
         "draws",
+        "ended",
         "dealt",
         "member_capacity",
         "member_slots",

@@ -3016,7 +3016,8 @@ def boundary_distance(constants, tick: Tensor, x: Tensor, y: Tensor) -> Tensor:
     """The signed distance beyond the zone's edge after `tick` (E,) ticks, metres (negative
     inside), of points x, y (E, N): boundary damage rises over the ramp from 0
     (`_boundary_damage`); the observation's zone-distance scalar is symlog of its negative
-    over ZONE_DISTANCE_SCALE. The zone's edge is `zone_at_tick`'s circle (`field_edge_distance` to it)."""
+    over ZONE_DISTANCE_SCALE. The zone's edge is `zone_at_tick`'s circle
+    (`field_edge_distance` to it)."""
     centre_x, centre_y, radius = zone_at_tick(constants, tick)
     return field_edge_distance(centre_x, centre_y, radius, x, y)
 
