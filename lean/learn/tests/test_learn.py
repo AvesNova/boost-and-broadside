@@ -31,7 +31,7 @@ def test_gae_matches_hand_computed_case_and_stops_at_termination():
     bootstrap = torch.tensor([4.0]).view(1, 1, 1)
     done = torch.tensor([False, True, False]).view(3, 1)
     advantage, target = generalised_advantages(
-        reward, value, bootstrap, done, torch.tensor([0.5]), 0.5
+        reward, value, bootstrap, done, 0.5, 0.5
     )
     # tick 2: 3 + 0.5 * 4 - 2 = 3; tick 1 (terminal): 2 - 1 = 1; tick 0: (1 + 0.5 * 1 - 0.5) + 0.25
     # * 1 = 1.25
@@ -47,16 +47,17 @@ def test_gae_scan_equals_the_tick_by_tick_recursion():
     value = torch.randn(ticks, envs, slots, LEVELS, generator=generator)
     bootstrap = torch.randn(envs, slots, LEVELS, generator=generator)
     done = torch.rand(ticks, envs, generator=generator) < 0.02
-    discounts = torch.tensor(CONFIG.per_level(CONFIG.discounts))
-    lambdas = torch.tensor(CONFIG.per_level(CONFIG.gae_lambdas))
+    discount, gae_lambda = CONFIG.discount, CONFIG.gae_lambda
     expected = torch.zeros_like(reward)
     running, next_value = torch.zeros_like(bootstrap), bootstrap
     for tick in range(ticks - 1, -1, -1):
         alive = (~done[tick]).float()[:, None, None]
-        delta = reward[tick] + discounts * next_value * alive - value[tick]
-        running = delta + discounts * lambdas * alive * running
+        delta = reward[tick] + discount * next_value * alive - value[tick]
+        running = delta + discount * gae_lambda * alive * running
         expected[tick], next_value = running, value[tick]
-    advantage, target = generalised_advantages(reward, value, bootstrap, done, discounts, lambdas)
+    advantage, target = generalised_advantages(
+        reward, value, bootstrap, done, discount, gae_lambda
+    )
     assert torch.allclose(advantage, expected, rtol=1e-5, atol=1e-5)
     assert torch.allclose(target, expected + value, rtol=1e-5, atol=1e-5)
 
@@ -67,9 +68,7 @@ def perfect_critic_targets(before_end: int, fill: bool) -> tuple[float, float, f
     `before_end` ticks. Returns (survivor's target, the fallen ship's target, both at its
     last living tick on the outcome level; the ideal 10 gamma^k)."""
     ticks = 512
-    discounts = torch.tensor(CONFIG.per_level(CONFIG.discounts), dtype=torch.float64)
-    lambdas = torch.tensor(CONFIG.per_level(CONFIG.gae_lambdas), dtype=torch.float64)
-    discount = discounts[OUTCOME].item()
+    discount = CONFIG.discount
     death = ticks - before_end
     perfect = 10.0 * discount ** (ticks - 1 - torch.arange(ticks, dtype=torch.float64))
     own = torch.ones(ticks, 1, 3, dtype=torch.bool)
@@ -87,7 +86,12 @@ def perfect_critic_targets(before_end: int, fill: bool) -> tuple[float, float, f
     done = torch.zeros(ticks, 1, dtype=torch.bool)
     done[-1] = True
     _, target = generalised_advantages(
-        reward, value, torch.zeros(1, 3, LEVELS, dtype=torch.float64), done, discounts, lambdas
+        reward,
+        value,
+        torch.zeros(1, 3, LEVELS, dtype=torch.float64),
+        done,
+        discount,
+        CONFIG.gae_lambda,
     )
     row = target[death - 1, 0, :, OUTCOME]
     return row[0].item(), row[1].item(), 10.0 * discount ** (ticks - death)

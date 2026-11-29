@@ -53,10 +53,8 @@ PLACEHOLDER_PERSONAS: tuple = (
 class LearnConfig:
     """Every number the learner uses.
 
-    Discounts are per tick. Both v2 and this game tick at 30 Hz with one decision per tick,
-    so v2's per-level discounts and GAE lambdas carry over unchanged
-    (v2 src/bnb/learn/ppo.py:172-173 at 4cfd1e86). A different tick rate `f` would use
-    `discount ** (30 / f)`.
+    The discount is per tick (30 Hz, one decision per tick); a different tick rate `f` would
+    use `discount ** (30 / f)`.
     """
 
     # The objective levels (lean.contract.OBJECTIVE_LEVEL_NAMES) in training: their value
@@ -67,9 +65,22 @@ class LearnConfig:
     # (`level_names`), and the model's value head has that many (ModelConfig.value_levels).
     objective_levels: bool = False
 
-    # Returns, per level in LEVEL_NAMES order.
-    discounts: tuple[float, ...] = (0.982, 0.990, 0.995, 0.999, 0.9997)
-    gae_lambdas: tuple[float, ...] = (0.81, 0.90, 0.95, 0.97, 0.97)
+    # Returns: one discount and one GAE lambda for every level (queue item 28, author
+    # 2026-11-29; docs/rewrite/sections/returns-28.md). The discount defines the objective:
+    # every level asks the same long-run question (the value is the long-run expected return,
+    # the advantage how much an action changed it), so damage and kill_death no longer stop
+    # at 1.9 s and 3.3 s (v2's per-level 0.982 / 0.990 / 0.995 / 0.999 / 0.9997 with lambdas
+    # 0.81 / 0.90 / 0.95 / 0.97 / 0.97, v2 src/bnb/learn/ppo.py:172-173, until 2026-11-29).
+    # 0.9997: a 3,333-tick (111 s) horizon against the longest game's 3,934 ticks (an event
+    # that far ahead keeps 0.31 of its size). The levels keep separate value heads (van
+    # Seijen et al. 2017's Hybrid Reward Architecture, one discount for every head). Under one
+    # discount the damage and kill rewards are close to potential-based shaping of the
+    # outcome by the material balance, which leaves the optimal policy unchanged only at the
+    # objective's own discount (Ng, Harada and Russell 1999). Lambda stays the bias-variance
+    # lever: gamma lambda's horizon is 33 ticks (1.1 s) on every level (4.9 and 9.2 ticks on
+    # damage and kill_death before).
+    discount: float = 0.9997
+    gae_lambda: float = 0.97
     # Advantages are summed over levels and divided by their standard deviation over the
     # update, the mean not subtracted (docs/rewrite/literature-recipe-1.md section 4).
 
@@ -125,8 +136,9 @@ class LearnConfig:
     # categorical critic on a shared trunk (MuZero Reanalyse, Muesli, EfficientZero;
     # docs/rewrite/literature-loss-balance.md item 2). 0.05 (author 2026-11-29, arm 3): in arm
     # 2's RL the value term took 0.38 of the trunk gradient with the teacher on and 0.78 after,
-    # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23.
-    value_coefficient: float = 0.05
+    # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23. 0.1 (author
+    # 2026-11-29, queue item 28, with one discount for every level).
+    value_coefficient: float = 0.1
     next_state_coefficient: float = 0.1
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
     # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),

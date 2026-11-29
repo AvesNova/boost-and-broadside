@@ -386,7 +386,7 @@ def target_pass(
     """Advantages and value targets of every view, into store.targets(): the critic's
     values (`values`, minibatch_values or its compiled form, over the micro-batches of
     `index`, rows of store.chain_index; None takes the values stored at collection), zero
-    outside `own`, run through GAE per level (each level its own discount and lambda),
+    outside `own`, run through GAE per level (one discount and lambda for every level),
     summed over levels and normalised over the whole rollout. GAE runs over each seat's
     segments chained in time (returns.join_segments: the value after a segment's last tick
     is the next segment's first value), bootstrapped only after the last segment from the
@@ -398,8 +398,6 @@ def target_pass(
     levels = len(config.level_names)
     advantage, target = store.targets(levels)
     support = value_support(config, policy.config.value_bins, store.device)
-    discounts = to_device(torch.tensor(config.per_level(config.discounts)), store.device)
-    lambdas = to_device(torch.tensor(config.per_level(config.gae_lambdas)), store.device)
     names = store.observation_names + TARGET_NAMES if values is not None else STORED_TARGET_NAMES
     counts = paid = sums = critic = advantage_absolute = None
     for batch in store.batches(names, index):
@@ -419,8 +417,8 @@ def target_pass(
             join_segments(value, segments),
             store.bootstrap.index_select(0, last),
             join_segments(batch["done"], segments),
-            discounts,
-            lambdas,
+            config.discount,
+            config.gae_lambda,
         )
         advantages, targets = (
             split_segments(advantages, segments),

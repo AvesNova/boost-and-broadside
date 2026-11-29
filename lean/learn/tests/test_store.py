@@ -377,15 +377,13 @@ def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_va
     else:
         value = store.data["value"]
     value = fallen_team_values(value, store.resident["own"], store.resident["fallen"])
-    discounts = torch.tensor(config.per_level(config.discounts))
-    lambdas = torch.tensor(config.per_level(config.gae_lambdas))
     advantage, target = generalised_advantages(
         seat_major(store.data["reward"], segments, seats),
         seat_major(value, segments, seats),
         store.bootstrap[(segments - 1) * seats : views],
         seat_major(store.resident["done"], segments, seats),
-        discounts,
-        lambdas,
+        config.discount,
+        config.gae_lambda,
     )
 
     def store_major(records):  # (U x T, S, ...) back to (T, V, ...), by hand
@@ -411,8 +409,8 @@ def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_va
         value[:, 2:3],
         store.bootstrap[2:3],
         store.resident["done"][:, 2:3],
-        discounts,
-        lambdas,
+        config.discount,
+        config.gae_lambda,
     )
     assert not torch.allclose(cut[-1], target[ticks - 1, 2:3] - value[ticks - 1, 2:3], atol=1e-3)
 

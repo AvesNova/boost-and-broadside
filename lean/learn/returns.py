@@ -67,15 +67,15 @@ def generalised_advantages(
     value: Tensor,
     bootstrap: Tensor,
     done: Tensor,
-    discounts: Tensor,
-    gae_lambda: Tensor | float,
+    discount: float,
+    gae_lambda: float,
 ) -> tuple[Tensor, Tensor]:
     """GAE per reward level.
 
     reward, value: (T, E, N, LEVELS); bootstrap: (E, N, LEVELS), the value after the last
     tick; done: (T, E) bool, the episode ended on that tick (a time-limit end is a true
-    termination: nothing is bootstrapped across it); discounts: (LEVELS,) per tick;
-    gae_lambda: (LEVELS,) or one number.
+    termination: nothing is bootstrapped across it); discount, gae_lambda: per tick, the same
+    for every level (LearnConfig.discount, gae_lambda; queue item 28).
     `value` and `bootstrap` are the critic's values on the valued rows (`own`), its living
     team-mates' mean value on a fallen ship's rows (fallen_team_values) and zero elsewhere.
 
@@ -86,8 +86,8 @@ def generalised_advantages(
     """
     alive = (~done).to(reward.dtype)[:, :, None, None]
     next_value = torch.cat([value[1:], bootstrap[None]])
-    delta = reward + discounts * next_value * alive - value
-    decay = discounts * gae_lambda * alive  # (T, E, 1, LEVELS)
+    delta = reward + discount * next_value * alive - value
+    decay = discount * gae_lambda * alive  # (T, E, 1, 1)
     reversed_advantage, _ = linear_scan(decay.flip(0), delta.flip(0), torch.zeros_like(bootstrap))
     advantage = reversed_advantage.flip(0)
     return advantage, advantage + value
