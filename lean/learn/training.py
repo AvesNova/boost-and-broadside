@@ -1,8 +1,9 @@
-"""The update of both stages over a RolloutStore in micro-batches: PPO (RL, no teacher term
-since 2026-11-29), or behaviour cloning of the teacher's full distribution (the BC stage)."""
+"""The update of both stages over a RolloutStore in micro-batches: PPO with a shrinking
+teacher term (RL), or behaviour cloning of the teacher's full distribution (the BC stage)."""
 
 import math
 import time
+from dataclasses import dataclass
 
 import torch
 from torch import Tensor
@@ -151,6 +152,30 @@ def accumulate(summed: list | None, gradients) -> list:
     return summed
 
 
+@dataclass
+class TeacherTerm:
+    """RL's teacher term: weight teacher_coefficient * teacher_decay ** k at RL update k (a
+    reverse warm-up), off for good once the win rate against the scripted agent reaches
+    teacher_gate (with at least teacher_gate_games games against it ended: a few short early
+    games are no evidence) or the weight falls below teacher_cutoff. The win rate reads 0 until
+    a game against the scripted agent has been played (the policy is assumed to lose them
+    all)."""
+
+    updates: int = 0
+    off: bool = False
+
+    def weight(self, config: LearnConfig, scripted_win_rate: float, scripted_games: float) -> float:
+        """The term's weight for this update; advances the schedule by one update.
+        `scripted_games`: the games ended against the scripted agent so far
+        (League.scripted_games)."""
+        weight = config.teacher_coefficient * config.teacher_decay**self.updates
+        gate = scripted_win_rate >= config.teacher_gate
+        if (gate and scripted_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
+            self.off = True
+        self.updates += 1
+        return 0.0 if self.off else weight
+
+
 def masked_sum(values: Tensor, mask: Tensor) -> Tensor:
     """Sum of `values` over the tokens where `mask` (broadcast from the left) is set."""
     weight = mask.reshape(mask.shape + (1,) * (values.dim() - mask.dim())).to(values.dtype)
@@ -233,13 +258,13 @@ def minibatch_loss(
     observed tokens, observed tokens; RolloutStore.counts), so the micro-batches' losses and
     gradients add up to the minibatch's.
     teacher (T, B, M, TEACHER_WIDTH) the teacher's record on each view's own rows
-    (Rollout.teacher; zeros in RL, where nothing is copied, `update`).
-    weights = (surrogate, entropy bonus, teacher cross-entropy: bc) coefficients. weights and
+    (Rollout.teacher; zeros when its weight is 0 and nothing was copied, `update`).
+    weights = (surrogate, entropy bonus, teacher cross-entropy) coefficients. weights and
     denominators are tensors so that a compiled graph does not take each new value as a
     constant. `support` (returns.value_support) the critic's support on the device, else
     built here. `parts` (the gradient diagnostic, lean.learn.gradients; never compiled) also
     returns the loss's weighted terms, with their graphs, summing to the loss: surrogate,
-    bc (the teacher cross-entropy, weight 0 in RL), entropy (the bonus, negative),
+    teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus, negative),
     value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
     units to the measures, and the ships' trunk tokens as `trunk` (detached, as every measure:
@@ -254,7 +279,7 @@ def minibatch_loss(
     own = observation.own
     observed = observed_rows(observation)
     own_count, next_count, labelled_count, observed_count = denominators[:4].clamp(min=1.0).unbind()
-    surrogate_weight, entropy_weight, bc_weight = weights.unbind()
+    surrogate_weight, entropy_weight, teacher_weight = weights.unbind()
     with precision(carry.device, config.bf16):
         outputs = policy.sequence(observation, carry, reset, position_offset)
     # The losses in float32.
@@ -359,7 +384,7 @@ def minibatch_loss(
         + config.incoming_coefficient * incoming
         + config.damage_coefficient * damage
         + config.seen_coefficient * seen
-        + bc_weight * bc
+        + teacher_weight * bc
     )
     with torch.no_grad():
         measures = {
@@ -384,7 +409,7 @@ def minibatch_loss(
         return loss, measures
     terms = {
         "surrogate": surrogate_weight * surrogate,
-        "bc": bc_weight * bc,
+        "teacher": teacher_weight * bc,
         "entropy": -entropy_weight * entropy,
     }
     value_scale = config.value_coefficient / (own_count * cross_entropy.shape[-1])
@@ -500,6 +525,7 @@ def update(
     optimiser,
     data: RolloutStore | Rollout,
     *,
+    teacher_weight: float = 0.0,
     cloning: bool = False,
     step_index: int = 0,
     generator=None,
@@ -512,10 +538,9 @@ def update(
     means over all minibatches as floats.
 
     RL (`cloning` False):
-        loss = surrogate - entropy_coefficient * entropy + value_coefficient * value
-               + the auxiliary heads' terms (next state, hit, incoming, damage, seen)
-    with no teacher term (author 2026-11-29: v2 had none in RL and did not collapse; arm 3's
-    RL ran without it, its gate having tripped at once, and is ahead of arm 1b).
+        loss = surrogate - entropy_coefficient * entropy + teacher_weight * bc
+               + value_coefficient * value + next_state_coefficient * next_state
+               + hit_coefficient * hit
     The BC stage (`cloning` True): no surrogate, the teacher's cross-entropy with weight
     bc_coefficient, the other terms as in RL, the entropy bonus included (author
     2026-11-24, on for the whole run; the critics learn the stage's own returns).
@@ -537,9 +562,9 @@ def update(
     for surrogate, entropy, bc and value (value also averaged over the levels that train,
     LearnConfig.level_names, so it is nats per softmax group); bc is the cross-entropy of the
     policy's 42-way distribution against the scripted teacher's full distribution (Rollout.teacher,
-    the joint of its factors; in RL its weight is 0 and the record is neither copied nor read: a
-    zero record of the same shape goes into the same graph); `next_valid` rows and their columns
-    for the next-state head's HL-Gauss cross-entropy (nats per column,
+    the joint of its factors; with its weight 0 in RL the record is neither copied nor read: a zero
+    record of the same shape goes into the same graph); `next_valid` rows and their columns for the
+    next-state head's HL-Gauss cross-entropy (nats per column,
     lean.model.policy.next_state_cross_entropy; a head whose columns differ from the recorded
     target's raises ValueError); the hit head's cross-entropy (nats) over the `observed` rows that
     have a hit label (the store unlabels the rows whose bullet could not report a miss,
@@ -585,7 +610,7 @@ def update(
     if cloning:
         weights = (0.0, config.entropy_coefficient, config.bc_coefficient)
     else:
-        weights = (1.0, config.entropy_coefficient, 0.0)
+        weights = (1.0, config.entropy_coefficient, teacher_weight)
     device = store.device
     weights = to_device(torch.tensor(weights), device)
     support = value_support(config, policy.config.value_bins, device)
@@ -610,10 +635,10 @@ def update(
     )
     counts = store.counts()
     loss_names = store.observation_names + LOSS_NAMES
-    # The teacher's record only in the BC stage (audit finding 6): in RL a zero record of its
-    # shape (the same loss graph, the BC term's weight 0), and nothing copied.
+    # The teacher's record only where its term weighs (audit finding 6): otherwise a zero
+    # record of its shape (the same graph), and nothing copied.
     blank_teacher = None
-    if not cloning:
+    if not cloning and teacher_weight == 0.0:
         loss_names = tuple(name for name in loss_names if name != "teacher")
         blank_teacher = torch.zeros(
             (store.ticks, size, min(config.team_size_maximum, store.resident["own"].shape[-1]))
@@ -810,14 +835,11 @@ def update(
     ]
     metrics.update(critic_metrics(critic_rows, config.level_names))
     metrics["entropy_fraction"] = metrics["entropy"] / math.log(JOINT)
+    metrics["teacher_weight"] = config.bc_coefficient if cloning else teacher_weight
     metrics["learning_rate"] = rate
     metrics["adam_steps"] = steps
-    if blank_teacher is not None:  # RL: no record read, the teacher's measures are of zeros
-        metrics = {
-            name: value
-            for name, value in metrics.items()
-            if not name.startswith("bc/") and name not in ("bc", "bc_kl")
-        }
+    if blank_teacher is not None:  # no record read: the teacher's measures are of zeros
+        metrics = {name: value for name, value in metrics.items() if not name.startswith("bc/")}
     if gradients:
         metrics.update(diagnosis)
     metrics.update(diagnostics)

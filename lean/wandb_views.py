@@ -87,7 +87,7 @@ SECTIONS = (
         (
             panel("loss", "loss"),
             rl("surrogate", "surrogate"),
-            bc("teacher cross-entropy (bc)", "bc"),
+            panel("teacher cross-entropy (bc) and teacher weight", "bc", "teacher_weight"),
             panel("value (nats per level)", *(f"critic/value_loss/{level}" for level in LEVELS)),
             panel("entropy", "entropy"),
             panel(
@@ -156,10 +156,11 @@ SECTIONS = (
     Section(
         "Teacher",
         (
-            bc("bc_kl (joint)", "bc_kl"),
-            bc("bc KL by factor", "bc/kl/flight", "bc/kl/fire"),
-            bc("agreement", "bc/agreement/fire", "bc/agreement/flight"),
-            bc("fire probability: teacher, student", "bc/fire_probability/*"),
+            panel("bc_kl (joint)", "bc_kl"),
+            panel("bc KL by factor", "bc/kl/flight", "bc/kl/fire"),
+            panel("agreement", "bc/agreement/fire", "bc/agreement/flight"),
+            panel("fire probability: teacher, student", "bc/fire_probability/*"),
+            rl("teacher weight", "teacher_weight"),
         ),
     ),
     Section(

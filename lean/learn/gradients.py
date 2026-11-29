@@ -8,8 +8,7 @@ are untouched) with its weighted terms (`parts`). Each basic term's gradient (it
 applied, before the global clip) is accumulated separately over two halves of the minibatch's
 micro-batches and the measures come from their Gram matrices, so no pair of gradients is ever
 held twice. The terms: the policy's (surrogate in RL; in the BC stage its weight is 0), the
-teacher cross-entropy (`bc`, the BC stage only: RL has no teacher term since 2026-11-29),
-entropy (the bonus, with its
+teacher cross-entropy (`bc` in the BC stage, `teacher` in RL), entropy (the bonus, with its
 minus sign), value, next_state, hit, incoming, damage and seen; value is also split by level
 (`value_<level>`) and next_state by column (`next_state_<column>`), the parts summing to their
 term (the pair head's terms went with it: queue item 27, now the detached probe,
@@ -33,8 +32,8 @@ auxiliary heads are outside it):
 - `gradient/coherent_share/{part}`: each next-state column's share of its term's coherent
   part, sum_p <g_A, g_B>_p;
 - `gradient/actor_share` with `gradient/actor_norm` and `gradient/critic_norm`: in the trunk,
-  |g_actor| / (|g_actor| + |g_critic|), the actor the policy terms (surrogate, bc in the BC
-  stage, entropy), the critic the value term.
+  |g_actor| / (|g_actor| + |g_critic|), the actor the policy terms (surrogate, teacher or bc,
+  entropy), the critic the value term.
 
 Under Adam a gradient share is not an update share (docs/rewrite/literature-loss-balance.md
 section 1.3). Cost: one eager forward per micro-batch of the minibatch and one backward per
@@ -158,12 +157,12 @@ def top_level_of(name: str) -> str:
 
 
 def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float]:
-    """Each top-level term's coefficient; weights = (surrogate, entropy, bc) as `update`
+    """Each top-level term's coefficient; weights = (surrogate, entropy, teacher) as `update`
     passes them."""
-    surrogate, entropy, bc = weights
+    surrogate, entropy, teacher = weights
     return {
         "surrogate": surrogate,
-        "bc": bc,
+        "teacher": teacher,
         "entropy": entropy,
         "value": config.value_coefficient,
         "next_state": config.next_state_coefficient,
@@ -216,8 +215,6 @@ def decompose(
                 support,
                 parts=True,
             )
-            if not cloning:  # RL: no teacher term (its weight 0, its record blank)
-                del terms["bc"]
             if accumulated is None:
                 names = tuple(terms)
                 accumulated = torch.zeros((2, len(names), size), device=device)
@@ -226,6 +223,8 @@ def decompose(
                     accumulated[half, position] += flat_gradient(terms[name], parameters, size)
             del terms
 
+    teacher = "bc" if cloning else "teacher"
+    names = tuple(teacher if name == "teacher" else name for name in names)
     parts = {term: tuple(name for name in names if top_level_of(name) == term) for term in SPLIT}
     top_level = tuple(dict.fromkeys(top_level_of(name) for name in names))
     everything = top_level + tuple(name for name in names if name not in top_level)
@@ -236,7 +235,7 @@ def decompose(
                 combination[row, column] = 1.0
     groups = {"terms": top_level, **{term: members for term, members in parts.items() if members}}
     families = {term: parts[term] for term in ("next_state",) if parts[term]}
-    actor = ("surrogate", "bc", "entropy") if cloning else ("surrogate", "entropy")
+    actor = tuple(dict.fromkeys(("surrogate", teacher, "entropy")))
     out = decomposition(
         grams(accumulated.flatten(0, 1), trunk_size),
         combination,

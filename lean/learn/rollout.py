@@ -902,7 +902,7 @@ def collect(
     runs where it is used (scripted_moves): on the league environments every tick (the
     scripted members' moves), and with `teacher` on the self-play environments too, for the
     teacher's record on every seat (the BC target; without `teacher` Rollout.teacher is None:
-    RL, which has no teacher term, lean.train). Finished environments are re-dealt at
+    RL once the teacher term is off, lean.train). Finished environments are re-dealt at
     once from deals drawn together at the segment's start (NextEpisodes: team sizes, the
     game's deal, personas, learner team, position offset) with a league member drawn as they
     finish, their carries treated as zero by the next step (`reset`); league games that end

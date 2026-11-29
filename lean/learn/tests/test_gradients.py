@@ -28,6 +28,7 @@ def diagnosed(config, policy, rollout, cloning: bool, gradients: bool = True):
         make_optimiser(config, twin),
         rollout,
         cloning=cloning,
+        teacher_weight=0.0 if cloning else 0.5,
         generator=torch.Generator().manual_seed(5),
         gradients=gradients,
     )
@@ -53,7 +54,7 @@ def test_the_shares_sum_to_one_and_the_parts_to_their_term(cloning):
     _, metrics = diagnosed(config, policy, rollout, cloning)
     for scope in ("model", "trunk"):
         shares = top_level(metrics, scope)
-        assert ("bc" in shares) == cloning and "teacher" not in shares
+        assert ("bc" if cloning else "teacher") in shares
         assert sum(shares.values()) == pytest.approx(1.0, abs=1e-4)
         for term in ("value", "next_state"):
             parts = [
