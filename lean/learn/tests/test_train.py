@@ -53,16 +53,14 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     assert bc["averages"]["count"] > 0
     run(monkeypatch, "--stage", "rl", "--start", str(tmp_path / "bc.pt"), "--out", str(tmp_path))
     rl = load_checkpoint(tmp_path / "rl.pt")
-    assert rl["stage"] == "rl" and rl["teacher"] == {"updates": smoke.rl_updates, "off": False}
+    assert rl["stage"] == "rl" and "teacher" not in rl
     lines = capsys.readouterr().out.splitlines()
-    # The update lines print teacher_weight with :.4g (lean.train): BC's is the BC coefficient,
-    # RL's first the teacher term's starting weight.
-    bc_weight = f"teacher_weight={smoke.bc_coefficient:.4g} "
-    rl_weight = f"teacher_weight={smoke.teacher_coefficient:.4g} "
-    assert sum(line.startswith("bc update") and bc_weight in line for line in lines) == (
+    # The update lines show the BC term in the BC stage only (RL has no teacher term).
+    assert sum(line.startswith("bc update") and " bc=" in line for line in lines) == (
         smoke.bc_updates
     )
-    assert sum(line.startswith("rl update 0") and rl_weight in line for line in lines) == 1
+    rl_lines = [line for line in lines if line.startswith("rl update") and "steps " in line]
+    assert rl_lines and not any(" bc=" in line for line in rl_lines)
     # RL started from the BC stage's EMA (the hand-off): its EMA began there.
     start = model.Policy(bc["model_config"])
     start.load_state_dict(policy_weights(bc, "ema"))

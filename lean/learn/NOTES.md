@@ -28,7 +28,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `store.py`: `RolloutStore`, an update's segments, compact, streamed to pinned host memory on a GPU.
 - `returns.py`: GAE per level, chaining across segments, advantage scaling and shares, the value
   supports' range monitoring.
-- `training.py`: `update` (both stages), `TeacherTerm`, `make_optimiser`, the losses.
+- `training.py`: `update` (both stages), `make_optimiser`, the losses.
 - `probe.py`: the detached pair probe on the diagnostics pass (`Probe`, `PairProbe`,
   `draw_rows`; below "Pair probe"). `rollout.observed_rows` gives the rows the auxiliary
   losses train.
@@ -84,28 +84,30 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   included"; applied since 2026-11-28, item 11), value and the auxiliary heads; no
   surrogate. 96 updates (100.7M ticks, v2's 100M-tick stage). The hand-off is the
   stage's EMA, with a fresh optimiser, warm-up, league and averages.
-- **Teacher term in RL:** the same cross-entropy at 0.5 x 0.95^k at RL update k; off for good once
-  the league's win rate against the scripted agent reaches 0.45 with at least
-  `teacher_gate_games` (100) games against it ended (`League.ended`, not decayed), or the weight
-  falls below 0.005. The evidence rule (2026-11-29): in arm 3's RL, at update 0 with 512-tick
-  segments, the few league games that ended inside the first segment (short, decisive ones)
-  read a win rate of 1.000, so the gate tripped at once and the teacher term never ran.
+- **No teacher term in RL** (author 2026-11-29: removed, with `TeacherTerm` and
+  `teacher_coefficient`, `teacher_decay`, `teacher_gate`, `teacher_cutoff`). v2 had none in RL
+  and did not collapse; arm 3's RL ran without it (its gate tripped at update 0 on a 1.000 win
+  rate from the few short games that ended in the first 512-tick segment) and is ahead of arm
+  1b. Until then RL added the BC cross-entropy at 0.5 x 0.95^k, off for good at a 0.45 win
+  rate against the scripted agent. RL's loss graph is the BC stage's with the BC weight 0 and
+  a zero teacher record (nothing copied); RL logs no `bc`, `bc_kl` or `bc/` measures and no
+  `teacher_weight`.
 - **The scripted agent where it is used** (2026-11-28, item 6; audit findings 5 and 6):
   `rollout.scripted_moves` calls it on the league environments every tick (the scripted slots'
-  moves; rows playing networks are computed and unused) and, while the teacher is used (BC; RL
-  until the term is off for good: `collect(teacher=...)` from lean.train), on the self-play
-  environments too. The two calls are one graph (`scripted_actions`, the same sizes at
-  self_play_share 0.5), both from the first tick, so the term switching off drops a call and
-  compiles nothing. The teacher's record (`Rollout.teacher`, (T, S, M, 22) float16) holds the
+  moves; rows playing networks are computed and unused) and, in the BC stage (the teacher:
+  `collect(teacher=...)` from lean.train), on the self-play environments too. The two calls
+  are one graph (`scripted_actions`, the same sizes at self_play_share 0.5). The teacher's record (`Rollout.teacher`, (T, S, M, 22) float16) holds the
   seat's own rows only (`own_slots`: its living ships in slot order, M = team_size_maximum,
   zero past them) as the 21 flight probabilities and the fire probability; the loss gathers
-  the policy's own rows and forms the joint in float32 (`teacher_joint`). With the term's
-  weight 0 the record is neither written nor copied (a zero record of the same shape goes into
-  the same loss graph; scoring it costs nothing measurable) and once the term is off the store
-  drops it (`RolloutStore.drop`).
+  the policy's own rows and forms the joint in float32 (`teacher_joint`). In RL the record is
+  neither written nor copied (a zero record of the same shape goes into the same loss graph;
+  scoring it costs nothing measurable) and the store drops it (`RolloutStore.drop`). The BC
+  stage needs it (its loss).
 - **Averages:** an EMA (0.95 per update) and a uniform mean from the end of the warm-up; side
   copies never read by training, saved with the live weights.
-- **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 1.0, a non-finite step
+- **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 2.0 (author 2026-11-29:
+  3.0 in arm 3 never bound, arm 3's BC peaking at a norm of 2.6; 1.0 before bound on 97-99% of
+  RL steps), a non-finite step
   skipped and counted; learning rate 3e-4 after a 2,000-step linear warm-up per stage, then
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
@@ -225,7 +227,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
 - Snapshots: v2's schedule (5, 10, ... 160M RL steps, then every 30M) and retention (newest 8,
   plus the nearest to each age 2^k back, at most 12).
 - Checkpoints: every 10M environment steps, `DIR/checkpoints/<stage>_<steps>.pt`, none deleted:
-  live weights, averages, optimiser, league tallies, teacher term, counters, the games in progress
+  live weights, averages, optimiser, league tallies, counters, the games in progress
   and the generators' states. Each snapshot's weights are written once to `DIR/snapshots/`.
   `--resume` continues with the checkpoint's settings and plan, giving the same updates as a run
   that never stopped (to rounding; `test_train.py`).
@@ -315,8 +317,7 @@ runs it on updates 0, N, 2N, ... of each stage. On the update's first minibatch 
 its first Adam step), before that step, `minibatch_loss(..., parts=True)` runs eagerly (never
 compiled: the training graphs are unchanged) and returns its weighted terms; each basic term's
 gradient (coefficient applied, before the clip) is summed over two halves of the minibatch's
-micro-batches. Terms: surrogate (0 in BC), the teacher cross-entropy (`bc` in BC, `teacher` in
-RL), entropy (the bonus with its sign), value (and `value_<level>`), next_state (and
+micro-batches. Terms: surrogate (0 in BC), the teacher cross-entropy (`bc`, BC only), entropy (the bonus with its sign), value (and `value_<level>`), next_state (and
 `next_state_<column>`), hit, incoming, damage, seen (until item 27 also pair and
 `pair_<column>`, field, edge). Measures: norm and share
 of the step (<g_t, g> / |g|^2, the top-level shares sum to 1) per scope (`model`, `trunk`),
@@ -344,7 +345,7 @@ loss terms (names kept), every update logs (all defaults on):
   `fire_rate` (sampled), `usage/stick/<k>`, `usage/power/{coast,dive,climb}`,
   `log_ratio_mean_absolute`, `far_ratio_share` (|r - 1| > 2 clip), `kl_first` (the first
   minibatch before any step: the behaviour-learner mismatch).
-- `bc/` (only while the teacher's record is read: BC, RL until the term is off):
+- `bc/` (the BC stage only, with `bc` and `bc_kl`: RL reads no teacher record):
   `kl/{flight,fire}`, `agreement/{fire,flight}` (fire above one half alike; flight top-1),
   `fire_probability/{teacher,student}`.
 - `heads/`: `next_state/<column>` (nats per column), `hit/{predicted,
@@ -415,8 +416,9 @@ with the pass on. Stability and cost: docs/rewrite/sections/heads-27.md.
 
 All run the real game, scripted agent and model at tiny sizes (`tests/setting.py`).
 `test_recipe.py` (the teacher's compact record, its BC loss equal to the whole joint record's
-within float16 rounding, the scripted calls without the teacher and the weight-0 update, soft cross-entropy, BC ignores the advantages, the teacher
-term's decay and gate, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
+within float16 rounding, the scripted calls without the teacher and RL's update with no
+teacher record, soft cross-entropy, BC ignores the advantages, the scripted win rate's first
+reading, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
 `test_train.py` (BC then RL, checkpoints, an exact resume with the league's slots and routes,
 SIGTERM in a subprocess: the update finished, a checkpoint, exit 0, the resume equal to a run
 that never stopped, a second signal exits at once; W&B offline keeps one run id through a resume),
@@ -450,8 +452,8 @@ start through loads, closings, several slots per member and a retention drop).
 - Early in RL the PFSP targets themselves are mostly scripted (yardstick + 4 personas against
   the EMA and few snapshots, the learner losing to the scripted ones): whether the personas
   should share one member's share is the author's call.
-- The teacher term's numbers (0.5, 0.95, cut-off 0.005) and the BC length are defaults with
-  reasons, not measured; v2's BC ran 8x the Adam steps per update.
+- The BC length is a default with reasons, not measured; v2's BC ran 8x the Adam steps per
+  update.
 - The KL warning fired on every update after the first in the first BC check (3 updates, GPU,
   2026-11-23); if it fires routinely in a longer run, make 0.02 a stop checked after each epoch
   (for the author).

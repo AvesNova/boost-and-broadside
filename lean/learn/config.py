@@ -112,9 +112,10 @@ class LearnConfig:
     learning_rate: float = 3e-4
     warmup_steps: int = 2000
     adam_epsilon: float = 1e-5
-    # 3.0 (author 2026-11-29, arm 3; 1.0 before): at 1.0 the clip bound on 97-99% of RL steps
-    # (norms 1.4-2.7), acting as a normaliser; 3 cuts only the spikes.
-    gradient_clip: float = 3.0
+    # 2.0 (author 2026-11-29, after arm 3; 3.0 in arm 3, 1.0 before): at 1.0 the clip bound on
+    # 97-99% of RL steps (norms 1.4-2.7), acting as a normaliser; at 3.0 it never bound (arm 3's
+    # BC peaked at a norm of 2.6); 2.0 catches the rare spikes.
+    gradient_clip: float = 2.0
     # Loss coefficients, fixed: every term is scale-free (the surrogate on normalised
     # advantages, every other term a cross-entropy or entropy in nats).
     # On the joint 42-way entropy, in both stages (author 2026-11-24, "on for the whole run,
@@ -180,20 +181,9 @@ class LearnConfig:
     handoff: str = "ema"
     # RL's length in updates (lean.train --stage rl or all; --updates overrides it).
     rl_updates: int = 1000
-    # RL's teacher term: the same cross-entropy with weight teacher_coefficient *
-    # teacher_decay ** k at RL update k (a reverse warm-up, as VPT's KL to the cloned
-    # policy), switched off for good once the win rate against the scripted agent (the
-    # league's tally, 0 until a game is played) reaches teacher_gate with at least
-    # teacher_gate_games games against it ended, or once the weight
-    # falls below teacher_cutoff.
-    teacher_coefficient: float = 0.5
-    teacher_decay: float = 0.95
-    teacher_gate: float = 0.45
-    # The gate needs evidence (2026-11-29, arm 3's RL: at update 0 the few league games that
-    # ended inside the first 512 ticks, short and decisive, read a win rate of 1.000 and
-    # tripped it at once): at least this many games against the scripted agent ended.
-    teacher_gate_games: int = 100
-    teacher_cutoff: float = 0.005
+    # RL has no teacher term (author 2026-11-29: removed; v2 had none in RL and did not
+    # collapse, and arm 3's RL, whose gate tripped at its first update, ran without it and is
+    # ahead of arm 1b). The BC stage keeps its cross-entropy (bc_coefficient).
 
     # Weight averages kept beside the live weights, never fed back into training
     # (lean.learn.weights): an EMA with this decay per update, and a uniform average of
