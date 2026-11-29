@@ -77,6 +77,11 @@ MEASURES = (
     "approximate_kl",
     "clip_fraction",
 )
+# Views per micro-batch of the target pass from the stored values (no network runs there):
+# fewer, larger chunks than the loss's micro-batches, so fewer host round trips (queue item
+# 29: 1,536 chunks of 2 views took 1.7-1.9 s an update on the laptop). GAE is per view; the
+# sums change only in their order of addition.
+STORED_TARGET_VIEWS = 128
 # The update's own tallies beside the measures.
 UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")
 # Power indices (lean.game.card: coast, dive, climb).
@@ -580,7 +585,11 @@ def update(
     )
     store.ready()
     orders = orders.cpu()
-    target_index = store.chain_index(size)
+    # The critic's target pass runs the network on micro-batches only when it recomputes the
+    # values (targets_every_epoch); from the stored values it takes larger chunks.
+    target_index = store.chain_index(
+        size if config.targets_every_epoch else max(size, STORED_TARGET_VIEWS)
+    )
     counts = store.counts()
     loss_names = store.observation_names + LOSS_NAMES
     # The teacher's record only in the BC stage (audit finding 6): in RL a zero record of its

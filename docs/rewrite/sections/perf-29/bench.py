@@ -70,11 +70,14 @@ def main() -> None:
     parser.add_argument("--label", default="")
     parser.add_argument("--out", default=None)
     parser.add_argument("--envs", type=int, default=None)
+    parser.add_argument("--micro", type=int, default=None, help="LearnConfig.micro_batch_views")
     arguments = parser.parse_args()
     os.makedirs(DATA, exist_ok=True)
 
     device = torch.device("cuda")
     config = LearnConfig(diagnostics_every=0)
+    if arguments.micro is not None:
+        config = dataclasses.replace(config, micro_batch_views=arguments.micro)
     envs = arguments.envs or config.environments
     game_config = game.GameConfig(training_spawn=True)
     generator = torch.Generator(device=device).manual_seed(train.GENERATOR_SEED_OFFSET)
@@ -94,6 +97,7 @@ def main() -> None:
         "fill": arguments.fill,
         "snapshots": stage.league.snapshots,
         "envs": envs,
+        "micro_batch_views": config.micro_batch_views,
         **machine(),
     }
     print(json.dumps(setting), flush=True)

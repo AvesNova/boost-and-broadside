@@ -251,6 +251,29 @@ def test_a_next_state_width_mismatch_raises():
         update(config, policy, make_optimiser(config, policy), rollout, generator=generator)
 
 
+def test_the_stored_target_pass_does_not_depend_on_its_chunks():
+    """The target pass from the stored values runs in larger chunks than the micro-batch
+    (training.STORED_TARGET_VIEWS): its advantages, targets and every tally must not depend on
+    the chunking (GAE is per view; the sums change only in their order)."""
+    from lean.learn.store import RolloutStore
+    from lean.learn.training import target_pass
+
+    config, game_config, policy, opponent, state, carry, generator = small(8)
+    rollout = collect(config, game_config, policy, opponent, state, carry, 12, generator)
+    store = RolloutStore.of(rollout)
+    results = []
+    for size in (1, 5, 64):
+        flags, sums, (critic, absolute) = target_pass(
+            config, policy, store, store.chain_index(size), None
+        )
+        results.append(
+            (store.advantage.clone(), store.target.clone(), flags, sums, critic, absolute)
+        )
+    for other in results[1:]:
+        for got, wanted in zip(other, results[0], strict=True):
+            assert torch.allclose(got.double(), wanted.double(), rtol=1e-6, atol=1e-6)
+
+
 def test_targets_once_per_update_equal_the_first_epochs_fresh_targets():
     """targets_every_epoch=False takes the values stored at collection; before any step they
     equal the critic's recomputed values, so both paths give the same first targets."""
