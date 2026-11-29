@@ -11,3 +11,31 @@ Rows in data/perf29/rows.jsonl.
   (reverted 7b9d9e7a, no gain at parity, Nov 23) were both measured before; re-measured here
   at today's shapes.
 - 23:45 baseline BC bench launched (3 updates).
+- 23:51 baseline BC (3 updates, update 0 the compile): steady collect 10.45 s, target pass
+  1.83 s, loss loop 104.9 s, 8,948 steps/s, peak 1.13 GiB (trainer's line). Power
+  performance, load 1.0-1.2.
+- 23:56 BC profile (torch.profiler): a learn micro-batch (2 views x 512 ticks) 16.97 ms wall,
+  16.41 ms of kernels: the learner is GPU-bound (97% busy), 6,144 micro-batches an update
+  (3,072 views: one segment). Biggest kernels: matmuls 4.3 ms, the MLPs' gelu backward 1.2 ms,
+  memory-efficient attention backward 1.0 ms, the linear scan 0.67 ms (backward 0.52 ms: one
+  thread per channel, 9 programs at 2,304 channels, 512 serial ticks). A collect tick: 19.9 ms
+  of kernels (BC), GPU-bound too.
+- 23:55 scan micro-bench: 512 x 2,304 forward 0.097 ms, backward 0.188 ms. Prototype
+  (tiles of 32 ticks combined by tl.associative_scan, 32 channels per program): 0.034 /
+  0.044 ms, errors 1e-6 (rounding).
+- 23:58 league tick at cap (12 snapshots, 16 slot calls of W 72): tick 38.6 ms of which the
+  league 18.7 ms; network_actions alone 17.2 ms, its host enqueue alone 16.6 ms: host-bound,
+  1.04 ms of host time per slot call (the GPU work of a 72-row step is far less).
+- 23:59 base RL bench at cap launched (base tree, 3 updates). Stacked league call written
+  (rollout.league_networks: vmap over the S stacked slots, one graph; pool.prepare stacks the
+  slot weights once per segment); CPU league tests pass (29).
+- 00:05 base RL at cap (12 snapshots, 16 slot calls): steady collect 18.1 s (19.4 / 16.8),
+  loss loop 104.6 s, 8,434 steps/s. Load 1.2-1.6.
+- 00:06 stacked league call (vmap): league 18.7 -> 12.5 ms a tick, host enqueue 16.6 ->
+  5.4 ms; now GPU-bound at 12.5 ms for 18 x 72 rows. Profile: the attention ran in float32
+  (fmha f32: autocast does not cast the attention's inputs under vmap, contracts.md's known
+  v2 note), 1.7 ms a call, plus casts.
+- 00:12 scan change, BC: loss loop 104.9 -> 100.4 s, 8,948 -> 9,325 steps/s (+4.2%);
+  committed 8f3147c0.
+- 00:14 attention inputs cast explicitly under autocast (policy.autocast_inputs; outside vmap
+  the values autocast passes); league tick re-measured.

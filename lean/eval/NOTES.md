@@ -95,7 +95,7 @@ ids, so network games from before it are not reused (scripted games are).
 
 The training league routes its games to its slots ("mixture-of-experts style",
 `lean/learn/NOTES.md`): `lean.model.agent.route_rows` gives each network the rows it plays, in
-order, padded to a width W; `routed_step` (the league's `slot_actions`) runs the network once
+order, padded to a width W; `routed_step` runs the network once
 on its W rows and writes back with a `where` over all rows. The runner routes the 2E seats (seat A of every
 environment, then seat B) the same way, with `route_rows` and `network_step`, but writes in
 place: each network gathers its seats' view, carry and offset, runs on W rows, and scatters

@@ -55,9 +55,10 @@ drain (the games RETIRED), the others free. If no slot is free for a new member 
 held or draining), level 1 closes a surplus slot of the most served member and loads the new
 one when it frees (`unhoused` counts such members; with the reserve it should stay 0).
 
-The tick: each network slot holding weights (loaded, closing or draining) runs once on W = C
-rows (one routing graph for every slot; free slots skipped); the merge takes S entries (a
-skipped slot's a zero filler no row reads); the scripted members' rows take the scripted call
+The tick: every network slot runs on W = C rows in one batched call over the S slots' stacked
+weights (lean.learn.rollout.league_networks; `prepare` stacks them once per segment, a free
+slot's a filler no row reads), routing and merge in the same graph; the scripted members'
+rows take the scripted call
 (lean.learn.rollout.scripted_rows). The shapes are fixed for the run, and the EMA is present
 from RL's first tick, so the routing compiles there once.
 
