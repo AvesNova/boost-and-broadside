@@ -64,7 +64,7 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     # absent from a smoke run's few ticks: their names from sums where every event happened.
     # The same for the league's dealt shares (a game dealt within the update).
     keys = logged[stage] | set(game_metrics([1.0] * GAME_WIDTH, 1.0 / 30.0))
-    keys |= {"league/dealt_share/yardstick"}
+    keys |= {"league/dealt_share/yardstick", "league/share_distance"}
     missing = []
     for section in wandb_views.sections_for(stage):
         for item in section.panels:

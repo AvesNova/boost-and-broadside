@@ -44,7 +44,7 @@ def test_compiled_collect_and_update_run_with_the_real_packages():
         team_size_maximum=2,
         minibatches=2,
         epochs=1,
-        league_capacity_factor=12.0,  # C = L: members placed by hand below
+        league_capacity_factor=18.0,  # C = L (S = 18 slots): members placed by hand below
     )
     game_config = game.GameConfig()
     policy = model.Policy(model.ModelConfig())
@@ -158,7 +158,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
     config = LearnConfig(
         team_size_minimum=2,
         team_size_maximum=2,
-        league_capacity_factor=7.5,
+        league_capacity_factor=11.25,
         compile_shapes="dynamic",  # compiled with dynamic=True below
     )
     game_config = game.GameConfig(training_spawn=True, clock_ticks=3)
@@ -169,7 +169,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
     add_snapshots(league, [policy, model.Policy(model.ModelConfig())], carry.member, carry.slot)
     carry = place(league, carry, [league.first_persona, EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1])
     league.prepare(4, carry.slot)
-    assert league.width == 3  # ceil(7.5 * 4 / 12)
+    assert league.width == 3  # ceil(11.25 * 4 / 18)
     slots = state.exists.shape[1]
     deals = draw_next_episodes(config, game_config, policy, opponent, 8, slots, None, "cpu")
     carry = dataclasses.replace(carry, next_episodes=deals)
@@ -189,15 +189,15 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
         state, carry, _ = second_half(
             config, game_config, policy, opponent, state, carry, decision, league_move, None
         )
-    rows = torch.bincount(carry.slot, minlength=league.slot_count + 1)
-    assert (rows[: league.slot_count] <= league.capacity).all() and rows[-1] == 0
+    rows = torch.bincount(carry.slot, minlength=league.entries)
+    assert (rows[: league.slot_count] <= league.capacity).all()
 
 
 def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
     """Under the static compile (training's: a recompile raises), the tick's graphs (act,
     advance, the routing, the merge) compile once at RL's start, where the league opens with
     the EMA and the personas, and serve every later table unchanged: snapshots joining (loads
-    into free slots), targets moving so that slots unload (drain) and members hold several
+    into free slots), targets moving so that the EMA holds several slots and then closes them
     slots (duplicates), a snapshot dropped by retention (its slots drain), the network slots
     run growing and shrinking; the scripted agent's call (one graph for the league and the
     self-play environments) through the teacher switching off (only the league call left)."""
@@ -206,7 +206,7 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
     config = LearnConfig(
         team_size_minimum=2,
         team_size_maximum=2,
-        league_capacity_factor=7.5,
+        league_capacity_factor=2.0,  # C = 2 of L = 8: a large share needs several slots
         snapshot_members=2,
         recent_snapshots=2,
     )
@@ -256,7 +256,7 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
     state, carry = ticks(state, carry, 3)  # RL's first tick: the EMA plays, nothing more joins
     steps = list(league.schedule.points(league.schedule.steps[-1] * 4))[:5]
     for index, step in enumerate(steps):
-        win = {SCRIPTED: 0.95, EMA: 0.95} if index % 2 else {FIRST_SNAPSHOT: 0.0}
+        win = {SCRIPTED: 0.95, EMA: 0.95} if index % 2 else {EMA: 0.0}
         for member, rate in win.items():
             league.games[member], league.wins[member] = 50.0, 50.0 * rate
         member = league.after_update(policy, averages, step - 1, step, carry.member, carry.slot)

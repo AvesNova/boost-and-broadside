@@ -7,7 +7,7 @@ spike found nothing to gain there).
 compiled collect or update, through lean.contract.compile_graph: "static" (a training run:
 every size fixed, a recompile is an error) or "dynamic" (duck sizing off: each graph compiles
 once for every team size, environment count and minibatch size). Static, every size is fixed,
-the league routing's too (its table width W and slot count K are fixed for the run,
+the league routing's too (its table width W and slot count S are fixed for the run,
 lean.learn.pool). Importing this module changes nothing.
 """
 

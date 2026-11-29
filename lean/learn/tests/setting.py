@@ -17,8 +17,8 @@ SMALL = dict(
     warmup_steps=1,
     self_play_share=0.5,
     # Every slot's capacity the whole league (C = L): the tests place members on rows by hand;
-    # level 2 has its own tests (test_league's slot draws).
-    league_capacity_factor=12.0,
+    # level 2 has its own tests (test_league's member draws).
+    league_capacity_factor=18.0,
     # No personas: the tests that want them name them (test_league's persona tests).
     league_personas=(),
 )
@@ -69,8 +69,15 @@ def loaded_slots(league: League, member: int) -> list[int]:
 
 def place(league: League, carry, members):
     """The carry with its league environments playing `members` (L,), each in its member's
-    first loaded slot."""
-    slots = torch.tensor([loaded_slots(league, int(member))[0] for member in members])
+    first loaded slot (a scripted member in its scripted entry)."""
+    slots = torch.tensor(
+        [
+            league.scripted_entry(int(member))
+            if bool(league.scripted[int(member)])
+            else loaded_slots(league, int(member))[0]
+            for member in members
+        ]
+    )
     return dataclasses.replace(carry, member=torch.as_tensor(members), slot=slots)
 
 

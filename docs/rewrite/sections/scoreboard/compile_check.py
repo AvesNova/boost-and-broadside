@@ -108,15 +108,16 @@ def run(game_settings: dict) -> float:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
-    # league_capacity_factor 12 (= league_slots): every slot's capacity is the whole league (C = L),
-    # so the members placed by hand below fit the table (the graphs are the same at any C).
+    # league_capacity_factor 18 (= the network slots, 14 + 4): every slot's capacity is the whole
+    # league (C = L), so the members placed by hand below fit the table (the graphs are the
+    # same at any C).
     config = dataclasses.replace(
         LearnConfig(),
         segments_per_update=1,
         segment_ticks=16,
         minibatches=2,
         epochs=1,
-        league_capacity_factor=12.0,
+        league_capacity_factor=18.0,
     )
     game_config = game.GameConfig(training_spawn=True, **game_settings)
     policy = model.Policy(model.ModelConfig.for_arena(game_config.arena_radius)).to(device)
@@ -151,12 +152,17 @@ def run(game_settings: dict) -> float:
     for index in range(2):
         step = league.schedule.points(10**12)[index]
         league.after_update(policy, averages, step - 1, step, carry.member, carry.slot)
-    # Every loaded slot plays some league games (the yardstick, personas, averages, snapshots).
+    # Every loaded network slot and scripted entry plays some league games (the yardstick,
+    # personas, averages, snapshots).
     loaded = [slot for slot, state in enumerate(league.slot_state) if state == "loaded"]
-    slot = torch.tensor(loaded, device=device)[
-        torch.arange(carry.member.shape[0], device=device) % len(loaded)
-    ]
-    carry = dataclasses.replace(carry, member=league.slot_member[slot], slot=slot)
+    holders = [league.slot_holder[slot] for slot in loaded]
+    scripted_members = [0, *range(league.first_persona, league.members)]
+    loaded += [league.scripted_entry(member) for member in scripted_members]
+    holders += scripted_members
+    pick = torch.arange(carry.member.shape[0], device=device) % len(loaded)
+    slot = torch.tensor(loaded, device=device)[pick]
+    member = torch.tensor(holders, device=device)[pick]
+    carry = dataclasses.replace(carry, member=member, slot=slot)
     state, carry = segment(state, carry)  # RL: the routing graph plays the networks
     learn_update(
         config, policy, optimiser, store, teacher_weight=0.5, generator=generator, compiled=True

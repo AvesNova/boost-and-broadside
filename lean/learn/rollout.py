@@ -85,8 +85,9 @@ class Opponent:
 
     The first round(LearnConfig.self_play_share * E) environments are self-play: the live
     policy flies both teams and both teams' rows train. The rest are league games: the live
-    policy against the member held by one slot of `league` (lean.learn.pool.League), the slot
-    drawn per environment at every reset (level 2); only the live side trains. Member 0 is
+    policy against a member of `league` (lean.learn.pool.League), drawn per environment at
+    every reset by the target shares (level 2) and played by one of its slots; only the live
+    side trains. Member 0 is
     the yardstick scripted agent (personas at LearnConfig.persona_spread); the league's
     scripted personas play through the same scripted call with per-row parameters
     (scripted_rows). Without a league every league game is against the scripted agent and
@@ -130,8 +131,9 @@ class CollectCarry:
     # (L,) long, the league member each league environment plays this episode (pool.RETIRED:
     # one that has left the league, its game finishing in its draining slot, not tallied).
     member: Tensor
-    # (L,) long, the league slot playing it (lean.learn.pool: a network's weights or a
-    # scripted agent's parameters; League.overflow the overflow slot); -1 without a league
+    # (L,) long, the league slot entry playing it (lean.learn.pool: a network slot's weights,
+    # rerouted every tick among its member's slots, or a scripted member's entry); -1
+    # without a league
     slot: Tensor
     learner_team: Tensor  # (E,) long
     persona: (
@@ -474,9 +476,9 @@ def merge_league(
     carries: list[Tensor],
     network: Tensor,
 ) -> LeagueMove:
-    """The league side's move from the slots' outputs (slot_actions, all K + R in slot order,
+    """The league side's move from the slots' outputs (slot_actions, all S in slot order,
     a skipped slot's a filler no row reads, NetworkTable): each league environment whose slot
-    plays a network (`network` (K + R + 1,) bool, League.slot_network) takes its slot's action
+    plays a network (`network` (entries,) bool, League.slot_network) takes its slot's action
     and carry (lean.model.agent.merge_routed), the others (scripted slots: the yardstick and
     the personas) the scripted agent's action `scripted_action` (L, N, 3), computed with their
     rows' parameters (scripted_rows), and their carry. One pass over the league environments."""
@@ -498,7 +500,7 @@ def network_actions(
     """The league side's move: each slot of the league's network table (League.prepare: the
     slots holding weights) runs on its own environments (`step`: slot_actions or its compiled
     form), one call per listed slot, the same calls every tick of a segment; then `merge`
-    (merge_league or its compiled form) puts the moves back from K entries, the unlisted
+    (merge_league or its compiled form) puts the moves back from S entries, the unlisted
     slots' the table's zero fillers (made at the segment's first tick, shaped as a slot's
     output), so the merge's shapes never change."""
     table = league.table
