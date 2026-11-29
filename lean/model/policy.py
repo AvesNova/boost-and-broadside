@@ -29,7 +29,7 @@ from lean.model.geometry import (
     support_table,
 )
 from lean.model.position import Rotary, make_position_code
-from lean.model.priors import column_log_prior, log_prior, value_log_prior
+from lean.model.priors import column_log_prior, log_prior
 from lean.model.temporal import Temporal
 from lean.model.value import buffered_centres, hl_gauss_targets
 
@@ -639,18 +639,21 @@ class Policy(nn.Module):
     def initialise_priors(self) -> None:
         """Every categorical head's output bias at the log of its target's measured marginal
         (Lin et al. 2017's prior bias; lean.model.priors), the last weights staying small
-        (orthogonal, gain 0.01): the value levels, the next-state columns, the damage and the
-        map edge here, the pairs in PairHead; the hit and incoming-hit heads at their measured
-        class shares. A support without a recorded marginal keeps the bias 0 (uniform). The
-        policy head keeps bias 0 (the PPO practice: a near-uniform policy, Andrychowicz et al.
-        2021)."""
+        (orthogonal, gain 0.01): the next-state columns, the damage and the map edge here, the
+        pairs in PairHead; the hit and incoming-hit heads at their measured class shares. A
+        support without a recorded marginal keeps the bias 0 (uniform). The policy head keeps
+        bias 0 (the PPO practice: a near-uniform policy, Andrychowicz et al. 2021).
+
+        The critic's levels keep bias 0 (uniform, author 2026-11-29): a head's prior should be
+        the marginal of the targets it trains on, and a level's targets are bootstrapped
+        lambda-returns, not the finished-game returns the calibration measured. A fresh critic
+        predicts one distribution everywhere, so the first targets land near its own mean; the
+        outcome level's measured marginal (mass near +-10, little near its mean +0.97) started
+        arm 3's BC at 8.6 nats against uniform's ln 63 = 4.14. Uniform (maximum entropy) is the
+        principled start for a bootstrapped target whose marginal cannot be known before
+        training."""
         config = self.config
         with torch.no_grad():
-            value_bias = self.heads.lasts[1].bias.view(config.value_levels, config.value_bins)
-            for level, name in enumerate(config.value_level_names):
-                prior = value_log_prior(name, config.value_bins)
-                if prior is not None:
-                    value_bias[level].copy_(prior)
             next_bias = self.auxiliary_heads.lasts[0].bias.view(
                 config.next_state_size, config.next_state_bins
             )

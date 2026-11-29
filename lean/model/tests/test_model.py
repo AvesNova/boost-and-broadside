@@ -21,7 +21,7 @@ from lean.model.policy import (
     next_state_target,
 )
 from lean.model.position import ColourCode, FourierCode, GridCellCode, Rotary, make_position_code
-from lean.model.priors import column_log_prior, log_prior, value_log_prior
+from lean.model.priors import column_log_prior, log_prior
 from lean.model.scan import linear_scan
 from lean.model.temporal import Temporal
 from lean.model.value import symexp, symlog
@@ -779,9 +779,7 @@ def test_heads_start_small_with_the_measured_priors():
     blocks(policy.heads.lasts[0], JOINT)
     assert (policy.heads.lasts[0].bias == 0).all()
     blocks(policy.heads.lasts[1], config.value_levels * config.value_bins)  # one matrix
-    value_bias = policy.heads.lasts[1].bias.view(config.value_levels, config.value_bins)
-    for level, name in enumerate(config.value_level_names):
-        assert torch.allclose(value_bias[level], value_log_prior(name, config.value_bins))
+    assert (policy.heads.lasts[1].bias == 0).all()  # the critic's levels start uniform
     blocks(policy.auxiliary_heads.lasts[0], config.next_state_size * config.next_state_bins)
     next_bias = policy.auxiliary_heads.lasts[0].bias.view(
         config.next_state_size, config.next_state_bins
@@ -823,7 +821,7 @@ def test_heads_start_small_with_the_measured_priors():
     entropy = -(log_probability.exp() * log_probability).sum(-1)
     assert (entropy > math.log(JOINT) - 0.01).all()
     for logits, bias in (
-        (outputs.value_logits, value_bias),
+        (outputs.value_logits, policy.heads.lasts[1].bias.view(config.value_levels, -1)),
         (outputs.next_state, next_bias),
         (outputs.damage, policy.auxiliary_heads.lasts[3].bias),
     ):

@@ -70,19 +70,3 @@ def column_log_prior(column) -> Tensor | None:
         column.knee,
         column.circular,
     )
-
-
-def value_log_prior(level: str, bins: int) -> Tensor | None:
-    """The prior of a critic level ("value/<level>") at `bins` bins. The level's range and knee
-    are the learner's (lean.learn.LearnConfig), which the model does not see: lean.train checks
-    them against the record (`value_prior_matches`) and keeps a uniform bias where they
-    differ."""
-    record = records().get(f"value/{level}")
-    if record is None or record["bins"] != bins:
-        return None
-    return log_prior(f"value/{level}", bins, record["low"], record["high"], record["knee"], False)
-
-
-def value_prior_matches(level: str, bins: int, low: float, high: float, knee: float) -> bool:
-    """Whether the recorded marginal of a critic level was measured on this support."""
-    return log_prior(f"value/{level}", bins, low, high, knee) is not None

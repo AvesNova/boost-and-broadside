@@ -64,9 +64,12 @@ the whole loop is in `lean/learn/NOTES.md`.
 - **Initialisation:** recurrentgemma's rule for all six residual blocks (input projections
   N(0, 1/fan_in), outputs N(0, s/fan_in) with s = 2/6, RG-LRU decay a^8 uniform in
   [0.9, 0.999]); heads' last layers orthogonal 0.01 (per column block); the policy head's
-  bias 0, every categorical head's bias at the log of its target's measured marginal
+  bias 0, every categorical head on an observed target at the log of its measured marginal
   (queue item 25, Lin et al. 2017's prior bias: `priors.py`, `priors.json`), the hit and
-  incoming-hit heads' at their measured class shares.
+  incoming-hit heads' at their measured class shares. The critic's levels start uniform
+  (bias 0, author 2026-11-29): their targets are bootstrapped lambda-returns, whose marginal
+  is not the measured finished-game one; the outcome level's measured marginal started arm
+  3's BC at 8.6 nats against uniform's 4.14 (`Policy.initialise_priors`).
 - **Rotary** (`position.Rotary`): ten bands, periods 64 m x 2^k (the coarsest, 32.8 km, is the
   first above twice the 8.4 km map diameter, so it alone tells apart every separation), band k
   turned k x 55.62 degrees (an irrational share of 90), heading harmonics 1 and 2; 22 of each

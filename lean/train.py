@@ -85,7 +85,6 @@ from lean.learn import (
 )
 from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
-from lean.model import priors
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -631,26 +630,6 @@ def print_gradients(stage: str, index: int, metrics: dict) -> None:
     print(f"{stage} update {index} gradients_json {json.dumps(everything)}", flush=True)
 
 
-def keep_value_priors(config: LearnConfig, policy) -> None:
-    """A fresh critic's level biases start at the recorded marginals (lean.model.priors) only
-    where the learner's support is the one they were measured on: elsewhere they go back to 0
-    (uniform), with a note."""
-    bins = policy.config.value_bins
-    bias = policy.heads.lasts[1].bias.view(policy.config.value_levels, bins)
-    supports = zip(
-        config.level_names,
-        config.per_level(config.value_low),
-        config.per_level(config.value_high),
-        config.per_level(config.value_knee),
-        strict=True,
-    )
-    for level, (name, low, high, knee) in enumerate(supports):
-        if not priors.value_prior_matches(name, bins, low, high, knee):
-            with torch.no_grad():
-                bias[level].zero_()
-            print(f"value prior: {name}'s support differs from the recorded one, uniform start")
-
-
 def latest_checkpoint(path: Path) -> Path:
     """`path` itself, or the latest checkpoint under path/checkpoints (RL after BC, then by "
     "steps)."""
@@ -822,8 +801,6 @@ def main() -> None:
         game_config.arena_radius, value_level_names=config.level_names
     )
     policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
-    if resumed is None and plan["start"] is None:
-        keep_value_priors(config, policy)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
     planned = {"bc": plan["bc_updates"], "rl": plan["updates"]}
     if resumed is not None:
