@@ -40,3 +40,4 @@
   pair = conj(R_s u) * (R_f v), real and imaginary parts, then RMSNorm, GELU, last) 267 m
   (|d|<500 191, inside 303, far 276). The trunk knows the field geometry in its own relative
   (rotary) frame; the head's field path reads it in a frame the trunk does not keep. Cause found.
+- 18:12 Findings written (fields-26.md); scripts and logs in fields-26/. Waiting on E5 (ETA 18:40, worst 18:50).
