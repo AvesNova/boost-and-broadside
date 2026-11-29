@@ -263,9 +263,9 @@ def test_targets_once_per_update_equal_the_first_epochs_fresh_targets():
     rollout = collect(config, game_config, policy, opponent, state, carry, 8, generator)
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), 4)
-    stored_flags, stored_sums = target_pass(config, policy, store, index, None)
+    stored_flags, stored_sums, _ = target_pass(config, policy, store, index, None)
     stored = store.advantage.clone(), store.target.clone()
-    fresh_flags, fresh_sums = target_pass(config, policy, store, index)
+    fresh_flags, fresh_sums, _ = target_pass(config, policy, store, index)
     # The policy's step (stored) and sequence (recomputed) agree within float32 rounding of the
     # model.
     assert torch.allclose(stored[0], store.advantage, atol=1e-3) and torch.allclose(

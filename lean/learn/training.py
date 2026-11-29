@@ -2,13 +2,26 @@
 teacher term (RL), or behaviour cloning of the teacher's full distribution (the BC stage)."""
 
 import math
+import time
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
 
-from lean.contract import JOINT
+from lean.contract import JOINT, STICKS
 from lean.learn.config import LearnConfig, learning_rate
+from lean.learn.diagnostics import (
+    critic_metrics,
+    critic_sums,
+    diagnose,
+    factor_measures,
+    group_norms,
+    hit_measures,
+    masked_mean_vector,
+    next_state_errors,
+    parameter_groups,
+    teacher_measures,
+)
 from lean.learn.geometry import draw_keys, geometry_losses, observed_rows, pair_query
 from lean.learn.returns import (
     ValueSupport,
@@ -59,6 +72,26 @@ MEASURES = (
     "approximate_kl",
     "clip_fraction",
 )
+# The update's own tallies beside the measures.
+UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")
+# Power indices (lean.game.card: coast, dive, climb).
+POWER_NAMES = ("coast", "dive", "climb")
+
+
+def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | None:
+    """The labels of a vector measure's entries (its metric names are `<name>/<label>`), None
+    for a scalar one."""
+    if name == "critic/value_loss":
+        return tuple(config.level_names)
+    if name == "heads/next_state":
+        return tuple(column.name for column in policy.config.next_state_columns)
+    if name == "heads/pair":
+        return tuple(column.name for column in policy.config.pair_columns)
+    if name == "policy/usage/stick":
+        return tuple(str(index) for index in range(STICKS))
+    if name == "policy/usage/power":
+        return POWER_NAMES
+    return None
 
 
 def to_device(tensor: Tensor, device) -> Tensor:
@@ -177,6 +210,7 @@ def minibatch_loss(
     denominators: Tensor,
     support: ValueSupport | None = None,
     parts: bool = False,
+    errors: bool = False,
 ) -> tuple[Tensor, dict[str, Tensor]] | tuple[Tensor, dict[str, Tensor], dict[str, Tensor]]:
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
@@ -194,7 +228,15 @@ def minibatch_loss(
     compiled) also returns the loss's weighted terms, with their graphs, summing to the loss:
     surrogate, teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus,
     negative), value_<level>, next_state_<column>, hit and with the geometry heads
-    pair_<column>, field and edge."""
+    pair_<column>, field and edge. `errors` (the diagnostics pass, lean.learn.diagnostics;
+    never compiled) adds the heads' errors in game units to the measures.
+
+    The measures beyond the loss terms (logging-22; extra reductions, none written back):
+    the policy's per factor (diagnostics.factor_measures), the teacher's
+    (diagnostics.teacher_measures: meaningful only when the teacher's record is read), the
+    hit head's predicted against realised shares, and three vectors: `critic/value_loss`
+    (LEVELS,), `heads/next_state` (NEXT_STATE,) and `heads/pair` (pair columns,; zeros
+    without the geometry heads), each in nats as their term."""
     own = observation.own
     observed = observed_rows(observation)
     own_count, next_count, labelled_count = denominators[:3].clamp(min=1.0).unbind()
@@ -227,6 +269,9 @@ def minibatch_loss(
     teacher_own = own.gather(-1, slots)
     teacher_cross, teacher_entropy = teacher_cross_entropy(log_own, teacher_joint(teacher))
     bc = masked_sum(teacher_cross, teacher_own) / own_count
+    with torch.no_grad():
+        extra = factor_measures(log_policy, action, own, own_count, log_ratio, config.clip)
+        extra.update(teacher_measures(log_own, teacher, teacher_own, own_count))
 
     if support is None:
         support = value_support(config, value_logits.shape[-1], value_logits.device)
@@ -235,6 +280,7 @@ def minibatch_loss(
     )
     cross_entropy = -(target_distribution * torch.log_softmax(value_logits, -1)).sum(-1)
     value_loss = masked_sum(cross_entropy, own) / (own_count * cross_entropy.shape[-1])
+    extra["critic/value_loss"] = masked_mean_vector(cross_entropy.detach(), own, own_count)
 
     if next_state.shape[:-1] != next_target.shape:
         raise ValueError(
@@ -247,13 +293,21 @@ def minibatch_loss(
     next_state_loss = masked_sum(next_cross_entropy, next_valid) / (
         next_count * next_cross_entropy.shape[-1]
     )
+    extra["heads/next_state"] = masked_mean_vector(
+        next_cross_entropy.detach(), next_valid, next_count
+    )
 
-    hit, _ = hit_loss(hit_logits, hit_label, observed, labelled_count)
+    hit, labelled = hit_loss(hit_logits, hit_label, observed, labelled_count)
+    with torch.no_grad():
+        extra.update(hit_measures(hit_logits, hit_label, labelled, labelled_count))
+    if errors:
+        extra.update(next_state_errors(policy, next_state, next_target, next_valid, next_count))
 
     pair = field = edge = torch.zeros((), device=logits.device)
     pair_columns = []
+    extra["heads/pair"] = torch.zeros(len(policy.config.pair_columns), device=logits.device)
     if geometry_heads:
-        pair, field, edge, *by_column = geometry_losses(
+        pair, field, edge, pair_columns, *error_measures = geometry_losses(
             policy,
             outputs,
             observation,
@@ -262,9 +316,13 @@ def minibatch_loss(
             ships,
             field_sample,
             denominators[3:],
-            by_column=parts,
+            by_column=True,
+            errors=errors,
         )
-        pair_columns = by_column[0] if by_column else []
+        # nats per column (the parts sum to the pair loss, a mean over the columns)
+        extra["heads/pair"] = torch.stack(pair_columns).detach() * len(pair_columns)
+        if errors:
+            extra.update(error_measures[0])
 
     loss = (
         surrogate_weight * surrogate
@@ -293,6 +351,7 @@ def minibatch_loss(
             "approximate_kl": masked_sum(ratio - 1.0 - log_ratio, own) / own_count,
             "clip_fraction": masked_sum(((ratio - 1.0).abs() > config.clip).float(), own)
             / own_count,
+            **extra,
         }
     measures = {name: measure.detach() for name, measure in measures.items()}
     if not parts:
@@ -331,15 +390,17 @@ def target_pass(
     segments chained in time (returns.join_segments: the value after a segment's last tick
     is the next segment's first value), bootstrapped only after the last segment from the
     value stored at collection; an episode end cuts as anywhere else.
-    Returns, on the device, the targets' range measures, usage_flags (4, LEVELS), and the
-    advantages' tallies before scaling (returns.advantage_sums, for each level's share)."""
+    Returns, on the device, the targets' range measures, usage_flags (4, LEVELS), the
+    advantages' tallies before scaling (returns.advantage_sums, for each level's share), and
+    the critic's sums (lean.learn.diagnostics.critic_sums of the values used against the
+    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling."""
     levels = len(config.level_names)
     advantage, target = store.targets(levels)
     support = value_support(config, policy.config.bins, store.device)
     discounts = to_device(torch.tensor(config.per_level(config.discounts)), store.device)
     lambdas = to_device(torch.tensor(config.per_level(config.gae_lambdas)), store.device)
     names = store.observation_names + TARGET_NAMES if values is not None else STORED_TARGET_NAMES
-    counts = paid = sums = None
+    counts = paid = sums = critic = advantage_absolute = None
     for batch in store.batches(names, index):
         views = batch["views"]
         if values is not None:
@@ -372,12 +433,21 @@ def target_pass(
             advantage_sums(advantages, batch["own"]),
         )
         pays = (batch["reward"] != 0).flatten(0, -2).any(0)
+        own = batch["own"]
+        fit = critic_sums(value, targets, own, centres, support.knees)
+        absolute = torch.stack(
+            [
+                (advantages.sum(-1).abs() * own).sum().double(),
+                own.sum().double(),
+            ]
+        )
         if counts is None:
-            counts, paid, sums = tally, pays, part
+            counts, paid, sums, critic, advantage_absolute = tally, pays, part, fit, absolute
         else:
             counts, paid, sums = counts + tally, paid | pays, sums + part
+            critic, advantage_absolute = critic + fit, advantage_absolute + absolute
     advantage.copy_(normalise_advantages(advantage, store.resident["own"]))
-    return usage_flags(counts, paid, config), sums
+    return usage_flags(counts, paid, config), sums, (critic, advantage_absolute)
 
 
 def loss_inputs(
@@ -432,6 +502,7 @@ def update(
     generator=None,
     compiled: bool = False,
     gradients: bool = False,
+    diagnose_heads: bool = False,
 ) -> dict[str, float]:
     """One update on the views of `data` (a RolloutStore, or one collected Rollout). Returns
     means over all minibatches as floats.
@@ -444,7 +515,16 @@ def update(
     bc_coefficient, the other terms as in RL, the entropy bonus included (author
     2026-11-24, on for the whole run; the critics learn the stage's own returns).
     `gradients` adds the gradient decomposition's measures (lean.learn.gradients, on the
-    first minibatch before its step; eager, the training's results unchanged).
+    first minibatch before its step; eager, the training's results unchanged);
+    `diagnose_heads` the diagnostics pass's (lean.learn.diagnostics.diagnose: the heads' errors
+    in game units, representation health; the same way). Every update also returns the
+    logging-22 measures (docs/rewrite/sections/logging-22.md): minibatch_loss's beyond the
+    terms (vectors as `<name>/<label>`, vector_labels), the critic's from the target pass
+    (diagnostics.critic_metrics, the values at collection: out of sample), the optimiser's
+    (`optimiser/clip_share` of the steps taken, `optimiser/gradient_norm_max`,
+    `optimiser/parameter_norm/<group>` after the update and `optimiser/update_ratio/<group>`
+    = |w_after - w_before| / |w_before| per top-level module) and `policy/kl_first` (the
+    approximate KL of the first minibatch, before any step: the behaviour-learner mismatch).
 
     Every term is a mean over its valid tokens in the minibatch: the learner's living ships (`own`)
     for surrogate, entropy, bc and value (value also averaged over the levels that train,
@@ -530,23 +610,27 @@ def update(
             device=device,
         )
 
-    totals = {
-        name: torch.zeros((), device=device)
-        for name in MEASURES + ("gradient_norm", "skipped_steps", "hit_labelled")
-    }
+    totals: dict[str, Tensor] = {name: torch.zeros((), device=device) for name in UPDATE_TOTALS}
+    gradient_norm_max = torch.zeros((), device=device)
+    kl_first = torch.zeros((), device=device)
     epoch_kl = torch.zeros(config.epochs, device=device)
     epoch_steps = []
-    usage, shares = [], []
+    usage, shares, critic = [], [], None
     steps = 0
     rate = learning_rate(config, step_index)
+    groups = parameter_groups(policy)
+    before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
+    diagnostics = {}
     for epoch in range(config.epochs):
         if config.targets_every_epoch or epoch == 0:
-            flags, sums = target_pass(
+            flags, sums, critic_part = target_pass(
                 config, policy, store, target_index, values if config.targets_every_epoch else None
             )
             share, deviation = advantage_shares(sums)
             usage.append(flags)
             shares.append(torch.cat([share, deviation[None]]))
+            if critic is None:  # the first epoch's: the values at collection, out of sample
+                critic, advantage_absolute = critic_part
         else:
             usage.append(usage[-1])
             shares.append(shares[-1])
@@ -567,6 +651,21 @@ def update(
                 support,
                 cloning,
             )
+        if diagnose_heads and epoch == 0:
+            began = time.perf_counter()
+            diagnostics = diagnose(
+                config,
+                policy,
+                store,
+                index,
+                owners,
+                counts,
+                loss_names,
+                blank_teacher,
+                weights,
+                support,
+            )
+            diagnostics["perf/diagnostics_seconds"] = time.perf_counter() - began
         index_device = to_device(index, device)
         epoch_steps.append(len(set(owners)))
         for row, batch in enumerate(store.batches(loss_names, index)):
@@ -590,8 +689,10 @@ def update(
             )
             loss.backward()
             for name, measure in measures.items():
-                totals[name] += measure
+                totals[name] = totals[name] + measure if name in totals else measure.clone()
             epoch_kl[epoch] += measures["approximate_kl"]
+            if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
+                kl_first += measures["approximate_kl"]
             if last:
                 rate = learning_rate(config, step_index + steps)
                 for group in optimiser.param_groups:
@@ -605,28 +706,54 @@ def update(
                 optimiser.zero_grad(set_to_none=True)
                 totals["gradient_norm"] += torch.where(finite, norm, 0.0)
                 totals["skipped_steps"] += (~finite).float()
+                totals["clipped_steps"] += (finite & (norm > config.gradient_clip)).float()
+                gradient_norm_max = torch.maximum(gradient_norm_max, torch.where(finite, norm, 0.0))
                 totals["hit_labelled"] += denominators[2] / denominators[3].clamp(min=1.0)
                 steps += 1
     optimiser.found_inf = None
 
+    # The update's size per module group (one copy of the weights, a few kernels).
+    moved = {
+        name: [p.detach() - old for p, old in zip(groups[name], olds, strict=True)]
+        for name, olds in before.items()
+    }
+    parameter_norms = group_norms({name: list(members) for name, members in groups.items()})
+    before_norms, moved_norms = group_norms(before), group_norms(moved)
+    del before, moved
+
     names = list(totals)
     levels = len(config.level_names)
-    read = torch.cat(
-        [
-            torch.stack([totals[name] for name in names]),
-            torch.stack(usage).mean(0).flatten(),
-            torch.stack(shares).mean(0),
-            epoch_kl / torch.tensor(epoch_steps, device=device).clamp(min=1),
-        ]
-    ).tolist()
-    metrics = {
-        name: total / max(1, steps) for name, total in zip(names, read[: len(names)], strict=True)
-    }
-    metrics["skipped_steps"] = read[names.index("skipped_steps")]
-    metrics["gradient_norm"] = read[names.index("gradient_norm")] / max(
-        1, steps - metrics["skipped_steps"]
+    pieces = [totals[name].reshape(-1) for name in names]
+    extras = [
+        torch.stack(usage).mean(0).flatten(),
+        torch.stack(shares).mean(0),
+        epoch_kl / torch.tensor(epoch_steps, device=device).clamp(min=1),
+        torch.stack([gradient_norm_max, kl_first]),
+        parameter_norms,
+        moved_norms / before_norms.clamp(min=1e-30),
+        advantage_absolute,
+        critic.reshape(-1),
+    ]
+    # One host read for everything, in float64 (the critic's moments are float64 sums).
+    read = torch.cat([piece.double() for piece in pieces + extras]).tolist()
+    metrics = {}
+    position = 0
+    for name, piece in zip(names, pieces, strict=True):
+        values = read[position : position + piece.numel()]
+        position += piece.numel()
+        labels = vector_labels(name, config, policy)
+        if labels is None:
+            metrics[name] = values[0] / max(1, steps)
+        else:
+            for label, value in zip(labels, values, strict=True):
+                metrics[f"{name}/{label}"] = value / max(1, steps)
+    metrics["skipped_steps"] = metrics["skipped_steps"] * max(1, steps)
+    metrics["gradient_norm"] = (
+        metrics["gradient_norm"] * max(1, steps) / max(1, steps - metrics["skipped_steps"])
     )
-    position = len(names)
+    metrics["optimiser/clip_share"] = (
+        metrics.pop("clipped_steps") * max(1, steps) / max(1, steps - metrics["skipped_steps"])
+    )
     rows = [read[position + row * levels : position + (row + 1) * levels] for row in range(4)]
     metrics.update(usage_metrics(rows, config.level_names))
     position += 4 * levels
@@ -634,14 +761,38 @@ def update(
         metrics[f"advantage_share_{name}"] = read[position + level]
     metrics["advantage_std"] = read[position + levels]
     position += levels + 1
-    kl = read[position:]
+    kl = read[position : position + config.epochs]
+    position += config.epochs
     for epoch, value in enumerate(kl):
         metrics[f"approximate_kl_epoch_{epoch}"] = value
     metrics["kl_warning"] = float(max(kl) > config.kl_warning)
+    metrics["optimiser/gradient_norm_max"], metrics["policy/kl_first"] = read[
+        position : position + 2
+    ]
+    position += 2
+    for name in groups:
+        metrics[f"optimiser/parameter_norm/{name}"] = read[position]
+        metrics[f"optimiser/update_ratio/{name}"] = read[position + len(groups)]
+        position += 1
+    position += len(groups)
+    metrics["critic/advantage_mean_absolute"] = read[position] / max(1.0, read[position + 1])
+    position += 2
+    width = critic.shape[-1]
+    critic_rows = [
+        read[position + row * width : position + (row + 1) * width] for row in range(levels)
+    ]
+    metrics.update(critic_metrics(critic_rows, config.level_names))
     metrics["entropy_fraction"] = metrics["entropy"] / math.log(JOINT)
     metrics["teacher_weight"] = config.bc_coefficient if cloning else teacher_weight
     metrics["learning_rate"] = rate
     metrics["adam_steps"] = steps
+    if blank_teacher is not None:  # no record read: the teacher's measures are of zeros
+        metrics = {name: value for name, value in metrics.items() if not name.startswith("bc/")}
+    if not policy.config.geometry_heads:
+        metrics = {
+            name: value for name, value in metrics.items() if not name.startswith("heads/pair/")
+        }
     if gradients:
         metrics.update(diagnosis)
+    metrics.update(diagnostics)
     return metrics

@@ -139,6 +139,13 @@ class LearnConfig:
     # minibatch, eager; 0 (the default) never. A diagnostic: the training's results are the
     # same with it on.
     gradient_diagnostics_every: int = 0
+    # The diagnostics pass (lean.learn.diagnostics.diagnose: the heads' errors in game units,
+    # the trunk's effective rank, dormant share and activation RMS) on every this many updates
+    # of a stage (from its first), on the first `diagnostics_views` views of the first
+    # minibatch, eager, no backward; 0 never. A diagnostic: the training's results are the
+    # same with it on (logging-22).
+    diagnostics_every: int = 16
+    diagnostics_views: int = 64
 
     # The BC stage (lean.train --stage bc): the student plays its own games (the same
     # rollouts as RL, the league holding only the scripted agent) and every head learns:

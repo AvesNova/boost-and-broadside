@@ -61,6 +61,7 @@ import dataclasses
 import json
 import os
 import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -82,6 +83,7 @@ from lean.learn import (
     start,
     update,
 )
+from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -94,6 +96,9 @@ SHOWN = (
     "value",
     "next_state",
     "hit",
+    "pair",
+    "field",
+    "edge",
     "hit_labelled",
     "entropy",
     "entropy_fraction",
@@ -104,6 +109,39 @@ SHOWN = (
     "advantage_std",
     "learning_rate",
 )
+# The update's second line ("detail"): the critic, the policy's factors, the optimiser, the
+# training games and the time split (logging-22), each shown when present.
+DETAIL = (
+    "critic/explained_variance/damage",
+    "critic/explained_variance/kill_death",
+    "critic/explained_variance/outcome",
+    "critic/calibration_error/outcome",
+    "policy/entropy/flight",
+    "policy/entropy/fire",
+    "policy/fire_probability",
+    "bc/kl/flight",
+    "bc/kl/fire",
+    "bc/agreement/fire",
+    "bc/agreement/flight",
+    "policy/kl_first",
+    "optimiser/clip_share",
+    "optimiser/update_ratio/blocks",
+    "game/shots_per_ship_minute",
+    "game/hits_per_shot",
+    "game/tail_share",
+    "game/deaths_per_ship_minute",
+    "game/death_cause/collision",
+    "game/death_cause/zone",
+    "game/length_seconds/league",
+    "game/opponent/shots_per_ship_minute",
+    "game/opponent/hits_per_shot",
+    "perf/collect_seconds",
+    "perf/learn_seconds",
+    "perf/gpu_temperature_c",
+    "perf/gpu_clock_mhz",
+)
+# Updates of a stage before the explained-variance warning (EV below 0 on a level) is printed.
+EXPLAINED_VARIANCE_GRACE = 8
 CHECKPOINTS = "checkpoints"
 # The explicit generator's seed less the default generators' (a large prime: no nearby
 # --seed of another run replays this run's other stream).
@@ -290,9 +328,13 @@ def run_stage(
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     envs = stage.state.exists.shape[0]
+    previous_dealt = league.dealt.tolist()
+    peak_so_far = 0.0
     while stage.index < stage.updates:
         index = stage.index
         began = time.perf_counter()
+        timing = CollectTiming(device)
+        game_sums = None
         # The scripted teacher runs and is recorded only while its term can weigh (BC; RL
         # until the term is off for good): then only the league's scripted games need it.
         teacher = stage.name == "bc" or not stage.teacher.off
@@ -314,7 +356,9 @@ def run_stage(
                 teacher=teacher,
             )
             stage.state, stage.carry = rollout.state, rollout.carry
+            game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
         del rollout
+        timing.collected()
         update_steps = envs * ticks * config.segments_per_update
         before = stage.steps
         stage.steps += update_steps
@@ -333,8 +377,11 @@ def run_stage(
             generator=generator,
             compiled=compiled,
             gradients=every > 0 and index % every == 0,
+            diagnose_heads=config.diagnostics_every > 0 and index % config.diagnostics_every == 0,
             **options,
         )
+        # The host reads below come after the update's own (no wait in the hot path).
+        metrics.update(game_metrics(game_sums.tolist(), game_config.tick_length))
         stage.adam_steps += metrics["adam_steps"]
         stage.averages.update(policy, stage.adam_steps)
         if stage.name == "rl":
@@ -343,7 +390,15 @@ def run_stage(
             )
             stage.carry = dataclasses.replace(stage.carry, member=member)
         stage.index += 1
-        rate = update_steps / (time.perf_counter() - began)
+        elapsed = time.perf_counter() - began
+        rate = update_steps / elapsed
+        collect_seconds = timing.collect_seconds(began)
+        metrics["perf/update_seconds"] = elapsed
+        metrics["perf/collect_seconds"] = collect_seconds
+        metrics["perf/learn_seconds"] = elapsed - collect_seconds
+        metrics.update(league.metrics(previous_dealt))
+        previous_dealt = league.dealt.tolist()
+        metrics.update(gpu_state(device))
         shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN)
         shares = " ".join(
             f"{value:.2f}" for name, value in metrics.items() if name.startswith("advantage_share_")
@@ -353,7 +408,11 @@ def run_stage(
         loaded = " ".join(f"{kind}:{count}" for kind, count in summary["loaded"].items() if count)
         memory, peak = "", None
         if device.type == "cuda":
-            peak = torch.cuda.max_memory_allocated(device) / 2**30
+            update_peak = torch.cuda.max_memory_allocated(device) / 2**30
+            torch.cuda.reset_peak_memory_stats(device)
+            peak_so_far = max(peak_so_far, update_peak)
+            peak = peak_so_far  # the run's peak so far (as before), the update's below
+            metrics["perf/peak_allocated_update_gib"] = update_peak
             memory = f" peak_allocated_gib {peak:.2f}"
         print(
             f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
@@ -364,8 +423,25 @@ def run_stage(
             f"advantage_shares [{shares}]",
             flush=True,
         )
+        detail = " ".join(f"{name}={metrics[name]:.4g}" for name in DETAIL if name in metrics)
+        print(f"{stage.name} update {index} detail {detail}", flush=True)
         if "gradient/actor_share" in metrics:
             print_gradients(stage.name, index, metrics)
+        if any(name.startswith("representation/") for name in metrics):
+            print_diagnostics(stage.name, index, metrics)
+        useless = [
+            name.removeprefix("critic/explained_variance/")
+            for name, value in metrics.items()
+            if name.startswith("critic/explained_variance/") and value < 0.0
+        ]
+        if index < EXPLAINED_VARIANCE_GRACE:  # a fresh critic explains nothing yet
+            useless = []
+        if useless:
+            print(
+                f"{stage.name} update {index} WARNING critic explained variance below 0: "
+                f"{' '.join(useless)}",
+                flush=True,
+            )
         warnings = [
             name.removeprefix("range_warning_")
             for name, value in metrics.items()
@@ -434,6 +510,81 @@ def run_stage(
         )
         print(f"{stage.name}: saved {out / f'{stage.name}.pt'}", flush=True)
     return stage.averages
+
+
+class CollectTiming:
+    """The collect's time: on a GPU a CUDA event at its start and end (read after the update,
+    whose own host read has passed both: no added wait), else the host's clock."""
+
+    def __init__(self, device) -> None:
+        self.events = None
+        self.host = None
+        if device.type == "cuda":
+            self.events = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
+            self.events[0].record()
+
+    def collected(self) -> None:
+        if self.events is not None:
+            self.events[1].record()
+        else:
+            self.host = time.perf_counter()
+
+    def collect_seconds(self, began: float) -> float:
+        if self.events is not None:
+            return self.events[0].elapsed_time(self.events[1]) / 1000.0
+        return self.host - began
+
+
+GPU_QUERY = "temperature.gpu,clocks.sm,power.draw"
+
+
+def gpu_state(device) -> dict[str, float]:
+    """The GPU's temperature (C), SM clock (MHz) and power draw (W) from nvidia-smi, between
+    updates (a host call of a few tens of milliseconds); {} on the CPU or on any failure."""
+    if device.type != "cuda":
+        return {}
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    try:
+        line = subprocess.run(
+            [
+                "nvidia-smi",
+                f"--query-gpu={GPU_QUERY}",
+                "--format=csv,noheader,nounits",
+                "-i",
+                str(index),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        ).stdout.strip()
+        temperature, clock, power = (float(part) for part in line.split(","))
+    except OSError, ValueError, subprocess.SubprocessError:
+        return {}
+    return {
+        "perf/gpu_temperature_c": temperature,
+        "perf/gpu_clock_mhz": clock,
+        "perf/gpu_power_w": power,
+    }
+
+
+def print_diagnostics(stage: str, index: int, metrics: dict) -> None:
+    """The diagnostics pass's line (lean.learn.diagnostics.diagnose): every measure as JSON."""
+    everything = {
+        name: value
+        for name, value in metrics.items()
+        if name.startswith(
+            (
+                "representation/",
+                "heads/next_state/error/",
+                "heads/next_state/baseline/",
+                "heads/pair/error/",
+                "heads/field/error/",
+                "heads/edge/error/",
+            )
+        )
+    }
+    print(f"{stage} update {index} diagnostics_json {json.dumps(everything)}", flush=True)
 
 
 def print_gradients(stage: str, index: int, metrics: dict) -> None:
@@ -551,6 +702,15 @@ def main() -> None:
         help="the gradient decomposition every N updates (LearnConfig.gradient_diagnostics_every)",
     )
     parser.add_argument(
+        "--diagnostics-every",
+        type=int,
+        default=None,
+        help=(
+            "the diagnostics pass (heads' errors in game units, representation health) every "
+            "N updates; 0 never (LearnConfig.diagnostics_every, default 16)"
+        ),
+    )
+    parser.add_argument(
         "--wandb",
         choices=wandb_log.MODES,
         default="online",
@@ -602,6 +762,8 @@ def main() -> None:
             config = dataclasses.replace(
                 config, gradient_diagnostics_every=arguments.gradient_diagnostics_every
             )
+        if arguments.diagnostics_every is not None:
+            config = dataclasses.replace(config, diagnostics_every=arguments.diagnostics_every)
         # The update's shape for experiment arms (kept in the checkpoint's LearnConfig, so a
         # resume keeps it): e.g. 8,192 environments x 1 segment = the same 1,048,576 ticks.
         if arguments.segments_per_update is not None:

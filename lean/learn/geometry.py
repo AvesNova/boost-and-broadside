@@ -26,6 +26,7 @@ from torch import Tensor
 from lean import game
 from lean.contract import random_keywords
 from lean.game.core import FIELD_RADIUS_SCALE, GEOMETRY_COLUMNS
+from lean.learn.diagnostics import PAIR_UNITS, column_error
 from lean.model.geometry import PairQuery, column_cross_entropy, take
 
 
@@ -151,6 +152,7 @@ def geometry_losses(
     field_sample: Sampled | None,
     denominators: Tensor,
     by_column: bool = False,
+    errors: bool = False,
 ) -> tuple[Tensor, ...]:
     """The pair, field and map-edge losses of one micro-batch, each nats per column summed over
     its valid rows and divided by the minibatch's count (`denominators` = (observed rows, ship
@@ -158,7 +160,11 @@ def geometry_losses(
     policy's Sequence for `query`; geometry (T, B, N, GEOMETRY_COLUMNS) the record. Targets of
     rows that do not train are set to 0 before the loss (the spare view's zero record gives
     0 / 0 in the time of flight). `by_column` (the gradient diagnostic, lean.learn.gradients)
-    also returns the pair loss's part from each of `pair_columns` (a list summing to it)."""
+    also returns the pair loss's part from each of `pair_columns` (a list summing to it);
+    `errors` (the diagnostics pass, lean.learn.diagnostics; eager) then also a dict of each
+    target's mean |decoded expectation - target| in game units over the same rows and weights
+    (`heads/pair/error/<column>_<unit>`, `heads/field/error/field_edge_m`,
+    `heads/edge/error/map_edge_m`)."""
     config = policy.config
     sigma = config.next_state_sigma
     observed_count, pair_count, field_count = denominators.clamp(min=1.0).unbind()
@@ -174,6 +180,14 @@ def geometry_losses(
         sigma,
     )
     edge = torch.where(observed, edge_cross, 0.0).sum() / observed_count
+    error_measures = {}
+    if errors:
+        edge_error = column_error(
+            edge_column, outputs.edge, edge_target, policy.geometry_centres(edge_column)
+        )
+        error_measures["heads/edge/error/map_edge_m"] = (
+            torch.where(observed, edge_error, 0.0).sum() / observed_count
+        )
 
     position, heading = observation.pos, observation.heading
     first_rows = (
@@ -205,6 +219,12 @@ def geometry_losses(
         )
         column_total = (cross * weight).sum() / orders
         pair_total = pair_total + column_total
+        if errors:
+            unit, scale = PAIR_UNITS.get(column.name, ("", 1.0))
+            error = column_error(column, logits, values, policy.geometry_centres(column))
+            error_measures[f"heads/pair/error/{column.name}_{unit}"] = (
+                scale * torch.where(valid, error * weight, 0.0).sum() / orders / pair_count
+            )
         if by_column:
             column_totals.append(column_total)
     pair = pair_total / (pair_count * len(config.pair_columns))
@@ -227,7 +247,16 @@ def geometry_losses(
             sigma,
         )
         field = (cross * field_sample.weight).sum() / field_count
+        if errors:
+            error = column_error(column, outputs.fields, distance, policy.geometry_centres(column))
+            error_measures["heads/field/error/field_edge_m"] = (
+                torch.where(field_sample.valid, error * field_sample.weight, 0.0).sum()
+                / field_count
+            )
+    result = (pair, field, edge)
     if by_column:
         scale = pair_count * len(config.pair_columns)
-        return pair, field, edge, [total / scale for total in column_totals]
-    return pair, field, edge
+        result += ([total / scale for total in column_totals],)
+    if errors:
+        result += (error_measures,)
+    return result

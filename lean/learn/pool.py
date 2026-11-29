@@ -607,6 +607,45 @@ class League:
             "loads": self.loads,
         }
 
+    def metrics(self, previous_dealt: list[float] | None = None) -> dict[str, float]:
+        """Per present member, by label (yardstick, ema, uniform, snapshot<k>, the personas;
+        a snapshot label's member changes as retention replaces it: `league/snapshot_steps`):
+        `league/win_rate/<label>` (the live policy's, draws as half), `league/target_share/
+        <label>` (PFSP), `league/games/<label>` (the decayed tally), `league/slots/<label>`
+        (loaded slots), `league/dealt_share/<label>` (the games dealt since
+        `previous_dealt`, League.dealt's values then, else since the start) and
+        `league/sampling_entropy` (of the target shares, over ln of the members present).
+        One host read."""
+        present = self.present
+        stacked = torch.stack(
+            [present.float(), self.win_rates(), self.probabilities(), self.games, self.dealt]
+        ).tolist()
+        flags, rates, targets, games, dealt = stacked
+        if previous_dealt is not None:
+            dealt = [now - before for now, before in zip(dealt, previous_dealt, strict=True)]
+        total = sum(value for value, flag in zip(dealt, flags, strict=True) if flag)
+        held = self.held()
+        out: dict[str, float] = {}
+        entropy, count = 0.0, 0
+        for member, flag in enumerate(flags):
+            if not flag:
+                continue
+            label = self.labels[member]
+            out[f"league/win_rate/{label}"] = rates[member]
+            out[f"league/target_share/{label}"] = targets[member]
+            out[f"league/games/{label}"] = games[member]
+            out[f"league/slots/{label}"] = float(held[member])
+            if total > 0:
+                out[f"league/dealt_share/{label}"] = dealt[member] / total
+            if member in self.snapshot_step:
+                out[f"league/snapshot_steps/{label}"] = float(self.snapshot_step[member])
+            if targets[member] > 0:
+                entropy -= targets[member] * math.log(targets[member])
+            count += 1
+        if count > 1:
+            out["league/sampling_entropy"] = entropy / math.log(count)
+        return out
+
     # ---- checkpoints
 
     TENSORS = (

@@ -1,0 +1,548 @@
+"""Training diagnostics beyond the loss terms (queue item 22, docs/rewrite/sections/logging-22.md):
+the policy's factor measures, the critic's fit and calibration from the target pass, the heads'
+errors in game units, representation health, the optimiser's update sizes. Diagnostics read
+and never write: the training's results are the same with every one of them on.
+
+Three places, by cost:
+- inside the compiled loss (every update, extra reductions only; `factor_measures`,
+  `hit_measures`): returned with minibatch_loss's measures;
+- in the target pass (eager, every update, the values stored at collection, so before any
+  step: out of sample; `critic_sums` then `critic_metrics` on the host);
+- the diagnostics pass (`diagnose`, every LearnConfig.diagnostics_every updates, eager, no
+  backward, the first `diagnostics_views` views of the update's first minibatch before its
+  step): the heads' decoded expectations against their targets in game units and the trunk
+  blocks' effective rank, dormant share and activation RMS (v2's representation series).
+
+Units of the head errors (the name's suffix): metres `_m`, metres per second `_mps`,
+milliradians `_mrad`, milliradians per second `_mradps`, store units `_store`, shield points
+`_points`.
+"""
+
+import math
+
+import torch
+from torch import Tensor
+
+from lean.contract import FIRES, POWERS, STICKS
+from lean.game import train_angle
+from lean.model.value import decode_value, symexp, symlog
+
+FLIGHT = STICKS * POWERS
+# The critic's calibration: bins of the predicted value, equal in the support's bin space.
+CALIBRATION_BINS = 8
+# Per level: count, sum G, sum G^2, sum V, sum V^2, sum G V, then per bin count, sum V, sum G.
+MOMENTS = 6
+# lean.eval.style.TAIL_CHASE_ANGLE (lean.eval imports lean.learn; test_diagnostics checks
+# they agree): a hit from beyond it on the target's train angle is a tail-chase hit.
+TAIL_CHASE_ANGLE = math.radians(120.0)
+# The representation sample (v2: REPRESENTATION_TOKENS, DORMANT_THRESHOLD).
+REPRESENTATION_TOKENS = 4096
+DORMANT_THRESHOLD = 0.1
+# The diagnostics pass's pair draw has its own generator (the update's draws are untouched).
+DIAGNOSTIC_SEED = 22
+# Game units of the heads' columns: (suffix, scale from the head's units).
+NEXT_STATE_UNITS = {
+    "along": ("m", 1.0),
+    "across": ("m", 1.0),
+    "heading": ("mrad", 1000.0),
+    "speed": ("mps", 1.0),
+    "energy": ("store", 1.0),
+    "shield": ("points", 1.0),
+}
+PAIR_UNITS = {
+    "range": ("m", 1.0),
+    "range_rate": ("mps", 1.0),
+    "line_of_sight_rate": ("mradps", 1000.0),
+    "energy_difference": ("store", 1.0),
+    "train_angle": ("mrad", 1000.0),
+    "gun_error": ("mrad", 1000.0),
+}
+
+
+def masked_mean_vector(values: Tensor, mask: Tensor, denominator: Tensor) -> Tensor:
+    """Sum over the rows of mask (...) of values (..., K), divided by `denominator`: (K,)."""
+    weight = mask[..., None].to(values.dtype)
+    return (values * weight).flatten(0, -2).sum(0) / denominator
+
+
+def factor_marginals(log_policy: Tensor) -> tuple[Tensor, Tensor]:
+    """The joint's log marginals: flight (..., STICKS * POWERS) and fire (..., FIRES), from
+    log_policy (..., JOINT) (lean.contract's layout: stick, power, fire, fire fastest)."""
+    joint = log_policy.unflatten(-1, (FLIGHT, FIRES))
+    return torch.logsumexp(joint, -1), torch.logsumexp(joint, -2)
+
+
+def entropy_of(log_probability: Tensor) -> Tensor:
+    return -(log_probability.exp() * log_probability).sum(-1)
+
+
+def factor_measures(
+    log_policy: Tensor,
+    action: Tensor,
+    own: Tensor,
+    own_count: Tensor,
+    log_ratio: Tensor,
+    clip: float,
+) -> dict[str, Tensor]:
+    """The policy's measures per factor over the `own` rows, each a sum divided by the
+    minibatch's own count (as the loss terms): flight and fire entropy, the policy's fire
+    probability, the sampled actions' fire rate, the stick and power usage (mean marginal
+    probabilities, vectors), the mean |log ratio| and the far-ratio share (|ratio - 1| above
+    twice the clip)."""
+    log_flight, log_fire = factor_marginals(log_policy)
+    flight = log_flight.exp()
+    fire = log_fire[..., 1].exp()
+    ratio = log_ratio.exp()
+
+    def mean(values: Tensor) -> Tensor:
+        return (values * own.to(values.dtype)).sum() / own_count
+
+    usage = flight.unflatten(-1, (STICKS, POWERS))
+    return {
+        "policy/entropy/flight": mean(entropy_of(log_flight)),
+        "policy/entropy/fire": mean(entropy_of(log_fire)),
+        "policy/fire_probability": mean(fire),
+        "policy/fire_rate": mean((action % FIRES == 1).float()),
+        "policy/usage/stick": masked_mean_vector(usage.sum(-1), own, own_count),
+        "policy/usage/power": masked_mean_vector(usage.sum(-2), own, own_count),
+        "policy/log_ratio_mean_absolute": mean(log_ratio.abs()),
+        "policy/far_ratio_share": mean(((ratio - 1.0).abs() > 2.0 * clip).float()),
+    }
+
+
+def teacher_measures(
+    log_own: Tensor, teacher: Tensor, rows: Tensor, own_count: Tensor
+) -> dict[str, Tensor]:
+    """The student against the teacher per factor on the teacher's rows (`rows` (..., M) the
+    own rows of the compact record, Rollout.teacher (..., M, FLIGHT + 1)): the KL from the
+    teacher's flight and fire marginals to the policy's, the fire agreement (both above or
+    both at most one half), the flight top-1 match, the teacher's and student's fire
+    probability."""
+    log_flight, log_fire = factor_marginals(log_own)
+    teacher = teacher.float()
+    teacher_flight = teacher[..., :FLIGHT]
+    teacher_fire = teacher[..., FLIGHT]
+    teacher_fires = torch.stack([1.0 - teacher_fire, teacher_fire], -1)
+
+    def kl(target: Tensor, log_student: Tensor) -> Tensor:
+        return (target * (torch.log(target.clamp(min=1e-30)) - log_student)).sum(-1)
+
+    def mean(values: Tensor) -> Tensor:
+        return (values * rows.to(values.dtype)).sum() / own_count
+
+    student_fire = log_fire[..., 1].exp()
+    return {
+        "bc/kl/flight": mean(kl(teacher_flight, log_flight)),
+        "bc/kl/fire": mean(kl(teacher_fires, log_fire)),
+        "bc/agreement/fire": mean(((student_fire > 0.5) == (teacher_fire > 0.5)).float()),
+        "bc/agreement/flight": mean((log_flight.argmax(-1) == teacher_flight.argmax(-1)).float()),
+        "bc/fire_probability/teacher": mean(teacher_fire),
+        "bc/fire_probability/student": mean(student_fire),
+    }
+
+
+def hit_measures(hit_logits: Tensor, label: Tensor, labelled: Tensor, count: Tensor) -> dict:
+    """The hit head's predicted against realised class shares over the `labelled` rows (sums
+    over the minibatch's labelled count): enemy hits (class 1) and team-mate hits (2)."""
+    probability = torch.softmax(hit_logits.float(), -1)
+    weight = labelled.float()
+    return {
+        "heads/hit/predicted_enemy": (probability[..., 1] * weight).sum() / count,
+        "heads/hit/realised_enemy": ((label == 1).float() * weight).sum() / count,
+        "heads/hit/predicted_team": (probability[..., 2] * weight).sum() / count,
+        "heads/hit/realised_team": ((label == 2).float() * weight).sum() / count,
+    }
+
+
+# ---- the critic, from the target pass
+
+
+def critic_sums(
+    value: Tensor, target: Tensor, own: Tensor, centres: Tensor, knees: Tensor
+) -> Tensor:
+    """(LEVELS, MOMENTS + 3 CALIBRATION_BINS) float64 sums over the `own` rows (...) of the
+    critic's values and their targets (..., LEVELS): the moments (count, sum G, sum G^2, sum V,
+    sum V^2, sum G V) and per calibration bin (V's bin, equal widths in each level's bin space
+    between its outermost centres, `centres` (LEVELS, BINS) and `knees` (LEVELS,)) the count,
+    sum V and sum G."""
+    levels = value.shape[-1]
+    weight = own.reshape(-1).double()
+    v = value.reshape(-1, levels).double()
+    g = target.reshape(-1, levels).double()
+    w = weight[:, None]
+    moments = torch.stack(
+        [
+            w.expand_as(v).sum(0),
+            (w * g).sum(0),
+            (w * g * g).sum(0),
+            (w * v).sum(0),
+            (w * v * v).sum(0),
+            (w * g * v).sum(0),
+        ],
+        -1,
+    )
+    low, high = centres[:, 0].double(), centres[:, -1].double()
+    position = symlog(v.float(), knees.float()).double()
+    bin_index = ((position - low) / (high - low) * CALIBRATION_BINS).floor()
+    bin_index = bin_index.clamp(0, CALIBRATION_BINS - 1).long()  # (R, LEVELS)
+    flat = bin_index + CALIBRATION_BINS * torch.arange(levels, device=v.device)
+    calibration = []
+    for values in (w.expand_as(v), w * v, w * g):
+        calibration.append(
+            torch.zeros(levels * CALIBRATION_BINS, dtype=torch.float64, device=v.device)
+            .index_add_(0, flat.reshape(-1), values.reshape(-1))
+            .view(levels, CALIBRATION_BINS)
+        )
+    return torch.cat([moments] + calibration, -1)
+
+
+def explained_variance(count, sum_g, sum_g2, sum_v, sum_v2, sum_gv) -> float:
+    """1 - Var(G - V) / Var(G) from the moments; NaN with no rows or constant returns."""
+    if count <= 0:
+        return math.nan
+    mean_g = sum_g / count
+    variance_g = sum_g2 / count - mean_g * mean_g
+    mean_e = (sum_g - sum_v) / count
+    variance_e = (sum_g2 - 2.0 * sum_gv + sum_v2) / count - mean_e * mean_e
+    if variance_g <= 1e-12:
+        return math.nan
+    return 1.0 - variance_e / variance_g
+
+
+def critic_metrics(sums: list[list[float]], level_names) -> dict[str, float]:
+    """The host metrics of `critic_sums` (as nested lists, one row per level): explained
+    variance, value bias, return mean and std, calibration error (the count-weighted mean
+    |mean V - mean G| over the bins) and per bin the predicted and realised means and the
+    rows' share (bins without rows left out)."""
+    out = {}
+    for name, row in zip(level_names, sums, strict=True):
+        count, sum_g, sum_g2, sum_v, sum_v2, sum_gv = row[:MOMENTS]
+        out[f"critic/explained_variance/{name}"] = explained_variance(
+            count, sum_g, sum_g2, sum_v, sum_v2, sum_gv
+        )
+        if count > 0:
+            mean_g = sum_g / count
+            out[f"critic/value_bias/{name}"] = (sum_v - sum_g) / count
+            out[f"critic/return_mean/{name}"] = mean_g
+            out[f"critic/return_std/{name}"] = math.sqrt(max(0.0, sum_g2 / count - mean_g**2))
+        bins = CALIBRATION_BINS
+        counts = row[MOMENTS : MOMENTS + bins]
+        predicted = row[MOMENTS + bins : MOMENTS + 2 * bins]
+        realised = row[MOMENTS + 2 * bins :]
+        gap = 0.0
+        for index, (n, v, g) in enumerate(zip(counts, predicted, realised, strict=True)):
+            if n <= 0:
+                continue
+            gap += abs(v - g)
+            out[f"critic/calibration/{name}/predicted_{index}"] = v / n
+            out[f"critic/calibration/{name}/realised_{index}"] = g / n
+            out[f"critic/calibration/{name}/share_{index}"] = n / count
+        if count > 0:
+            out[f"critic/calibration_error/{name}"] = gap / count
+    return out
+
+
+# ---- the heads in game units (the diagnostics pass)
+
+
+def circular_expectation(logits: Tensor, centres: Tensor, knee: float) -> Tensor:
+    """The circular mean angle (radians) of a categorical over a circle of bins."""
+    probability = torch.softmax(logits.float(), -1)
+    angle = symexp(centres.float(), knee)
+    return torch.atan2((probability * angle.sin()).sum(-1), (probability * angle.cos()).sum(-1))
+
+
+def wrapped(angle: Tensor) -> Tensor:
+    """An angle difference wrapped to (-pi, pi]."""
+    return torch.atan2(torch.sin(angle), torch.cos(angle))
+
+
+def column_error(column, logits: Tensor, values: Tensor, centres: Tensor) -> Tensor:
+    """|decoded expectation - target| per row (...), target units: the expectation over the
+    centres mapped back to target units, an angle's circular mean (wrapped difference)."""
+    if column.circular:
+        return wrapped(circular_expectation(logits, centres, column.knee) - values).abs()
+    return (decode_value(logits, centres, column.knee) - values).abs()
+
+
+def next_state_errors(policy, logits: Tensor, target: Tensor, valid: Tensor, count) -> dict:
+    """The next-state head's mean |decoded - target| per column over `valid` rows (sums over
+    the minibatch's `count`), and the zero-change baseline (mean |target|: the target is a
+    change against dead reckoning, so 0 is the do-nothing predictor)."""
+    decoded = decode_value(logits.float(), policy.next_state_centres, policy.next_state_knees)
+    error = masked_mean_vector((decoded - target).abs(), valid, count)
+    baseline = masked_mean_vector(target.abs(), valid, count)
+    out = {}
+    for index, column in enumerate(policy.config.next_state_columns):
+        unit, scale = NEXT_STATE_UNITS.get(column.name, ("", 1.0))
+        suffix = f"{column.name}_{unit}" if unit else column.name
+        out[f"heads/next_state/error/{suffix}"] = error[index] * scale
+        out[f"heads/next_state/baseline/{suffix}"] = baseline[index] * scale
+    return out
+
+
+# ---- representation health
+
+
+def effective_rank(tokens: Tensor) -> float:
+    """exp(entropy of the normalised singular values) of the centred tokens (R, width)."""
+    if tokens.shape[0] < 2:
+        return math.nan
+    centred = tokens.float() - tokens.float().mean(0, keepdim=True)
+    singular = torch.linalg.svdvals(centred)
+    total = singular.sum()
+    if total <= 0:
+        return 0.0
+    p = singular / total
+    p = p[p > 0]
+    return float(torch.exp(-(p * p.log()).sum()))
+
+
+def dormant_share(hidden: Tensor, threshold: float = DORMANT_THRESHOLD) -> float:
+    """Share of the hidden units (R, H) whose mean |activation| is at most `threshold` x the
+    mean over the units (ReDo's rule, v2's)."""
+    activity = hidden.float().abs().mean(0)
+    return float((activity <= threshold * activity.mean()).float().mean())
+
+
+def sampled(tokens: Tensor, limit: int = REPRESENTATION_TOKENS) -> Tensor:
+    """At most `limit` rows of tokens (R, width), evenly strided."""
+    if tokens.shape[0] <= limit:
+        return tokens
+    index = torch.linspace(0, tokens.shape[0] - 1, limit, device=tokens.device).long()
+    return tokens.index_select(0, index)
+
+
+class Taps:
+    """Forward hooks on each trunk block's last sublayer: its output tokens (the residual
+    stream after the block) and its MLP's hidden activations (the input of mlp_output), on the
+    live tokens only (`mask` (B, 1 + N) bool, set before each forward: the game token and the
+    attendable ships)."""
+
+    def __init__(self, policy) -> None:
+        self.mask: Tensor | None = None
+        self.outputs: dict[int, list[Tensor]] = {}
+        self.hidden: dict[int, list[Tensor]] = {}
+        self.handles = []
+        for index, block in enumerate(policy.blocks):
+            last = block.spatial[-1] if len(block.spatial) else block.temporal
+            self.outputs[index], self.hidden[index] = [], []
+            self.handles.append(last.register_forward_hook(self.output_hook(index)))
+            self.handles.append(last.mlp_output.register_forward_pre_hook(self.hidden_hook(index)))
+
+    def rows(self, tensor: Tensor) -> Tensor:
+        flat = tensor.reshape(-1, tensor.shape[-1])
+        if self.mask is not None and self.mask.numel() == flat.shape[0]:
+            flat = flat[self.mask.reshape(-1)]
+        return sampled(flat.detach().float())
+
+    def output_hook(self, index: int):
+        def hook(module, inputs, output):
+            tokens = output[0] if isinstance(output, tuple) else output
+            self.outputs[index].append(self.rows(tokens))
+
+        return hook
+
+    def hidden_hook(self, index: int):
+        def hook(module, inputs):
+            self.hidden[index].append(self.rows(inputs[0]))
+
+        return hook
+
+    def remove(self) -> None:
+        for handle in self.handles:
+            handle.remove()
+
+    def measures(self) -> dict[str, float]:
+        out = {}
+        for index in self.outputs:
+            if not self.outputs[index]:
+                continue
+            tokens = sampled(torch.cat(self.outputs[index]))
+            hidden = sampled(torch.cat(self.hidden[index]))
+            out[f"representation/effective_rank/block_{index}"] = effective_rank(tokens)
+            out[f"representation/dormant_share/block_{index}"] = dormant_share(hidden)
+            out[f"representation/activation_rms/block_{index}"] = float(tokens.pow(2).mean().sqrt())
+        return out
+
+
+# ---- the optimiser's update sizes
+
+
+def parameter_groups(policy) -> dict[str, list[torch.nn.Parameter]]:
+    """The policy's parameters by top-level module (encoder, blocks, heads, ...)."""
+    groups: dict[str, list[torch.nn.Parameter]] = {}
+    for name, parameter in policy.named_parameters():
+        groups.setdefault(name.split(".")[0], []).append(parameter)
+    return groups
+
+
+def group_norms(tensors_by_group: dict[str, list[Tensor]]) -> Tensor:
+    """(groups,) the L2 norm of each group's tensors, on their device."""
+    return torch.stack(
+        [
+            torch.stack(torch._foreach_norm([t.float() for t in tensors])).pow(2).sum().sqrt()
+            for tensors in tensors_by_group.values()
+        ]
+    )
+
+
+# ---- the diagnostics pass
+
+
+@torch.no_grad()
+def diagnose(
+    config,
+    policy,
+    store,
+    index: Tensor,
+    owners: list[int],
+    counts: Tensor,
+    loss_names: tuple[str, ...],
+    blank_teacher: Tensor | None,
+    weights: Tensor,
+    support,
+) -> dict[str, float]:
+    """The heads' errors in game units and the representation measures on the first
+    `config.diagnostics_views` views of the first minibatch (owner 0) of the micro-batches
+    `index` (store.batch_index's, host), before its step: eager minibatch_loss with `errors`,
+    the trunk tapped. Means over those views' valid rows. Draws from its own generator only."""
+    from lean.learn.training import loss_inputs, minibatch_loss
+
+    device = store.device
+    rows = [row for row, owner in enumerate(owners) if owner == 0]
+    size = index.shape[1]
+    rows = rows[: max(1, math.ceil(config.diagnostics_views / size))]
+    chosen = index[rows]
+    denominators = counts.index_select(0, chosen.flatten().to(device)).sum(0)
+    generator = torch.Generator(device=device).manual_seed(DIAGNOSTIC_SEED)
+    taps = Taps(policy)
+    totals: dict[str, Tensor] = {}
+    try:
+        for batch in store.batches(loss_names, chosen):
+            inputs = loss_inputs(config, policy, store, batch, blank_teacher, generator)
+            observation = inputs[0]
+            game_token = torch.ones_like(observation.key_mask[..., :1])
+            taps.mask = torch.cat([game_token, observation.key_mask], -1).flatten(0, 1)
+            _, measures = minibatch_loss(
+                config, policy, *inputs, weights, denominators, support, errors=True
+            )
+            for name, value in measures.items():
+                if "/error/" in name or "/baseline/" in name:
+                    totals[name] = totals.get(name, 0.0) + value
+        out = {}
+        if totals:
+            out = dict(zip(totals, torch.stack(list(totals.values())).tolist(), strict=True))
+        out.update(taps.measures())
+    finally:
+        taps.remove()
+    return out
+
+
+# ---- game statistics of the training games (inside the advance graph, every tick)
+
+# Per side (the live policy's ships, then the league opponents' ships), summed over the ships
+# alive at the tick's start.
+SIDE_SUMS = (
+    "ship_ticks",
+    "shots",
+    "bullet_hits",  # damaging real-bullet hits on enemies (one per shooter, target and tick)
+    "collision_hits",
+    "tail_hits",  # bullet hits from the target's rear cone (lean.eval.style.TAIL_CHASE_ANGLE)
+    "damage_dealt",  # real bullets' damage to enemies
+    "friendly_damage",  # real bullets' damage to team-mates
+    "deaths",
+    "deaths_bullet",  # by the largest part of the death tick's damage
+    "deaths_collision",
+    "deaths_zone",
+)
+# Per environment kind (self-play, then league games), over the games ending this tick.
+GAME_SUMS = ("games_ended", "length_ticks", "draws")
+SIDES = ("live", "opponent")
+KINDS = ("self_play", "league")
+GAME_WIDTH = len(SIDES) * len(SIDE_SUMS) + len(KINDS) * len(GAME_SUMS)
+
+
+def tick_game_sums(state, next_state, step_out, live: Tensor, self_play: Tensor) -> Tensor:
+    """(GAME_WIDTH,) float32 this tick's sums (SIDE_SUMS per side, then GAME_SUMS per kind):
+    `state` at the tick's start, `next_state` after it, `step_out` its StepOut, `live` (E, N)
+    the ships the live policy plays, `self_play` (E,) bool the self-play environments."""
+    alive = state.alive & state.exists
+    enemies = state.team[:, :, None] != state.team[:, None, :]
+    others = ~torch.eye(state.team.shape[1], dtype=torch.bool, device=state.team.device)
+    bullet = step_out.bullet_damage  # (E, N, N) [shooter, target]
+    collision = step_out.collision_damage
+    bullet_hit = (bullet > 0.0) & enemies
+    angle = train_angle(
+        state.heading_cos[:, None, :],
+        state.heading_sin[:, None, :],
+        state.x[:, :, None] - state.x[:, None, :],
+        state.y[:, :, None] - state.y[:, None, :],
+    )
+    died = step_out.died
+    cause = torch.stack([bullet.sum(1), collision.sum(1), step_out.boundary_damage], -1).argmax(-1)
+    rows = torch.stack(
+        [
+            alive.float(),
+            (next_state.fired & alive).float(),
+            bullet_hit.sum(-1).float(),
+            ((collision > 0.0) & enemies).sum(-1).float(),
+            (bullet_hit & (angle.abs() > TAIL_CHASE_ANGLE)).sum(-1).float(),
+            torch.where(enemies, bullet, 0.0).sum(-1),
+            torch.where(~enemies & others, bullet, 0.0).sum(-1),
+            died.float(),
+            (died & (cause == 0)).float(),
+            (died & (cause == 1)).float(),
+            (died & (cause == 2)).float(),
+        ],
+        -1,
+    )  # (E, N, SIDE_SUMS)
+    sides = torch.stack([live & state.exists, ~live & state.exists], 0).float()  # (2, E, N)
+    side_sums = torch.einsum("sen,enk->sk", sides, torch.where(alive[..., None], rows, 0.0))
+    # deaths are counted on ships alive at the start (died implies it)
+    done = step_out.done
+    games = torch.stack(
+        [
+            done.float(),
+            torch.where(done, state.tick.float() + 1.0, 0.0),
+            (done & (step_out.result == 2)).float(),
+        ],
+        -1,
+    )  # (E, GAME_SUMS)
+    kinds = torch.stack([self_play, ~self_play], 0).float()  # (2, E)
+    return torch.cat([side_sums.flatten(), (kinds @ games).flatten()])
+
+
+def game_metrics(sums: list[float], tick_length: float) -> dict[str, float]:
+    """The update's game statistics from the summed tick_game_sums (the training games' ticks
+    within the update), per ship-minute and as shares; the opponents' as `game/opponent/...`
+    (league games only)."""
+    width = len(SIDE_SUMS)
+    out = {}
+    for side, name in enumerate(SIDES):
+        values = dict(zip(SIDE_SUMS, sums[side * width : (side + 1) * width], strict=True))
+        prefix = "game/" if name == "live" else "game/opponent/"
+        minutes = values["ship_ticks"] * tick_length / 60.0
+        if minutes <= 0:
+            continue
+        out[prefix + "ship_minutes"] = minutes
+        for key in ("shots", "bullet_hits", "collision_hits", "deaths"):
+            out[f"{prefix}{key}_per_ship_minute"] = values[key] / minutes
+        if values["shots"] > 0:
+            out[prefix + "hits_per_shot"] = values["bullet_hits"] / values["shots"]
+        if values["bullet_hits"] > 0:
+            out[prefix + "tail_share"] = values["tail_hits"] / values["bullet_hits"]
+        dealt = values["damage_dealt"] + values["friendly_damage"]
+        if dealt > 0:
+            out[prefix + "friendly_damage_share"] = values["friendly_damage"] / dealt
+        if values["deaths"] > 0:
+            for cause in ("bullet", "collision", "zone"):
+                out[f"{prefix}death_cause/{cause}"] = values[f"deaths_{cause}"] / values["deaths"]
+    start = len(SIDES) * width
+    for kind, name in enumerate(KINDS):
+        ended, length, draws = sums[start + kind * 3 : start + (kind + 1) * 3]
+        out[f"game/games_ended/{name}"] = ended
+        if ended > 0:
+            out[f"game/length_seconds/{name}"] = length * tick_length / ended
+            out[f"game/draw_share/{name}"] = draws / ended
+    return out

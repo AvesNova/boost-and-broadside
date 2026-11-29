@@ -18,6 +18,7 @@ from lean.contract import (
     whole_state,
 )
 from lean.learn.config import LearnConfig
+from lean.learn.diagnostics import tick_game_sums
 from lean.learn.geometry import observed_rows
 from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
@@ -224,6 +225,8 @@ class Rollout:
     initial_carry: Tensor
     state: object
     carry: CollectCarry
+    # (lean.learn.diagnostics.GAME_WIDTH,) the segment's game statistics (tick_game_sums).
+    game_sums: Tensor | None = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
     TICK_FIELDS = (
@@ -774,7 +777,8 @@ def advance(
     """The second half of a tick, after `decision` (act) and `league_move` (league_actions):
     every ship's action, the game step, rewards, the tick's bullet outcomes for the hit labels
     (hit_outcomes_by_age), the league tallies, then the re-deal of finished environments.
-    Returns (state, carry, this tick's records by Rollout field name, and "hit_outcome")."""
+    Returns (state, carry, this tick's records by Rollout field name, "hit_outcome" and
+    "game": lean.learn.diagnostics.tick_game_sums)."""
     envs, slots = state.exists.shape
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
@@ -811,6 +815,14 @@ def advance(
         "observed": observed,
         "geometry": game.geometry_record(game_config, state).index_select(0, seat_environment),
         "fallen": fallen(state, seat_environment, seat_team),
+        # The training games' statistics (logging-22), summed over the tick on the device.
+        "game": tick_game_sums(
+            state,
+            next_state,
+            step_out,
+            learner_ship | (torch.arange(envs, device=learner_ship.device) < self_play)[:, None],
+            torch.arange(envs, device=learner_ship.device) < self_play,
+        ),
     }
     if opponent.league is not None:
         result = step_out.result[self_play:]
@@ -914,6 +926,7 @@ def collect(
         store.begin_segment(segment, ticks, initial_carry, table)
     records = {}
     hit_outcomes = []  # each tick's hit_outcomes_by_age, assembled at the segment's end
+    game_sums = []  # each tick's tick_game_sums, summed at the segment's end
     seat_environment, _ = seats(carry.learner_team, self_play)
 
     for index in range(ticks):
@@ -944,6 +957,7 @@ def collect(
             generator,
         )
         hit_outcomes.append(tick_records.pop("hit_outcome"))
+        game_sums.append(tick_records.pop("game"))
         tick_records = {
             "observation": decision.observation,
             "action": decision.joint,
@@ -1013,4 +1027,5 @@ def collect(
         initial_carry=initial_carry,
         state=state,
         carry=carry,
+        game_sums=torch.stack(game_sums).sum(0),
     )
