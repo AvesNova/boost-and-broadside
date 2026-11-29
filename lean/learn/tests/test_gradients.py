@@ -102,7 +102,7 @@ def test_the_weighted_terms_sum_to_the_loss():
     store.targets(len(config.level_names))
     index, _ = store.batch_index(torch.arange(store.views), store.views)
     weights = torch.tensor([1.0, config.entropy_coefficient, 0.5])
-    support = value_support(config, policy.config.bins, store.device)
+    support = value_support(config, policy.config.value_bins, store.device)
     batch = next(iter(store.batches(store.observation_names + LOSS_NAMES, index)))
     arguments = loss_inputs(config, policy, store, batch, None, torch.Generator().manual_seed(1))
     loss, _, terms = minibatch_loss(

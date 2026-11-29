@@ -26,8 +26,8 @@ from torch import Tensor
 from lean import game
 from lean.contract import random_keywords
 from lean.game.core import FIELD_RADIUS_SCALE, GEOMETRY_COLUMNS
-from lean.learn.diagnostics import PAIR_UNITS, column_error
-from lean.model.geometry import PairQuery, column_cross_entropy, take
+from lean.learn.diagnostics import geometry_errors
+from lean.model.geometry import PairQuery, support_cross_entropy, take
 
 
 def observed_rows(observation) -> Tensor:
@@ -142,6 +142,40 @@ def pair_query(
     return query, ships, field_sample
 
 
+def stacked_pair_targets(policy, observation, geometry: Tensor, query: PairQuery, ships: Sampled):
+    """The pair columns' targets (T, B, R, C), whether each row trains (T, B, R) and each
+    row's weight per column (T, B, R, C), R = 2K with an order-dependent column (rows K..2K-1
+    second on first, PairHead.forward) else K, C the `pair_columns`: the sampled pair's
+    Sampled.weight times the column's order weight (Policy.pair_order_weights: an
+    order-dependent column half on each order, the others all on first < second). Also the
+    rows' range (T, B, R) metres (the diagnostics' near / far split)."""
+    position, heading = observation.pos, observation.heading
+    first_rows = (
+        take(position, query.first),
+        take(heading, query.first),
+        take(geometry, query.first),
+    )
+    second_rows = (
+        take(position, query.second),
+        take(heading, query.second),
+        take(geometry, query.second),
+    )
+    names = [column.name for column in policy.config.pair_columns]
+    forward = game.pair_geometry(*first_rows, second_rows[0], second_rows[2])
+    values = torch.stack([forward[name] for name in names], -1)
+    distance = forward["range"]
+    order = policy.pair_order_weights  # (2, C)
+    weight = ships.weight[..., None] * order[0]
+    valid = ships.valid
+    if policy.pair_head.reverse_columns:
+        reverse = game.pair_geometry(*second_rows, first_rows[0], first_rows[2])
+        values = torch.cat([values, torch.stack([reverse[name] for name in names], -1)], 2)
+        weight = torch.cat([weight, ships.weight[..., None] * order[1]], 2)
+        valid = torch.cat([valid, valid], 2)
+        distance = torch.cat([distance, distance], 2)
+    return values, valid, weight, distance
+
+
 def geometry_losses(
     policy,
     outputs,
@@ -159,104 +193,63 @@ def geometry_losses(
     pairs, ship-field pairs)): the sampled pairs weighted by Sampled.weight. outputs: the
     policy's Sequence for `query`; geometry (T, B, N, GEOMETRY_COLUMNS) the record. Targets of
     rows that do not train are set to 0 before the loss (the spare view's zero record gives
-    0 / 0 in the time of flight). `by_column` (the gradient diagnostic, lean.learn.gradients)
-    also returns the pair loss's part from each of `pair_columns` (a list summing to it);
-    `errors` (the diagnostics pass, lean.learn.diagnostics; eager) then also a dict of each
-    target's mean |decoded expectation - target| in game units over the same rows and weights
-    (`heads/pair/error/<column>_<unit>`, `heads/field/error/field_edge_m`,
-    `heads/edge/error/map_edge_m`)."""
+    0 / 0 in the time of flight). The pair columns are stacked (queue item 25): one batched
+    target, log-softmax and cross-entropy over (rows, columns). `by_column` (the gradient
+    diagnostic, lean.learn.gradients; the update's `heads/pair` vector) also returns the pair
+    loss's part from each of `pair_columns` ((C,), summing to it); `errors` (the diagnostics
+    pass, lean.learn.diagnostics; eager) then also a dict of the heads' errors in game units
+    (lean.learn.diagnostics.geometry_errors)."""
     config = policy.config
     sigma = config.next_state_sigma
     observed_count, pair_count, field_count = denominators.clamp(min=1.0).unbind()
     observed = observed_rows(observation)
 
-    edge_column = config.edge_column
     edge_target = geometry[..., GEOMETRY_COLUMNS.index("edge")]
-    edge_cross = column_cross_entropy(
-        edge_column,
-        outputs.edge,
-        torch.where(observed, edge_target, 0.0),
-        policy.geometry_centres(edge_column),
+    edge_cross = support_cross_entropy(
+        outputs.edge[..., None, :],
+        torch.where(observed, edge_target, 0.0)[..., None],
+        policy.support("edge"),
         sigma,
-    )
+    )[..., 0]
     edge = torch.where(observed, edge_cross, 0.0).sum() / observed_count
-    error_measures = {}
-    if errors:
-        edge_error = column_error(
-            edge_column, outputs.edge, edge_target, policy.geometry_centres(edge_column)
-        )
-        error_measures["heads/edge/error/map_edge_m"] = (
-            torch.where(observed, edge_error, 0.0).sum() / observed_count
-        )
 
-    position, heading = observation.pos, observation.heading
-    first_rows = (
-        take(position, query.first),
-        take(heading, query.first),
-        take(geometry, query.first),
+    values, valid, weight, distance = stacked_pair_targets(
+        policy, observation, geometry, query, ships
     )
-    second_rows = (
-        take(position, query.second),
-        take(heading, query.second),
-        take(geometry, query.second),
+    cross = support_cross_entropy(
+        outputs.pairs, torch.where(valid[..., None], values, 0.0), policy.support("pair"), sigma
     )
-    forward = game.pair_geometry(*first_rows, second_rows[0], second_rows[2])
-    reverse = None
-    pair_total = edge.new_zeros(())
-    column_totals = []
-    for column, logits in zip(config.pair_columns, outputs.pairs, strict=True):
-        if column.both_orders:
-            if reverse is None:
-                reverse = game.pair_geometry(*second_rows, first_rows[0], first_rows[2])
-            values = torch.cat([forward[column.name], reverse[column.name]], 2)
-            valid = torch.cat([ships.valid, ships.valid], 2)
-            weight = torch.cat([ships.weight, ships.weight], 2)
-            orders = 2.0
-        else:
-            values, valid, weight, orders = forward[column.name], ships.valid, ships.weight, 1.0
-        cross = column_cross_entropy(
-            column, logits, torch.where(valid, values, 0.0), policy.geometry_centres(column), sigma
-        )
-        column_total = (cross * weight).sum() / orders
-        pair_total = pair_total + column_total
-        if errors:
-            unit, scale = PAIR_UNITS.get(column.name, ("", 1.0))
-            error = column_error(column, logits, values, policy.geometry_centres(column))
-            error_measures[f"heads/pair/error/{column.name}_{unit}"] = (
-                scale * torch.where(valid, error * weight, 0.0).sum() / orders / pair_count
-            )
-        if by_column:
-            column_totals.append(column_total)
-    pair = pair_total / (pair_count * len(config.pair_columns))
+    scale = pair_count * len(config.pair_columns)
+    column_totals = (cross * weight).flatten(0, -2).sum(0) / scale  # (C,)
+    pair = column_totals.sum()
 
     field = edge.new_zeros(())
+    field_distance = None
     if field_sample is not None:
-        field_pos = observation.field_pos
-        centre = take(field_pos, query.field_index)
+        centre = take(observation.field_pos, query.field_index)
         radius = take(observation.field[..., 0] * FIELD_RADIUS_SCALE, query.field_index)
-        at = take(position, query.field_ship)
-        distance = game.field_edge_distance(
+        at = take(observation.pos, query.field_ship)
+        field_distance = game.field_edge_distance(
             centre[..., 0], centre[..., 1], radius, at[..., 0], at[..., 1]
         )
-        column = config.field_column
-        cross = column_cross_entropy(
-            column,
-            outputs.fields,
-            torch.where(field_sample.valid, distance, 0.0),
-            policy.geometry_centres(column),
+        cross = support_cross_entropy(
+            outputs.fields[..., None, :],
+            torch.where(field_sample.valid, field_distance, 0.0)[..., None],
+            policy.support("field"),
             sigma,
-        )
+        )[..., 0]
         field = (cross * field_sample.weight).sum() / field_count
-        if errors:
-            error = column_error(column, outputs.fields, distance, policy.geometry_centres(column))
-            error_measures["heads/field/error/field_edge_m"] = (
-                torch.where(field_sample.valid, error * field_sample.weight, 0.0).sum()
-                / field_count
-            )
     result = (pair, field, edge)
     if by_column:
-        scale = pair_count * len(config.pair_columns)
-        result += ([total / scale for total in column_totals],)
+        result += (column_totals,)
     if errors:
-        result += (error_measures,)
+        result += (
+            geometry_errors(
+                policy,
+                outputs,
+                (edge_target, observed, observed_count),
+                (values, valid, weight, distance, pair_count),
+                None if field_sample is None else (field_distance, field_sample, field_count),
+            ),
+        )
     return result

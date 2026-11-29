@@ -21,6 +21,7 @@ from lean.model.policy import (
     next_state_target,
 )
 from lean.model.position import ColourCode, FourierCode, GridCellCode, Rotary, make_position_code
+from lean.model.priors import column_log_prior, log_prior, value_log_prior
 from lean.model.scan import linear_scan
 from lean.model.temporal import Temporal
 from lean.model.value import symexp, symlog
@@ -108,7 +109,7 @@ def test_sequence_equals_repeated_steps(rotate_values):
         envs,
         slots,
         policy.config.next_state_size,
-        policy.config.bins,
+        policy.config.next_state_bins,
     )
     assert hit.shape == (ticks, envs, slots, policy.config.hit_classes)
 
@@ -341,7 +342,7 @@ def test_same_weights_run_at_any_ship_and_field_count():
         with torch.no_grad():
             logits, values, carry = policy.step(obs, policy.initial_carry(2, slots, "cpu"))
         assert logits.shape == (2, slots, JOINT)
-        assert values.shape == (2, slots, config.value_levels, config.bins)
+        assert values.shape == (2, slots, config.value_levels, config.value_bins)
         assert carry.shape == (config.blocks, 2, 1 + slots, 4, config.width)
         assert torch.isfinite(logits).all() and torch.isfinite(values).all()
 
@@ -534,7 +535,13 @@ def training_batch(ticks=8, envs=4, slots=10, fields=5):
     targets = SimpleNamespace(
         actions=torch.randint(0, JOINT, (ticks, envs, slots), generator=generator),
         bins=torch.randint(
-            0, config.bins, (ticks, envs, slots, config.value_levels), generator=generator
+            0, config.value_bins, (ticks, envs, slots, config.value_levels), generator=generator
+        ),
+        incoming=torch.randint(
+            0, len(config.incoming_classes), (ticks, envs, slots), generator=generator
+        ),
+        damage=torch.randint(
+            0, config.damage_column.bins, (ticks, envs, slots), generator=generator
         ),
         next_state=torch.randn(ticks, envs, slots, config.next_state_size, generator=generator)
         * 0.1,
@@ -561,9 +568,10 @@ def geometry_loss(outputs, query, live):
 
     pair_live = live.gather(-1, query.first) & live.gather(-1, query.second)
     total = cross(outputs.edge, live) + cross(outputs.fields, live.gather(-1, query.field_ship))
-    for logits in outputs.pairs:
-        valid = pair_live if logits.shape[2] == pair_live.shape[2] else pair_live.repeat(1, 1, 2)
-        total = total + cross(logits, valid)
+    pairs = outputs.pairs  # (T, E, 2K, C, bins): first on second, then second on first
+    valid = pair_live if pairs.shape[2] == pair_live.shape[2] else pair_live.repeat(1, 1, 2)
+    for column in range(pairs.shape[3]):
+        total = total + cross(pairs[..., column, :], valid)
     return total
 
 
@@ -583,8 +591,13 @@ def training_loss(policy, obs, reset, targets, carry=None):
         policy.config, next_state[live], targets.next_state[live]
     ).mean()
     hit_loss = torch.nn.functional.cross_entropy(hit[live], targets.hit[live])
+    incoming_loss = torch.nn.functional.cross_entropy(
+        outputs.incoming[live], targets.incoming[live]
+    )
+    damage_loss = torch.nn.functional.cross_entropy(outputs.damage[live], targets.damage[live])
     pair_loss = geometry_loss(outputs, query, live)
-    return policy_loss + value_loss + next_loss + hit_loss + pair_loss, policy_loss, final
+    total = policy_loss + value_loss + next_loss + hit_loss + incoming_loss + damage_loss
+    return total + pair_loss, policy_loss, final
 
 
 def test_backward_reaches_every_parameter_and_no_masked_row():
@@ -682,7 +695,10 @@ def test_bf16_autocast_step_stays_close_to_float32():
     live = obs.key_mask
     assert half_carry.dtype == torch.float32
     assert (logits - half_logits.float())[live].abs().max() < 0.08
-    assert (values - half_values.float())[live].abs().max() < 0.08
+    # The value logits carry the prior biases (up to about 9 in size: bf16 rounds them by
+    # about 0.02): 0.074 to 0.090 over eight weight seeds (2026-11-29; 0.047 to 0.085 with the
+    # biases zeroed), so 0.12, still below the phase bug's 0.18.
+    assert (values - half_values.float())[live].abs().max() < 0.12
     # bf16 rounding: 0.025 to 0.036 over eight weight seeds (2026-11-23), so 0.05.
     assert (new_carry - half_carry).abs().max() < 0.05
 
@@ -746,32 +762,73 @@ def test_spatial_initialisation_is_recurrentgemmas_like_the_temporal():
                 assert abs(weight.mean().item()) < 0.1 * math.sqrt(variance)
 
 
-def test_heads_start_near_uniform_and_the_hit_head_at_the_measured_shares():
-    """Catches a head's last layer off orthogonal 0.01 (policy, value levels, next state) and
-    a hit head starting at ln 3 instead of the measured class shares (log-share biases)."""
+def test_heads_start_small_with_the_measured_priors():
+    """Catches a head's last layer off orthogonal 0.01 (per column block), the policy head's
+    bias off 0, and a categorical head not starting at its measured marginal (lean.model.priors:
+    the value levels, the next-state columns, the damage, the map edge and the pairs) or the
+    hit and incoming-hit heads not at their measured class shares (queue item 25)."""
     torch.manual_seed(0)
-    policy = Policy(ModelConfig())
-    for last in (*policy.heads.lasts, policy.auxiliary_heads.lasts[0]):
-        singular = torch.linalg.svdvals(last.weight)
-        assert torch.allclose(singular, torch.full_like(singular, 0.01), atol=1e-5)
-        assert (last.bias == 0).all()
-    shares = torch.tensor(policy.config.hit_class_frequencies)
+    config = ModelConfig()
+    policy = Policy(config)
+
+    def blocks(last, size):
+        for block in last.weight.split(size):
+            singular = torch.linalg.svdvals(block)
+            assert torch.allclose(singular, torch.full_like(singular, 0.01), atol=1e-5)
+
+    blocks(policy.heads.lasts[0], JOINT)
+    assert (policy.heads.lasts[0].bias == 0).all()
+    blocks(policy.heads.lasts[1], config.value_levels * config.value_bins)  # one matrix
+    value_bias = policy.heads.lasts[1].bias.view(config.value_levels, config.value_bins)
+    for level, name in enumerate(config.value_level_names):
+        assert torch.allclose(value_bias[level], value_log_prior(name, config.value_bins))
+    blocks(policy.auxiliary_heads.lasts[0], config.next_state_size * config.next_state_bins)
+    next_bias = policy.auxiliary_heads.lasts[0].bias.view(
+        config.next_state_size, config.next_state_bins
+    )
+    for index, column in enumerate(config.next_state_columns):
+        prior = log_prior(
+            f"next_state/{column.name}",
+            config.next_state_bins,
+            column.low,
+            column.high,
+            column.knee,
+        )
+        assert torch.allclose(next_bias[index], prior)
+    for index, column in ((3, config.damage_column), (4, config.edge_column)):
+        blocks(policy.auxiliary_heads.lasts[index], column.bins)
+        assert torch.allclose(policy.auxiliary_heads.lasts[index].bias, column_log_prior(column))
+    head = policy.pair_head
+    blocks(head.ship_last, config.pair_columns[0].bins)
+    for bias, column in zip(
+        head.ship_last.bias.split(config.pair_columns[0].bins), config.pair_columns, strict=True
+    ):
+        assert torch.allclose(bias, column_log_prior(column))
+    assert torch.allclose(head.field_last.bias, column_log_prior(config.field_column))
+
+    shares = torch.tensor(config.hit_class_frequencies)
     shares = shares / shares.sum()
     assert torch.allclose(policy.auxiliary_heads.lasts[1].bias, torch.log(shares))
+    incoming = torch.tensor(config.incoming_class_frequencies)
+    incoming = incoming / incoming.sum()
+    assert torch.allclose(policy.auxiliary_heads.lasts[2].bias, torch.log(incoming))
     obs = make_obs((2, 3), 6, live_fraction=2.0)
     with torch.no_grad():
-        logits, values, next_state, hit, *_ = policy.sequence(
+        outputs = policy.sequence(
             obs, policy.initial_carry(3, 6, "cpu"), torch.zeros(2, 3, dtype=torch.bool)
         )
-    assert torch.allclose(torch.softmax(hit, -1), shares, atol=0.01)
-    for output, count in (
-        (logits, JOINT),
-        (values, policy.config.bins),
-        (next_state, policy.config.bins),
+    assert torch.allclose(torch.softmax(outputs.hit, -1), shares, atol=0.01)
+    assert torch.allclose(torch.softmax(outputs.incoming, -1), incoming, atol=0.01)
+    log_probability = torch.log_softmax(outputs.logits, -1)
+    entropy = -(log_probability.exp() * log_probability).sum(-1)
+    assert (entropy > math.log(JOINT) - 0.01).all()
+    for logits, bias in (
+        (outputs.value_logits, value_bias),
+        (outputs.next_state, next_bias),
+        (outputs.damage, policy.auxiliary_heads.lasts[3].bias),
     ):
-        log_probability = torch.log_softmax(output, -1)
-        entropy = -(log_probability.exp() * log_probability).sum(-1)
-        assert (entropy > math.log(count) - 0.01).all()
+        expected = torch.softmax(bias, -1)
+        assert (torch.softmax(logits, -1) - expected).abs().max() < 0.02
 
 
 def test_a_state_starting_from_zero_takes_its_first_input_unscaled():
@@ -822,7 +879,7 @@ def hand_made_pair():
     """Two ships flying north at 200 m/s over the map (300 m/s proper speed at n = 1.5), each
     ending 0.123 m further north and 0.15 m further west than dead reckoning, turning 0.03 rad
     left against 0.02 rad of nose rate, speeding up 1.5 m/s and spending 100 of store; ship 0
-    recharges 0.4 unhurt, ship 1 takes a hit of 21."""
+    recharges 0.4 unhurt, ship 1 takes a bullet of 21 from ship 0."""
     tick = 1.0 / 30.0
 
     def pair(first, second=None):
@@ -851,7 +908,13 @@ def hand_made_pair():
         energy=pair(900.0),
         shield=pair(50.4, 29.0),
     )
-    step_out = SimpleNamespace(shield_restored=pair(0.4, 0.0))
+    bullet = torch.zeros(1, 2, 2)
+    bullet[0, 0, 1] = 21.0  # [attacker, target]
+    step_out = SimpleNamespace(
+        shield_restored=pair(0.4, 0.0),
+        bullet_damage=bullet,
+        collision_damage=torch.zeros(1, 2, 2),
+    )
     return state, next_state, step_out, tick
 
 
@@ -860,38 +923,48 @@ def test_next_state_targets_per_column_on_a_hand_made_pair():
     hand-made pair's residuals and land in the bins worked out by hand."""
     config = ModelConfig()
     names = [column.name for column in config.next_state_columns]
-    assert names == ["along", "across", "heading", "speed", "energy", "shield"]
-    target = next_state_target(config, *hand_made_pair())[0]
+    assert names == ["along", "across", "heading", "speed", "energy"]
+    record = next_state_target(config, *hand_made_pair())[0]
+    # The record: the five columns, then the bullet and collision damage taken.
     expected = torch.tensor(
-        [[0.123, 0.15, 0.01, 1.5, -100.0, 0.0], [0.123, 0.15, 0.01, 1.5, -100.0, -21.0]]
+        [[0.123, 0.15, 0.01, 1.5, -100.0, 0.0, 0.0], [0.123, 0.15, 0.01, 1.5, -100.0, 21.0, 0.0]]
     )
-    assert torch.allclose(target, expected, atol=1e-3)
+    assert torch.allclose(record, expected, atol=1e-3)
+    target = record[..., : config.next_state_size]
     # By hand: bins 3 + (s(value) - s(low)) / (s(high) - s(low)) * 56 (3 buffer columns below
     # the measured low), s(x) = sign(x) knee ln(1 + |x| / knee), rounded: along 51.5, across
-    # 48.0, heading 52.9, speed 51.8, energy 8.4; the shield (knee 1, over [-ln 101, 0]):
-    # 0 -> 59, -21 -> 21.5 (21).
+    # 48.0, heading 52.9, speed 51.8, energy 8.4.
     bins = next_state_distribution(config, target).argmax(-1)
-    assert bins.tolist() == [[52, 48, 53, 52, 8, 59], [52, 48, 53, 52, 8, 21]]
+    assert bins.tolist() == [[52, 48, 53, 52, 8], [52, 48, 53, 52, 8]]
 
 
-def test_next_state_shield_is_exactly_zero_on_a_recharging_tick():
-    """Catches float32 residue in the shield column: (shield + recharge) - shield - recharge
-    is not 0 in float32 (here about -8e-7 and -1.5e-6), and the residues filled the bins
-    next to 0 (2026-11-25: 3.8% of the nonzero shield rows). An unhurt recharging tick's
-    target is exactly 0; a hurt tick's is still the plain change."""
+def test_incoming_targets_class_and_damage_from_the_record():
+    """Catches the incoming-hit head's label or the damage head's target read off the wrong
+    columns or kinds: a bullet hit is class 1, a collision class 2 (also with a bullet on the
+    same step), no hit class 0; the damage is the step's bullet plus collision damage in
+    shield points, the attackers summed, the boundary left out."""
+    from lean.model.policy import INCOMING_CLASSES, incoming_targets
+
+    assert INCOMING_CLASSES == ("none", "bullet", "collision")
     config = ModelConfig()
     state, next_state, step_out, tick = hand_made_pair()
-    shield = torch.tensor([[37.3, 99.9]])
-    restored = torch.tensor([[0.8, 0.1]])
-    assert ((shield + restored) - shield - restored != 0.0).all()
-    state.shield, step_out.shield_restored = shield, restored
-    next_state.shield = shield + restored
-    target = next_state_target(config, state, next_state, step_out, tick)[0, :, -1]
-    assert target.tolist() == [0.0, 0.0]
-    state.shield, step_out.shield_restored = shield, torch.zeros_like(restored)
-    next_state.shield = (shield - 21.0).clamp_min(0.0)
-    target = next_state_target(config, state, next_state, step_out, tick)[0, :, -1]
-    assert target.tolist() == (next_state.shield - shield)[0].tolist()
+    bullet = torch.zeros(1, 4, 4)
+    bullet[0, 0, 1] = 5.0  # [attacker, target]
+    bullet[0, 2, 1] = 3.0  # a second shooter on the same target
+    bullet[0, 0, 3] = 2.0
+    collision = torch.zeros(1, 4, 4)
+    collision[0, 0, 2] = 40.0
+    collision[0, 1, 3] = 10.0
+    step_out.bullet_damage, step_out.collision_damage = bullet, collision
+    for name in vars(state):
+        setattr(state, name, getattr(state, name).repeat(1, 2))
+    for name in vars(next_state):
+        setattr(next_state, name, getattr(next_state, name).repeat(1, 2))
+    step_out.shield_restored = step_out.shield_restored.repeat(1, 2)
+    record = next_state_target(config, state, next_state, step_out, tick)
+    label, damage = incoming_targets(config, record)
+    assert label.tolist() == [[0, 1, 2, 2]]
+    assert damage.tolist() == [[0.0, 8.0, 40.0, 12.0]]
 
 
 def test_next_state_loss_is_in_nats_per_column():
@@ -899,10 +972,11 @@ def test_next_state_loss_is_in_nats_per_column():
     whatever the column's units; logits at the target's log-distribution cost its entropy
     (the floor), and a shifted prediction costs more."""
     config = ModelConfig()
-    target = next_state_target(config, *hand_made_pair())
-    uniform = next_state_cross_entropy(config, torch.zeros(1, 2, 6, config.bins), target)
-    assert uniform.shape == (1, 2, 6)
-    assert torch.allclose(uniform, torch.full_like(uniform, math.log(config.bins)), atol=1e-5)
+    target = next_state_target(config, *hand_made_pair())[..., : config.next_state_size]
+    bins = config.next_state_bins
+    uniform = next_state_cross_entropy(config, torch.zeros(1, 2, 5, bins), target)
+    assert uniform.shape == (1, 2, 5)
+    assert torch.allclose(uniform, torch.full_like(uniform, math.log(bins)), atol=1e-5)
     distribution = next_state_distribution(config, target)
     best = next_state_cross_entropy(config, distribution.clamp_min(1e-30).log(), target)
     entropy = -(distribution * distribution.clamp_min(1e-30).log()).sum(-1)
@@ -911,7 +985,7 @@ def test_next_state_loss_is_in_nats_per_column():
         config, distribution.roll(3, -1).clamp_min(1e-30).log(), target
     )
     assert (shifted > best + 1.0).all()
-    assert next_state_centres(config).shape == (6, config.bins)
+    assert next_state_centres(config).shape == (5, bins)
 
 
 def all_supports():
@@ -924,7 +998,7 @@ def all_supports():
     low = torch.tensor([*learn.per_level(learn.value_low)] + [c.low for c in columns])
     high = torch.tensor([*learn.per_level(learn.value_high)] + [c.high for c in columns])
     knee = torch.cat([value_knees(learn), next_state_knees(config)])
-    centres = torch.cat([value_centres(learn, config.bins), next_state_centres(config)])
+    centres = torch.cat([value_centres(learn, config.value_bins), next_state_centres(config)])
     return low, high, knee, centres
 
 
@@ -936,7 +1010,7 @@ def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
     from lean.model.value import BUFFER_COLUMNS, COLUMNS, MEASURED_COLUMNS
 
     assert (BUFFER_COLUMNS, MEASURED_COLUMNS, COLUMNS) == (3, 57, 63)
-    assert ModelConfig().bins == 63
+    assert (ModelConfig().value_bins, ModelConfig().next_state_bins) == (63, 63)
     low, high, knee, centres = all_supports()
     assert centres.shape == (low.numel(), 63)
     s_low, s_high = symlog(low, knee), symlog(high, knee)
@@ -948,7 +1022,7 @@ def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
     assert torch.allclose(centres[:, 0], s_low - BUFFER_COLUMNS * width, atol=1e-5)
     assert torch.allclose(centres[:, -1], s_high + BUFFER_COLUMNS * width, atol=1e-5)
     symmetric = low == -high
-    assert symmetric.sum() == low.numel() - 1  # all but the shield
+    assert symmetric.all()
     assert (centres[symmetric, 31].abs() < 1e-6 * width[symmetric]).all()
 
 
@@ -986,10 +1060,15 @@ def test_circular_bins_wrap_with_no_seam():
     """Catches a seam at +-pi in the angle targets: angles just either side of pi get mirror
     distributions with their mass on both ends of the bin list, every distribution sums to 1
     and peaks at the angle's bin, and 2 pi apart is the same target."""
-    from lean.model.geometry import circular_centres, circular_hl_gauss_targets
+    from lean.model.geometry import GeometryColumn, circular_centres, support_table, support_targets
 
     for knee in (0.0, 0.02):
         centres = circular_centres(knee, 32)
+        table = support_table((GeometryColumn("angle", 32, knee, circular=True),))
+
+        def circular_hl_gauss_targets(values, centres, knee, table=table):
+            return support_targets(values[:, None], table)[:, 0]
+
         just_below = circular_hl_gauss_targets(torch.tensor([math.pi - 1e-4]), centres, knee)[0]
         just_above = circular_hl_gauss_targets(torch.tensor([-math.pi + 1e-4]), centres, knee)[0]
         assert torch.allclose(just_below, just_above.flip(0), atol=1e-4)
@@ -1011,29 +1090,29 @@ def test_the_gun_error_bins_crowd_near_zero_and_the_supports_have_their_sizes():
     config = ModelConfig()
     for column in (*config.pair_columns, config.field_column, config.edge_column):
         assert column_centres(column).shape == (column.bins,)
-        assert column.bins in (16, 32)
+        assert column.bins in (15, 31, 63, 127)  # 2^n - 1 (author 2026-11-29)
     gun = next(column for column in config.pair_columns if column.name == "gun_error")
     edges = symexp(
         torch.cat([column_centres(gun) - 0.5 * column_centres(gun).diff()[0], torch.tensor([0.0])]),
         gun.knee,
     )
     widths = symexp(column_centres(gun), gun.knee).diff().abs()
-    assert widths.min() < 0.01 and widths.max() > 0.5
+    assert widths.min() < 0.002 and widths.max() > 0.2  # 127 bins: 1.6 mrad to 0.25 rad
     assert edges[0] == pytest.approx(-math.pi, abs=1e-4)
     policy = make_policy()
-    for column in config.pair_columns:
-        assert torch.equal(policy.geometry_centres(column), column_centres(column))
+    for index, column in enumerate(config.pair_columns):
+        assert torch.equal(policy.support("pair").centres[index], column_centres(column))
 
 
 def test_the_pairwise_head_reads_only_its_two_ships_and_the_order():
     """Catches a pair logit that depends on ships outside the pair (the pairs combine after
     the per-ship projections) or that ignores the order: changing a third ship's token leaves
-    the pair's logits unchanged; swapping the pair changes the order-dependent ones."""
+    the pair's logits unchanged; swapping the pair swaps its two order rows."""
     from lean.model.geometry import PairHead, PairQuery
 
     config = ModelConfig()
     head = PairHead(config)
-    for last in (*head.ship_lasts, head.field_last):
+    for last in (head.ship_last, head.field_last):
         torch.nn.init.normal_(last.weight)
     ships = torch.randn(1, 1, 4, config.width)
     memory = torch.randn(1, 1, 3, config.map_width)
@@ -1044,16 +1123,37 @@ def test_the_pairwise_head_reads_only_its_two_ships_and_the_order():
     changed = ships.clone()
     changed[:, :, 3] = torch.randn(config.width)
     again, field_again = head(changed, memory, pair)
-    for one, two in zip(logits, again, strict=True):
-        assert torch.equal(one, two)
+    assert logits.shape == (1, 1, 2, len(config.pair_columns), config.pair_columns[0].bins)
+    assert torch.equal(logits, again)
     assert torch.equal(field, field_again)
     swapped, _ = head(ships, memory, PairQuery(pair.second, pair.first, None, None))
-    for column, one, two in zip(config.pair_columns, logits, swapped, strict=True):
-        if column.both_orders:  # (first on second, second on first) swap places
-            assert torch.allclose(one[:, :, 0], two[:, :, 1]) and torch.allclose(
-                one[:, :, 1], two[:, :, 0]
-            )
-            assert not torch.allclose(one[:, :, 0], one[:, :, 1])
+    # (first on second, second on first) swap places, for every column of the stacked Linear
+    assert torch.allclose(logits[:, :, 0], swapped[:, :, 1])
+    assert torch.allclose(logits[:, :, 1], swapped[:, :, 0])
+    assert not torch.allclose(logits[:, :, 0], logits[:, :, 1])
+
+
+def test_the_pair_combine_is_a_normed_product_without_side_gates_by_default():
+    """Catches the pair head off the author's 2026-11-29 form: GELU(RMSNorm(u x v)) with plain
+    side projections (no gates) by default; pair_gates brings the gated sides back (twice the
+    width) and pair_combine "sum" is GELU(u + v) without a norm. The normed product's scale
+    does not follow the sides' scale."""
+    import torch.nn.functional as F
+
+    from lean.model.geometry import PairHead
+
+    config = ModelConfig()
+    head = PairHead(config)
+    assert head.ship_side.out_features == config.pair_hidden and head.pair_norm is not None
+    u, v = torch.randn(5, config.pair_hidden), torch.randn(5, config.pair_hidden)
+    expected = F.gelu(head.pair_norm(u * v))
+    assert torch.allclose(head._pair(u, v, head.pair_norm), expected)
+    assert torch.allclose(head._pair(10.0 * u, 10.0 * v, head.pair_norm), expected, atol=1e-5)
+    gated = PairHead(ModelConfig(pair_gates=True))
+    assert gated.ship_side.out_features == 2 * config.pair_hidden
+    summed = PairHead(ModelConfig(pair_combine="sum"))
+    assert summed.pair_norm is None
+    assert torch.allclose(summed._pair(u, v, None), F.gelu(u + v))
 
 
 def test_the_critics_levels_are_the_learners():

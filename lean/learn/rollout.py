@@ -920,7 +920,7 @@ def collect(
         deal_row=torch.arange(envs, device=device),
     )
     table = deal_table(game_config, state, carry)
-    support = value_support(config, policy.config.bins, device)
+    support = value_support(config, policy.config.value_bins, device)
     initial_carry = carry.policy
     if store is not None:
         store.begin_segment(segment, ticks, initial_carry, table)

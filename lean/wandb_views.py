@@ -18,6 +18,7 @@ import argparse
 import dataclasses
 import re
 
+from lean.learn import diagnostics
 from lean.learn.config import LearnConfig
 from lean.model.geometry import PAIR_COLUMNS
 from lean.model.policy import NEXT_STATE_COLUMNS
@@ -30,8 +31,8 @@ UNITS = {
     "heading": "mrad",
     "speed": "mps",
     "energy": "store",
-    "shield": "points",
 }
+PAIR_UNITS = {name: unit for name, (unit, _) in diagnostics.PAIR_UNITS.items()}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,6 +94,12 @@ SECTIONS = (
                 "next-state (nats per column)", *(f"heads/next_state/{name}" for name in NEXT_STATE)
             ),
             panel("hit", "hit"),
+            panel(
+                "incoming hit and damage (nats per observed row), base rate",
+                "incoming",
+                "damage",
+                "heads/incoming/base_rate_nats",
+            ),
             panel("pair (nats per target)", *(f"heads/pair/{name}" for name in PAIRS)),
             panel("geometry heads", "pair", "field", "edge"),
         ),
@@ -162,6 +169,16 @@ SECTIONS = (
         (
             panel("hit: predicted vs realised", "heads/hit/*"),
             panel("hit-labelled share", "hit_labelled"),
+            panel(
+                "incoming hit: predicted vs realised",
+                "heads/incoming/predicted_*",
+                "heads/incoming/realised_*",
+            ),
+            panel(
+                "damage (points): error, mean baseline",
+                "heads/damage/error/damage_points",
+                "heads/damage/baseline/damage_points",
+            ),
         )
         + tuple(
             panel(
@@ -171,9 +188,38 @@ SECTIONS = (
             )
             for name in NEXT_STATE
         )
+        + tuple(
+            panel(
+                f"pair {name} ({PAIR_UNITS[name]}): error, baseline; near, far",
+                f"heads/pair/error/{name}_{PAIR_UNITS[name]}",
+                f"heads/pair/baseline/{name}_{PAIR_UNITS[name]}",
+                f"heads/pair/error/near/{name}_{PAIR_UNITS[name]}",
+                f"heads/pair/baseline/near/{name}_{PAIR_UNITS[name]}",
+                f"heads/pair/error/far/{name}_{PAIR_UNITS[name]}",
+                f"heads/pair/baseline/far/{name}_{PAIR_UNITS[name]}",
+            )
+            for name in PAIRS
+        )
         + (
-            panel("pair errors", "heads/pair/error/*"),
-            panel("field and map-edge errors (m)", "heads/field/error/*", "heads/edge/error/*"),
+            panel(
+                "gun error near the nose (mrad): error, baseline",
+                "heads/pair/error/nose/gun_error_mrad",
+                "heads/pair/baseline/nose/gun_error_mrad",
+            ),
+            panel(
+                "field edge (m): error, baseline; near, far",
+                "heads/field/error/field_edge_m",
+                "heads/field/baseline/field_edge_m",
+                "heads/field/error/near/field_edge_m",
+                "heads/field/baseline/near/field_edge_m",
+                "heads/field/error/far/field_edge_m",
+                "heads/field/baseline/far/field_edge_m",
+            ),
+            panel(
+                "map edge (m): error, baseline",
+                "heads/edge/error/map_edge_m",
+                "heads/edge/baseline/map_edge_m",
+            ),
         ),
     ),
     Section(

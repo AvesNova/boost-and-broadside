@@ -233,14 +233,15 @@ def test_next_state_loss_is_live():
         8,
         6,
         4,
-        policy.config.next_state_size,
+        policy.config.next_state_record_size,
     )  # 4 environments, 2 self-play: 6 seats
     assert rollout.next_valid.any()
     assert torch.isfinite(rollout.next_state[rollout.next_valid]).all()
     assert rollout.next_state[rollout.next_valid].abs().sum() > 0
     metrics = update(config, policy, make_optimiser(config, policy), rollout, generator=generator)
-    # nats per column: a fresh head (last layer orthogonal 0.01) is near uniform over its bins
-    assert abs(metrics["next_state"] - math.log(policy.config.bins)) < 0.05
+    # nats per column: a fresh head (last layer orthogonal 0.01, biases at the measured
+    # marginals) starts below a uniform prediction (ln bins)
+    assert 0.5 < metrics["next_state"] < math.log(policy.config.next_state_bins) - 0.2
 
 
 def test_a_next_state_width_mismatch_raises():
