@@ -90,18 +90,22 @@ class NextStateColumn:
 # 0.0385 (+-0.26), speed -3.37 / 1.83 (-10.1, 3.2), energy -380 / 439 (-672, 686); 1v1's
 # along +-0.52 and across +-0.59 and 16v16's speed -3.58 and energy 455 set four ranges. The
 # buffer columns lie beyond both ends.
-# Each next-state column's symmetric range over SPREAD_HORIZONS ticks (NextStateColumn.spread).
-# PROVISIONAL: the largest |0.1st| or |99.9th| percentile of a 16-environment, 200-tick 4v4
-# trial of docs/rewrite/sections/horizons-46/measure.py (about 12,000 rows per horizon).
+# Each next-state column's symmetric range over SPREAD_HORIZONS ticks (NextStateColumn.spread):
+# the largest |0.1st| or |99.9th| percentile over three team sizes, rounded out, of the change
+# from a tick to that many ticks later for ships alive on both in one episode; the default
+# scripted agent against itself under the training game on the CPU, 4v4 (128 environments x
+# 3,000 ticks, 1.1M rows per horizon), 1v1 (512 x 2,000, 1.0M) and 16v16 (32 x 2,000, 0.55M);
+# docs/rewrite/sections/horizons-46/measure.py and its spread_*.json. The same run at one
+# tick gives 0.56, 0.58, 0.037, 3.5 and 470 against the columns' own ranges below.
 SPREAD_HORIZONS = (2, 4, 8, 16, 32, 64)
 SPREAD = {
     name: tuple(zip(SPREAD_HORIZONS, ranges, strict=True))
     for name, ranges in (
-        ("along", (1.46, 5.7, 22.0, 79.0, 259.0, 1091.0)),
-        ("across", (2.25, 9.4, 33.0, 111.0, 392.0, 992.0)),
-        ("heading", (0.093, 0.27, 0.64, 1.47, 2.68, 5.9)),
-        ("speed", (5.5, 10.8, 21.5, 38.0, 61.0, 91.0)),
-        ("energy", (1065.0, 2109.0, 4128.0, 7013.0, 9772.0, 17880.0)),
+        ("along", (2.3, 9.1, 35.0, 120.0, 310.0, 900.0)),
+        ("across", (2.3, 9.1, 34.0, 110.0, 310.0, 720.0)),
+        ("heading", (0.12, 0.31, 0.77, 1.7, 3.3, 6.9)),
+        ("speed", (6.9, 14.0, 26.0, 45.0, 70.0, 100.0)),
+        ("energy", (920.0, 1800.0, 3500.0, 6300.0, 12000.0, 18000.0)),
     )
 }
 NEXT_STATE_COLUMNS = (
