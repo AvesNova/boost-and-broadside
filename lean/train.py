@@ -74,6 +74,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -178,17 +179,25 @@ class StopRequest:
     def handle(self, number, frame) -> None:
         name = signal.Signals(number).name
         if self.requested is not None:
-            print(f"{name} again: exiting now, no checkpoint", flush=True)
+            self.say(f"{name} again: exiting now, no checkpoint")
             self.restore()
             signal.signal(number, signal.SIG_DFL)
             os.kill(os.getpid(), number)
             return
         self.requested = name
-        print(
+        self.say(
             f"{name}: stopping after the update in progress (a checkpoint, then exit); "
-            "a second signal exits now",
-            flush=True,
+            "a second signal exits now"
         )
+
+    @staticmethod
+    def say(text: str) -> None:
+        """`text` on its own line of stdout, written to the file descriptor directly: the
+        signal may arrive inside a print, where a second print raises (reentrant call)."""
+        try:
+            os.write(sys.stdout.fileno(), f"\n{text}\n".encode())
+        except OSError, ValueError:
+            pass
 
     def restore(self) -> None:
         for number, handler in self.previous.items():
