@@ -25,7 +25,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   (capacity routing: each network on its own W rows, then one merge).
 - `temporal.py` (`Temporal`), `scan.py` (`linear_scan`: the recurrence in one pass, a custom
   operator with Triton kernels forward and backward on the GPU, a loop on the CPU, float32),
-  `position.py` (position codes, `Rotary`),
+  `position.py` (position codes, `Rotary`, `BodyFrame`),
   `value.py` (`symlog`, `symexp`, `buffered_centres`, `hl_gauss_targets`, `decode_value`,
   `value_bin_centres`).
 - `next_state_target(config, state, next_state, step_out, tick_length, sighted)` makes the
@@ -81,6 +81,19 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   head's 32 pairs (68.75%). Rotary uses true positions. The finest band clears one tick's
   motion (two ships closing at 335 m/s move 22.4 m a tick; a 64 m band aliases below 44.7 m).
   Fields carry their centre and a heading toward the arena centre.
+- **Body frame** (`ModelConfig.body_frame`, off by default; branch `se2-47`): in place of
+  the rotary angles, a representation of the planar rigid motions on each head, in GTA's
+  style (Miyato et al. 2024): a token's pose acts on its query, key and value, the inverse
+  of the query's pose on the attended sum, so a score reads only the key's pose in the
+  query's body frame and a message arrives in the receiver's body frame. Headings snap to a
+  ring of 12 directions; 4 bands (64, 512, 4,096, 32,768 m: the rotary ladder's ends, ratio
+  8). Per band a head holds one plane (2 dimensions) per antipodal pair of directions,
+  rotated by the position's phase along that direction; the heading turns the ring
+  cyclically (one gather per token). 24 pairs, 48 of a head's 64 dimensions (75%). Cost per
+  token O(head width); no per-pair matrix. The game token has a position (the origin) and
+  no heading: its ring is averaged. Fields head towards the origin, as before. No
+  parameters of its own (2,215,305 either way); a checkpoint loads under either setting
+  but was trained for one. Section "Body frame: measurements" below.
 - **Position codes** (`ModelConfig.position_code`): "fourier" (default, 3 directions x 6 periods
   64 m to 20 km), "grid_cells" (an experiment arm), "v2_codes". The random position offset's range
   is the code's coarsest period (`draw_position_offset`).
@@ -160,6 +173,43 @@ game, 128 environments x 6,000 ticks on the CPU, `docs/rewrite/sections/heads-27
 next-state record's last column (`seen_targets`): one float16 column more in the stored record,
 no new rollout field.
 
+## Body frame: measurements (branch `se2-47`, 2026-11-30)
+
+`bench/body_frame_cost.py`, this branch's cloud container (4 CPU threads, torch 2.15.0, float32,
+no GPU: not measured on one), freshly initialised weights.
+
+- **Invariance at the ring angles:** turning the whole scene (centre, ships, fields, headings)
+  by any multiple of 30 degrees about any point changes a spatial sublayer's output by at most
+  3.5e-6 on outputs of about 4 (float64 sublayer; the ring's directions are float32 buffers;
+  1e-14 at multiples of 90 degrees). The policy's logits with the position code silenced:
+  within 5e-3 in float32.
+- **Between the ring angles** there is no approximate invariance. Change of a sublayer's
+  output over the size of its update, the scene turned by a fraction of one 30 degree step
+  (20 scenes of a game token, 8 ships, 10 fields in a square of the given side):
+
+  | Side | Attention | 2.5 deg | 7.5 | 15 | 22.5 | 27.5 | 30 |
+  |---|---|---|---|---|---|---|---|
+  | 8,000 m | body frame | 0.28 | 0.33 | 0.34 | 0.32 | 0.30 | 0 |
+  | 8,000 m | rotary | 0.26 | 0.29 | 0.31 | 0.32 | 0.33 | 0.33 |
+  | 500 m | body frame | 0.17 | 0.27 | 0.30 | 0.28 | 0.19 | 0 |
+  | 500 m | rotary | 0.08 | 0.17 | 0.22 | 0.24 | 0.25 | 0.25 |
+  | 125 m | body frame | 0.12 | 0.23 | 0.28 | 0.23 | 0.15 | 0 |
+  | 125 m | rotary | 0.02 | 0.07 | 0.12 | 0.16 | 0.17 | 0.18 |
+
+  Two causes: a ship whose heading crosses a snap boundary has its ring turned a whole
+  slot (a jump, at any range), and a frame up to 15 degrees off the true heading displaces
+  a key at range d by up to 0.26 d against a finest band of 64 m. At close range the body
+  frame changes more under a small turn than the rotary attention does.
+- **Time** (median of 15; body frame over rotary; the container's timings vary by about 10%
+  between runs): rollout step on 256 environments, compiled 1.30 (4v4: 37.5 to 48.8 ms) and
+  1.40 (16v16: 113 to 159 ms), eager 1.07 and 1.32; learner forward and backward on 16 ticks x
+  32 environments, compiled 0.98 (4v4: 295 to 288 ms) and 1.10 (16v16: 1,220 to 1,336 ms),
+  eager 1.22 and 1.21.
+- **Not in the model's symmetry:** the token inputs still hold world-frame quantities (the
+  position code, `Obs.ship`'s world velocity, zone direction, heading and medium gradient), so the whole policy is not
+  invariant; only attention's geometry is. The heading's remainder after the snap (up to 15
+  degrees) does not reach attention.
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the
@@ -179,7 +229,7 @@ initialisation and the heads at their starting values (the policy head small, th
 unscaled; next-state targets, bins and loss; the incoming-hit class and damage from the record; the position codes; HL-Gauss targets; every support's 63-bin layout (0 a centre of a
 symmetric range), the symlog round trip and HL-Gauss decoding within a bin on every support; backward
 reaches every parameter and no masked row; Adam fits a tiny batch; bf16 is close to float32;
-compiled `step` matches eager; the model reads fog; the circular bins wrap with no seam
+compiled `step` matches eager; the body frame (orthogonal and invertible poses, invariance at the ring angles, the change between them, the snap, the bands, no parameters, backward, bf16, compiled, vmap over stacked weights); the model reads fog; the circular bins wrap with no seam
 (both knees), the gun-error circle is finest near zero, every support's size; the seen head
 starts at its base rate and reads its own record column.
 
