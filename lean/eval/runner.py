@@ -17,13 +17,13 @@ every environment, then seat B) are routed to their networks as the training lea
 its environments to its members (lean.model.agent.routed_step, mixture-of-experts style):
 each network runs once per tick on its own seats only, padded to a width W the host sets per
 segment (the network's seats in play plus those of the games the segment may start), from
-the seat's team view through the agent tick training uses (lean.model.agent.network_step:
-the weights are inputs, so another network of the same architecture is new data, and the
-precision is the network's own). By default every network runs in one batched call per tick
-(batched_moves: the networks' weights stacked, torch.func.vmap over them, W rows each, as
-the training league's batched call); `batched=False` runs one call per network
-(seat_moves). Each seat draws its own position offset per game (as in training). The game
-half of the tick is lean.game.tick, also training's and the sandbox's.
+the seat's team view through the agent tick training uses (lean.model.agent.network_step: the
+weights are inputs, so another network of the same architecture is new data, and the precision is
+the network's own). Compiled, every network runs by default in one batched call per tick
+(batched_moves: the networks' weights stacked, torch.func.vmap over them, W rows each, as the
+training league's batched call); otherwise one call per network (seat_moves). Each seat draws its
+own position offset per game (as in training). The game half of the tick is lean.game.tick, also
+training's and the sandbox's.
 
 Refill: with `refill`, the queue grows while the call runs. After every segment the
 callback gets the games finished since its last call (Records) and returns games to append
@@ -564,34 +564,35 @@ def play(
     progress=None,
     slot_games: int = 16,
     minimum_envs: int = 256,
-    batched: bool = True,
+    batched: bool | None = None,
     refill=None,
     scripted_seats: bool | None = None,
 ) -> Outcome:
     """Play the queue's games (see the module's docstring) on at most `envs` environments on
     the table's device (fewer for a short queue: Q / `slot_games`, at least `minimum_envs`;
-    with `refill`, `envs` and `minimum_envs` alone). `scripted_table` (S, len(PARAMETERS))
-    float32 holds the scripted agents' vectors (one row at least, even when every seat is a
-    network); `policies` the lean.model.Policy objects the queue's network indices name (one
-    architecture), `bf16` each one's precision, the setting it was trained with
-    (lean.learn.LearnConfig.bf16; default True for each). `batched`: the networks of one
-    precision run in one call per tick (batched_moves), else one call per network
-    (seat_moves). At most ceil(`deal_share` x E) games start in a segment (the networks'
-    batch width follows it). `seconds`: the cutoff in seconds of play, after which no game
-    starts (None: the queue's end). `refill(records) -> Queue | None` (see the module's
-    docstring) is called after every segment; appended games may not have more ships than the
-    first queue's largest game. `scripted_seats`: whether any seat is scripted or random
-    (default: read from the queue; give it with `refill` when only later games have one).
-    Every draw comes from torch's default generators (a compiled graph cannot take a
-    generator object), seeded by `seed` inside a fork of their states: the caller's are
-    restored on return. `progress(games_started, busy_slots, seconds)` is called after each
-    segment. The Outcome covers every game of the queue, the appended ones included.
+    with `refill`, `envs` and `minimum_envs` alone). `scripted_table` (S, len(PARAMETERS)) float32
+    holds the scripted agents' vectors (one row at least, even when every seat is a network);
+    `policies` the lean.model.Policy objects the queue's network indices name (one architecture),
+    `bf16` each one's precision, the setting it was trained with (lean.learn.LearnConfig.bf16;
+    default True for each). `batched`: the networks of one precision run in one call per tick
+    (batched_moves), else one call per network (seat_moves); default with `compiled` (eagerly, vmap
+    runs slower than the calls). At most ceil(`deal_share` x E) games start in a segment (the
+    networks' batch width follows it). `seconds`: the cutoff in seconds of play, after which no game
+    starts (None: the queue's end). `refill(records) -> Queue | None` (see the module's docstring)
+    is called after every segment; appended games may not have more ships than the first queue's
+    largest game. `scripted_seats`: whether any seat is scripted or random (default: read from the
+    queue; give it with `refill` when only later games have one). Every draw comes from torch's
+    default generators (a compiled graph cannot take a generator object), seeded by `seed` inside a
+    fork of their states: the caller's are restored on return. `progress(games_started, busy_slots,
+    seconds)` is called after each segment. The Outcome covers every game of the queue, the appended
+    ones included.
     """
     policies = list(policies)
     bf16 = [True] * len(policies) if bf16 is None else list(bf16)
     if len({repr(policy.config) for policy in policies}) > 1:
         raise ValueError("one runner call takes networks of one architecture")
     devices = list(range(torch.cuda.device_count())) if scripted_table.device.type == "cuda" else []
+    batched = compiled if batched is None else batched
     with torch.random.fork_rng(devices=devices):
         torch.random.default_generator.manual_seed(seed)
         if devices:

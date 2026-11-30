@@ -131,8 +131,13 @@ its moves and carry back to its own seats only (`index_copy_`, padding rows to a
 2E); a seat's carry is zeroed when its game is at tick 0. W per network and segment is its
 seats in play plus those of the games the segment may start, at most E per seat side it
 plays (host arithmetic on the queue and one read per segment; nothing is read in a tick).
-Per tick: one `seat_moves` call per network with seats, then `advance_decide` (the game tick,
-the starts, and the next tick's scripted moves and views in one graph). Without networks the
+Per tick (compiled, the default `batched`): one `batched_moves` call for every network of one
+precision (their weights stacked once per call, `torch.func.vmap` over them through the
+weightless template, each network on W rows, W the largest of the networks' widths; the
+seats are ranked per network by a stable sort, so no host read), as the training league's
+batched call; eagerly, or with `batched=False`, one `seat_moves` call per network with seats.
+Then `advance_decide` (the game tick, the starts, and the next tick's scripted moves and
+views in one graph). Without networks the
 fused `tick` runs (scripted moves and the game in one graph).
 
 `Evaluator.ensure` puts every game with a network into one shuffled queue (one runner call per
@@ -143,7 +148,7 @@ they would pay the network tick's per-environment costs (views, routing). `minim
 ## What compiles
 
 Without networks one graph (`tick`); with networks three (`decide` for a call's first tick,
-`seat_moves`, `advance_decide`), whatever the pairings: any number of networks of one
+`batched_moves` or `seat_moves`, `advance_decide`), whatever the pairings: any number of networks of one
 architecture (each is new data for `seat_moves`) and scripted vectors in one queue. Team
 sizes are dynamic (lean.contract.compile_dynamic, duck sizing off): 4v4, 8v8, 16v16, 32v32
 and 4 against 8, one after another in one process and all five in one queue, compiled once
