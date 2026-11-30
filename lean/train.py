@@ -814,6 +814,22 @@ def latest_checkpoint(path: Path) -> Path:
     return found[-1]
 
 
+def resumed_plan(plan: dict, run_directory: Path) -> dict:
+    """A checkpoint's plan for a resume from `run_directory`: its output in that directory, and
+    an exploit store at the default place (OUT/exploit.sqlite) moved with it."""
+    plan = dict(plan)
+    previous = plan.get("out")
+    plan["out"] = str(run_directory)
+    exploiting = plan.get("exploit")
+    if (
+        exploiting is not None
+        and previous is not None
+        and exploiting["store"] == str(Path(previous) / exploit.STORE_NAME)
+    ):
+        plan["exploit"] = {**exploiting, "store": str(run_directory / exploit.STORE_NAME)}
+    return plan
+
+
 def read_settings(path: Path) -> dict:
     """A --settings file: {section: {field: value}} for the sections in SETTINGS_SECTIONS."""
     settings = json.loads(Path(path).read_text())
@@ -1019,11 +1035,11 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     if arguments.resume is not None:
         path = latest_checkpoint(arguments.resume)
         resumed = load_checkpoint(path, device)
-        snapshots = (
-            path.parent.parent / SNAPSHOTS
-        )  # a checkpoint's snapshots sit beside its directory
+        # The run directory holds the checkpoints directory and the snapshots.
+        run_directory = path.parent.parent
+        snapshots = run_directory / SNAPSHOTS
         config = LearnConfig(**resumed["learn_config"])
-        plan = dict(resumed["plan"])
+        plan = resumed_plan(resumed["plan"], run_directory)
         plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
         if arguments.updates is not None:
             plan["updates"] = arguments.updates

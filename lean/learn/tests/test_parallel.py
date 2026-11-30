@@ -88,10 +88,7 @@ def test_smoke_run_checkpoints_per_rank_and_resumes_exactly(tmp_path):
     for path in (checkpoints[0], checkpoints[0].parent / "rank1" / checkpoints[0].name):
         target = resumed / path.relative_to(tmp_path / "straight")
         target.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint = load_checkpoint(path)
-        if "plan" in checkpoint:
-            checkpoint["plan"]["out"] = str(resumed)
-        torch.save(checkpoint, target)
+        shutil.copyfile(path, target)
     second = torchrun("lean.train", "--device", "cpu", "--wandb", "off", "--resume", str(resumed))
     assert second.returncode == 0, second.stdout + second.stderr
     after = tuple(range(first["updates"], UPDATES))

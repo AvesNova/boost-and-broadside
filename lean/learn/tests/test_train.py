@@ -106,8 +106,6 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     assert {"generator", "torch"} <= set(middle["random"]) and middle["carry"] is not None
     assert middle["carry"].next_episodes is None  # redrawn at each segment's start
 
-    # The copy's plan writes to its own directory.
-    middle["plan"]["out"] = str(resumed)
     (resumed / "checkpoints").mkdir(parents=True)
     torch.save(middle, resumed / "checkpoints" / names[0])
     shutil.copytree(
@@ -141,6 +139,29 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     assert torch.allclose(
         end_a["game_state"].ships, end_b["game_state"].ships, rtol=1e-5, atol=1e-4
     )
+
+
+def test_a_resume_writes_into_the_resumed_directory(monkeypatch, tmp_path):
+    """A copy of a run directory resumes into the copy: its checkpoints, final checkpoint and
+    snapshots land there, and the original directory is not written."""
+    original, copy = tmp_path / "original", tmp_path / "copy"
+    run(monkeypatch, "--stage", "rl", "--updates", str(UPDATES), "--out", str(original))
+    shutil.copytree(original, copy)
+    shutil.rmtree(original)
+    (copy / "rl.pt").unlink()
+    names = sorted((copy / "checkpoints").iterdir())
+    for later in names[1:]:
+        later.unlink()
+    monkeypatch.setattr(
+        sys, "argv", ["lean.train", "--device", "cpu", "--wandb", "off", "--resume", str(copy)]
+    )
+    train.main()
+    assert not original.exists()
+    assert (copy / "rl.pt").exists()
+    assert load_checkpoint(train.latest_checkpoint(copy), "cpu")["plan"]["out"] == str(copy)
+    assert sorted(path.name for path in (copy / "checkpoints").iterdir()) == [
+        checkpoint_name(steps) for steps in CHECKPOINT_STEPS
+    ]
 
 
 def test_a_checkpoint_holds_no_snapshot_weights_and_resume_reads_them_from_the_snapshot_files(
