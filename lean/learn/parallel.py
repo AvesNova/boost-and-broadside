@@ -90,7 +90,11 @@ class DataParallel:
         distributed.all_reduce(both, op=distributed.ReduceOp.MAX)
         highest, lowest = both[: values.numel()], -both[values.numel() :]
         if not torch.equal(highest, lowest):
-            raise RuntimeError(f"processes disagree on {what}: from {lowest} to {highest}")
+            entries = (highest != lowest).nonzero().flatten().tolist()
+            raise RuntimeError(
+                f"processes disagree on {what} at entries {entries}: from "
+                f"{lowest[entries].tolist()} to {highest[entries].tolist()}"
+            )
 
     def barrier(self) -> None:
         if self.device.type == "cuda":

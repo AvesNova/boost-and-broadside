@@ -78,6 +78,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -181,17 +182,26 @@ class StopRequest:
     def handle(self, number, frame) -> None:
         name = signal.Signals(number).name
         if self.requested is not None:
-            print(f"{name} again: exiting now, no checkpoint", flush=True)
+            self.announce(f"{name} again: exiting now, no checkpoint")
             self.restore()
             signal.signal(number, signal.SIG_DFL)
             os.kill(os.getpid(), number)
             return
         self.requested = name
-        print(
+        message = (
             f"{name}: stopping after the update in progress (a checkpoint, then exit); "
-            "a second signal exits now",
-            flush=True,
+            "a second signal exits now"
         )
+        self.announce(message)
+
+    @staticmethod
+    def announce(message: str) -> None:
+        """Print `message`; when the signal came inside a print (stdout's buffer is busy),
+        write it to stdout's file on a line of its own."""
+        try:
+            print(message, flush=True)
+        except RuntimeError:
+            os.write(sys.stdout.fileno(), f"\n{message}\n".encode())
 
     def restore(self) -> None:
         for number, handler in self.previous.items():
@@ -316,9 +326,12 @@ def new_stage(
     scripted_config = scripted.ScriptedConfig()
     if name == "rl":
         league.open(policy, averages, scripted_config)
+    tallies = None if parallel is None else league.tallies()
     state, carry = start(
         config, game_config, policy, Opponent(scripted_config, league), envs, generator
     )
+    if parallel is not None:  # the first deals' members, counted over every process
+        league.merge(tallies, parallel.sum_many)
     return Stage(
         name,
         updates,

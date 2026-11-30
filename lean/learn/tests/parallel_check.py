@@ -85,7 +85,9 @@ def check_summed_gradients(parallel) -> None:
     own = [None if gradient is None else gradient.clone() for gradient in gradients]
     summed = parallel.sum_gradients(gradients, parameters)
     for index, gradient in enumerate(summed):
-        assert gradient.shape == parameters[index].shape and gradient.dtype == parameters[index].dtype
+        assert (
+            gradient.shape == parameters[index].shape and gradient.dtype == parameters[index].dtype
+        )
         everyone = gathered(gradient, parallel.processes)
         assert all(torch.equal(everyone[0], other) for other in everyone[1:]), index
         mine = torch.zeros_like(parameters[index]) if own[index] is None else own[index]
@@ -166,7 +168,13 @@ def check_same_weights(parallel) -> None:
     steps = 0
     for _ in range(3):
         metrics = update(
-            config, policy, optimiser, part, generator=generator, step_index=steps, parallel=parallel
+            config,
+            policy,
+            optimiser,
+            part,
+            generator=generator,
+            step_index=steps,
+            parallel=parallel,
         )
         steps += metrics["adam_steps"]
     assert steps == 3 * config.epochs * config.minibatches
