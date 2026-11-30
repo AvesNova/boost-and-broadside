@@ -25,7 +25,8 @@ other packages: `lean/contract.py`.
 - `step(config, state, action, noise)`: one tick. The tick applies `state.pending` (the previous
   tick's action, neutral after a deal) and stores `action` as the new pending one: the one-tick
   delay, for every agent. Stages: `_fire`, `_fly`, `_move_bullets`, `_hit_test` (swept closest
-  approach, first contact), `_damage`, `_deflect`, `_boundary_damage`, `collisions`, `_shields`,
+  approach, first contact; against the `GameConfig.near_targets` ships each bullet passes
+  closest to when there are more slots than that, "Numbers"), `_damage`, `_deflect`, `_boundary_damage`, `collisions`, `_shields`,
   `_end_check`, `_bullet_ends`, then the fog's `perceive`. `tick(config, state, action,
   generator)` draws the noise and steps: the game half of the rollout's, the evaluation
   runner's and the sandbox's tick.
@@ -297,6 +298,23 @@ other packages: `lean/contract.py`.
   sight egg) 3,261 (baseline not updated).
 - Tick (compiled static, E 4096, 4v4, fields and fog, laptop 4070, 2026-11-28): 0.735 ms with
   the circle (the egg's was 0.738 ms), 0.569 ms with the deflector off.
+- The hit test by team size (2026-11-30, `python -m lean.tool.stepprofile`, eager, the CPU of
+  a 4-core cloud box, 4,096 ships a tick at every size, every ship firing every tick; no GPU
+  on that box, so the shares are the CPU's): tested against every ship the hit test was 35% /
+  74% / 86% of the step at 4v4 / 16v16 / 64v64 (768 / 12,288 / 196,608 bullet-ship pairs an
+  environment) and the step took 40 / 147 / 622 ms. Against the `near_targets` (8) ships each
+  bullet passes closest to (one closest-approach pass over every pair, `topk`, then the swept
+  test and the deflector on bullets x 8 pairs): 84 / 174 ms at 16v16 / 64v64 (1.7 / 3.6
+  times faster), the hit test 59% / 60% of it (almost all the closest-approach pass's
+  arithmetic over every pair, about 45 ms of 105, and `topk`, 10 ms; fog is next at 17%); 4v4 has 8 slots and runs the full test, the
+  same graph as before. The game is the same: equal states and damage on every tick against
+  the full test (`test_near_targets.py`; 6 environments of 64v64 over 1,500 ticks with 1,486
+  damaging hits, and 128 ships packed into an 800 m arena over 500 ticks with 3,743), unless
+  one bullet's path comes within contact reach of more than 8 living ships in a tick. An
+  earlier form, the 8 nearest ships at tick start, differed on the first tick of the packed
+  arena (a bullet travels about 59 m a tick, so its reach at tick start is about 90 m) and
+  was dropped. The compiled step (CPU, `fullgraph`) traces the new path in one graph and
+  matches the eager one to rounding.
 - Feature scales: the ship scalars' fixed scales, the same for every type, from scripted 4v4
   play with the training spawn (`.../scoreboard/feature_ranges.py`, 256 environments x 3,000
   ticks, 2026-11-23). Raw 1st / 99th percentiles in brackets.
@@ -339,6 +357,10 @@ attack median 0.19). Nothing has most values above 10 or below 0.01; constant co
 cooldown 0, field band 4, the zone centres 0, the next radius 0.3) are as designed.
 
 ## Tests
+
+`test_near_targets.py`: the game under the nearest-ships hit test equals the full test's on
+every tick (20 slots, circle and deflector off), and every ship is tested up to `near_targets`
+slots.
 
 `lean/game/tests`: flight rules, damage (the aspect curve on the sine for both angle pairs, 0
 inside, a half at the sine's midpoint, 1 beyond and behind the beam, both sides; the nose
@@ -384,4 +406,6 @@ coefficients; the cache's key).
   circle and the time to the stage's end, and nothing reads a fixed radius (the model's map
   centre is still the origin: the game token's position code and rotary, the fields' heading).
 - Engine power and the ship roster wait for the WWII research (core-decisions.md).
-- On the GPU: the dense (E, N K, N) hit test's memory at large team sizes.
+- The hit test's closest-approach pass is still one (E, N K, N) float tensor at large team
+  sizes (1.6 GiB at 2,048 environments of 64v64), and with it the fog's sight test (ships x
+  ships x fields) is the step's next cost at 64v64: neither measured on a GPU yet.

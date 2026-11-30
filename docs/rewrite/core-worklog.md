@@ -291,6 +291,32 @@ checked, the commit. Numbers are measured unless marked otherwise.
 - 2026-11-24 21:25 Simpler flight and design (agent, 4 commits): flaps removed (P-51D numbers unchanged to every printed digit); one profile "documents" (stall, g, top speed, best climb solved for C_D0 and power; e 0.85, separation 0.3 at exponent 8, thrust softness 2.83 closed): P-51D best climb at 167.8 mph (was 165), best sustained 17.85 deg/s at 172.6 mph (was 18.99 at 181.6), gap 0.886 (was 0.85), C_D0 0.0160, prop 0.875; stick levels fixed thirds renamed gradual/middle/full (were 0.440/0.881 derived), BFM-CMA2 not retuned; play shell A/D middle, Shift full, Ctrl gradual. Quick suite 314 passed; compile tripwire 4 graphs, 5,683 ops, 0 breaks, cold 219.0 s, within the baseline.
 
 
+## 2026-11-30: 16v16 and 64v64 (branch cluster-49)
+
+Done on a cloud box with 4 CPU cores and no GPU (the PyTorch wheel index is not reachable
+from it; torch 2.15.0 from PyPI, the same build): every number below is the CPU's, eager.
+Not measured anywhere yet: GPU peak memory and steps per second at 16v16 and 64v64, the
+probe's layout on a GPU, the compile tripwire.
+
+- Team size: `lean.train --team-size N` (16: 16v16, 64: 64v64) sets LearnConfig's two team
+  sizes; nothing else needed a change for the rollout, the store, the teacher, the league and
+  the update to run at 32 and 128 slots. Checked: the smoke run (BC then RL) at 16 and 64,
+  and real 512-tick updates: 16v16 on 8 environments 19 steps/s, peak resident 7.24 GiB, BC
+  KL 2.69 / 2.64 / 2.55 over 3 updates; 64v64 on 4 environments 6 steps/s, 10.64 GiB, 2.86 /
+  2.83 over 2 (`lean/learn/NOTES.md`).
+- Hit test: profiled by stage (`lean.tool.stepprofile`): against every ship it was 74% / 86%
+  of the game step at 16v16 / 64v64. Now against the `GameConfig.near_targets` (8) ships each
+  bullet passes closest to: the step 147 -> 84 ms and 622 -> 174 ms at the same 4,096 ships a
+  tick; the same game tick for tick against the full test (`test_near_targets.py`, and long
+  64v64 runs, `lean/game/NOTES.md` "Numbers"); 4v4 keeps the full test and its graph.
+- Memory probe: `lean.train --auto-size` (`lean.learn.autosize`), the update unchanged, the
+  environments at once and the micro-batch chosen from measured peaks
+  (`lean/learn/NOTES.md` "Team sizes and the memory probe"; `test_autosize.py`).
+- Node setup: `lean/tool/node_setup.sh` (`lean/tool/NOTES.md`), its start / stop / resume
+  path checked on the box; the systemd unit and the Slurm file not run.
+- For the author: the arena, the value supports and the update's size in environment ticks
+  do not change with the team size (`lean/learn/NOTES.md`).
+
 ## 2026-11-28: history moved from the package notes
 
 Moved out of `lean/*/NOTES.md` when the notes were cut to what is and what is open. What

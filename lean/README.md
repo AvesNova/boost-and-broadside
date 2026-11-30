@@ -34,6 +34,8 @@ Run from the repository root, each with `uv run --no-sync` in front and `PYTHONP
     python -m lean.train --stage bc --out DIR       # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the BC hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N] # continue from DIR's latest checkpoint
+    python -m lean.train --team-size 16 --auto-size --out DIR   # 16v16 (64: 64v64), laid out by a memory probe
+    bash lean/tool/node_setup.sh                    # a fresh GPU node: clone, sync, cache, smoke test, service
 
     python -m lean.eval play STORE yardstick net:DIR/rl.pt:ema --games 512   # agents: lean/eval/NOTES.md
     python -m lean.eval report STORE yardstick net:DIR/rl.pt
