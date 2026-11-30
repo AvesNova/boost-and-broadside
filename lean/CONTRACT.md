@@ -127,7 +127,7 @@ chaser_act(state, team, chaser=None) -> Tensor   # the memoryless floor
 
 ```python
 ModelConfig(); Policy(config)
-Policy.initial_carry(envs, slots, device) -> Tensor        # (blocks, E, 1 + N, 4, width)
+Policy.initial_carry(envs, slots, device) -> Tensor        # (blocks, E, 1 + N, 4, state_width)
 Policy.step(obs, carry, position_offset=None, reset=None) -> (logits, value_logits, carry)
     # logits (E, N, 42), value_logits (E, N, value_levels, BINS)
 Policy.sequence(obs, carry, reset, position_offset=None) -> Sequence

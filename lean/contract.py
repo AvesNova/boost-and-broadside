@@ -82,7 +82,7 @@ def join_action(action: Tensor) -> Tensor:
     return action[..., 0] * (POWERS * FIRES) + action[..., 1] * FIRES + action[..., 2]
 
 
-# The seat (environment) axis of lean.model's recurrent carry, (blocks, E, 1 + N, 4, width).
+# The seat (environment) axis of lean.model's recurrent carry, (blocks, E, 1 + N, 4, state_width).
 SEAT_AXIS = 1
 # The observation fields constant within an episode (the fields drawn at the deal): a rollout
 # store keeps them once per deal, not per tick (lean.learn.store).

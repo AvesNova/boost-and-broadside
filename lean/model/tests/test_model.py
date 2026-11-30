@@ -165,7 +165,7 @@ def test_masked_rows_keep_a_zero_carry(recurrence):
     obs = make_obs((4,), 6)
     with torch.no_grad():
         _, _, carry = policy.step(obs, torch.randn(policy.initial_carry(4, 6, "cpu").shape))
-    ships = carry[:, :, 1:]  # (blocks, E, N, 4, width)
+    ships = carry[:, :, 1:]  # (blocks, E, N, 4, state_width)
     assert (ships[:, ~obs.key_mask] == 0).all()
     for row in range(4):  # the state and each buffer row
         assert (ships[:, obs.key_mask][:, :, row] != 0).any()

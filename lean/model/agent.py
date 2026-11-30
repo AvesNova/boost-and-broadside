@@ -50,7 +50,7 @@ def seat_view(views: tuple[Obs, Obs], environment: Tensor, team: Tensor) -> Obs:
 
 
 def reset_carry(carry: Tensor, done: Tensor) -> Tensor:
-    """Zero the policy's recurrent carry (blocks, E, 1 + N, 4, width) of the environments
+    """Zero the policy's recurrent carry (blocks, E, 1 + N, 4, state_width) of the environments
     (seats) in `done` (E,) bool. (Training passes the step a `reset` instead.)"""
     return carry * (~done).view(1, -1, 1, 1, 1)
 
