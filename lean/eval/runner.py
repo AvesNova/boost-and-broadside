@@ -310,8 +310,11 @@ def linear_weights(template_: nn.Module) -> set[str]:
 def stack_networks(networks_: list[Network], members: list[int], count: int) -> NetworkStack:
     """The call's networks `members` (indices into `networks_`, one precision) stacked; under
     bf16 on a GPU the linear weights are stacked in bf16, the values autocast would cast them
-    to."""
+    to. A single network is stacked twice (its second copy plays no seat), so that a stack
+    always has two rows at least: the stack's size is a dynamic dimension of one compiled
+    graph (marked so), not a new graph per size."""
     first = networks_[members[0]]
+    rows = members if len(members) > 1 else members * 2
     device = next(iter(first.parameters.values())).device
     cast = linear_weights(first.template) if first.bf16 and device.type == "cuda" else set()
 
@@ -320,16 +323,23 @@ def stack_networks(networks_: list[Network], members: list[int], count: int) -> 
         return value.to(torch.bfloat16) if name in cast else value
 
     parameters = {
-        name: stacked(name, [networks_[index].parameters[name] for index in members])
+        name: stacked(name, [networks_[index].parameters[name] for index in rows])
         for name in first.parameters
     }
     buffers = {
-        name: stacked(name, [networks_[index].buffers[name] for index in members])
+        name: stacked(name, [networks_[index].buffers[name] for index in rows])
         for name in first.buffers
     }
     local = torch.full((count,), -1, dtype=torch.long, device=device)
     local[torch.tensor(members, device=device)] = torch.arange(len(members), device=device)
-    return NetworkStack(first.template, parameters, buffers, local, first.bf16)
+    return dynamic_stack(NetworkStack(first.template, parameters, buffers, local, first.bf16))
+
+
+def dynamic_stack(stack: NetworkStack) -> NetworkStack:
+    """The stack with its leading (network) dimension marked dynamic for torch.compile."""
+    for value in (*stack.parameters.values(), *stack.buffers.values()):
+        torch._dynamo.maybe_mark_dynamic(value, 0)
+    return stack
 
 
 def batched_moves(
@@ -689,7 +699,8 @@ class _Run:
         split where a width falls below half of its call's first, so that no call pads a
         network to more than twice its rows (a ladder plays some members far more than
         others). Returns (NetworkStack, positions) per call; a call of the whole stack uses its
-        weights as they are, a part gathers its rows."""
+        weights as they are, a part gathers its rows (a part of one network twice, as
+        stack_networks)."""
         calls = []
         for members, stack in zip(self.stack_members, self.stacks, strict=True):
             row = {index: position for position, index in enumerate(members)}
@@ -707,17 +718,26 @@ class _Run:
                 if len(group) == len(members):
                     calls.append((stack, width))
                     continue
-                rows = torch.tensor([row[index] for index in group], device=self.device)
+                rows = [row[index] for index in group]
+                rows = torch.tensor(rows if len(rows) > 1 else rows * 2, device=self.device)
                 local = torch.full((self.count,), -1, dtype=torch.long, device=self.device)
                 local[torch.tensor(group, device=self.device)] = torch.arange(
                     len(group), device=self.device
                 )
-                part = NetworkStack(
-                    stack.template,
-                    {name: value.index_select(0, rows) for name, value in stack.parameters.items()},
-                    {name: value.index_select(0, rows) for name, value in stack.buffers.items()},
-                    local,
-                    stack.bf16,
+                part = dynamic_stack(
+                    NetworkStack(
+                        stack.template,
+                        {
+                            name: value.index_select(0, rows)
+                            for name, value in stack.parameters.items()
+                        },
+                        {
+                            name: value.index_select(0, rows)
+                            for name, value in stack.buffers.items()
+                        },
+                        local,
+                        stack.bf16,
+                    )
                 )
                 calls.append((part, width))
         return calls

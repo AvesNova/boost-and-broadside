@@ -154,7 +154,10 @@ def test_ladder_plays_to_the_target_and_writes_its_table(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
     other = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
-    ladder = Ladder(evaluator, [other, RandomAgent()], 2, target_elo=400.0, lot=4)
+    ladder = Ladder(
+        evaluator, [RandomAgent(), other, ScriptedAgent.of()], 2, target_elo=400.0, lot=4
+    )
+    assert ladder.members[0] == ScriptedAgent.of()  # the anchor first, wherever it was given
     rows = ladder.run(budget=400)
     assert {row.agent for row in rows} == {ScriptedAgent.of(), other, RandomAgent()}
     assert ladder.played > 0

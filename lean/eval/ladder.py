@@ -71,9 +71,10 @@ class Ladder:
     ):
         self.evaluator, self.size = evaluator, size
         self.anchor = anchor or ScriptedAgent.of()
-        members = list(dict.fromkeys(members))
-        if self.anchor not in members:
-            members.insert(0, self.anchor)
+        # The anchor first: the fit holds member 0 at 1000.
+        members = [self.anchor] + [
+            agent for agent in dict.fromkeys(members) if agent != self.anchor
+        ]
         self.members = members
         self.number = {agent.id: index for index, agent in enumerate(members)}
         self.target_variance = (target_elo / ELO_PER_NAT) ** 2
