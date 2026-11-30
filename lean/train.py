@@ -50,7 +50,10 @@ credentials or network it falls back to offline; a W&B failure never stops train
 `--out` W&B is off.
 
 Sizes: `--team-size N` plays every game NvN (16 is 16v16, 64 is 64v64; the default is
-LearnConfig's 4). `--auto-size` lays the update out for the machine's memory from a probe
+LearnConfig's 4). Above 4 it prints a warning: the value supports, the reward scales and the
+heads' priors were measured at 4v4 and are not rescaled with the team size (not a simple
+function of it: the returns' spread follows the fights, not the count). `--auto-size` lays
+the update out for the machine's memory from a probe
 (lean.learn.autosize): fewer environments at once with more segments an update (the same
 environment ticks and views), and the micro-batch; the update, and every hyperparameter
 defined on it, is unchanged. It probes the model the run trains (fresh with `--settings` and
@@ -218,6 +221,10 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
 # critic's (a checkpoint without its encoder gets a fresh one, lean.model.privileged).
 START_MODEL_FIELDS = ("privileged_critic", "privileged_hidden", "privileged_stop_gradient")
+
+
+# The team size the value supports, reward scales and head priors were measured at.
+CALIBRATED_TEAM_SIZE = 4
 
 
 class StopRequest:
@@ -1353,6 +1360,15 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 team_size_minimum=arguments.team_size,
                 team_size_maximum=arguments.team_size,
             )
+            if arguments.team_size > CALIBRATED_TEAM_SIZE:
+                print(
+                    f"WARNING: --team-size {arguments.team_size}: the value supports "
+                    "(LearnConfig.value_low / value_high / value_knee), the reward scales "
+                    "(reward_weights, damage_unit) and the heads' priors (lean/model/priors.json) "
+                    f"were measured at {CALIBRATED_TEAM_SIZE}v{CALIBRATED_TEAM_SIZE}; returns "
+                    "and head targets may fall outside the supports (see the range warnings)",
+                    flush=True,
+                )
         if arguments.micro_batch_views is not None:
             config = dataclasses.replace(config, micro_batch_views=arguments.micro_batch_views)
         if arguments.league_spare_slots is not None:
