@@ -19,7 +19,7 @@ from torch import Tensor, nn
 
 from lean import contract
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
-from lean.model.position import Rotary, make_position_code
+from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
 from lean.model.priors import column_log_prior, log_prior
 from lean.model.privileged import PrivilegedEncoder
 from lean.model.temporal import Temporal
@@ -215,6 +215,11 @@ class ModelConfig:
     number per head and spatial sublayer, starting at 1 (the scalable softmax, Nakanishi
     2025: the attention's sharpness does not fall as the keys grow in number). Off (the
     default): the plain softmax, and no such parameter.
+    body_frame: attention in each receiver's body frame (lean.model.position.BodyFrame) in
+    place of the rotary angles: headings snapped to a ring of ring_directions directions (an
+    even count), ring_bands position bands with periods spaced evenly in the logarithm from
+    rotary_finest to the coarsest rotary period. With rotate_values the attended values
+    arrive in the query's body frame.
     next_state_columns: the next-state head's columns (NextStateColumn, next_state_target's
     names), each a categorical over `next_state_bins` bins; next_state_sigma: the HL-Gauss
     targets' standard deviation in bin widths (the geometry and damage columns' too).
@@ -284,6 +289,9 @@ class ModelConfig:
     heading_harmonics: tuple[float, ...] = (1.0, 2.0)
     rotate_values: bool = True
     attention_scales_with_keys: bool = False
+    body_frame: bool = False
+    ring_directions: int = 12
+    ring_bands: int = 4
     next_state_columns: tuple[NextStateColumn, ...] = NEXT_STATE_COLUMNS
     next_state_sigma: float = 0.75
     next_state_horizons: tuple[int, ...] = (1,)
@@ -315,8 +323,22 @@ class ModelConfig:
         return tuple(periods)
 
     @property
+    def ring_periods(self) -> tuple[float, ...]:
+        """The body frame's band periods in metres, finest first: ring_bands periods from
+        rotary_finest to the coarsest rotary period at a constant ratio (the coarsest alone
+        when ring_bands is 1)."""
+        finest, coarsest = self.rotary_finest, self.rotary_periods[-1]
+        if self.ring_bands == 1:
+            return (coarsest,)
+        ratio = (coarsest / finest) ** (1.0 / (self.ring_bands - 1))
+        return tuple(finest * ratio**band for band in range(self.ring_bands))
+
+    @property
     def rotary_pairs(self) -> int:
-        """Rotated dimension pairs in each attention head: two axes per band, then heading."""
+        """Rotated dimension pairs in each attention head: two axes per band, then heading;
+        with body_frame, half the ring's directions per band."""
+        if self.body_frame:
+            return self.ring_bands * (self.ring_directions // 2)
         return 2 * len(self.rotary_periods) + len(self.heading_harmonics)
 
     @property
@@ -534,6 +556,23 @@ def rotate(tensor: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return torch.cat([first * cos - second * sin, first * sin + second * cos, rest], dim=-1)
 
 
+def to_world(tensor: Tensor, frame: Frame, bands: int) -> Tensor:
+    """Apply each token's pose to its head dimensions: the ring turned by the heading step,
+    then the pairs rotated by the position phases. tensor (..., head_width); the frame's
+    fields broadcast against its leading axes; `bands` the ring's bands."""
+    half = frame.cos.shape[-1] // bands
+    return rotate(ring_turn(tensor, frame.step, frame.isotropic, bands, half), frame.cos, frame.sin)
+
+
+def to_body(tensor: Tensor, frame: Frame, bands: int) -> Tensor:
+    """The inverse of to_world: the pairs rotated back by the position phases, then the ring
+    turned back by the heading step."""
+    half = frame.cos.shape[-1] // bands
+    return ring_turn(
+        rotate(tensor, frame.cos, -frame.sin), -frame.step, frame.isotropic, bands, half
+    )
+
+
 class KindProjection(nn.Module):
     """One token kind's first projection: gelu(norm(W x + b)), to 2 * width (v2).
 
@@ -618,6 +657,7 @@ class Spatial(nn.Module):
         width, hidden = config.width, config.mlp_ratio * config.width
         self.heads = config.heads
         self.rotate_values = config.rotate_values
+        self.ring_bands = config.ring_bands if config.body_frame else 0
         self.attention_norm = nn.RMSNorm(width, eps=config.norm_epsilon)
         self.query_key_value_gate = nn.Linear(width, 4 * width, bias=False)
         self.output = nn.Linear(width, width, bias=False)
@@ -648,9 +688,9 @@ class Spatial(nn.Module):
         """tokens (B, M, width); memory (B, F, map_width); key_mask (B, 1, 1, M + F) float,
         0 where a key may be attended and -inf elsewhere; rotary: cos and sin of the tokens (B, M,
         1, 1,
-        pairs) and of the memory (B, F, 1, 1, pairs); log_keys (B, 1, 1, 1): ln of the keys
-        that may be attended (read with attention_scales_with_keys). Returns (B, M, width)."""
-        token_cos, token_sin, memory_cos, memory_sin = rotary
+        pairs) and of the memory (B, F, 1, 1, pairs); with body_frame the tokens' Frame and
+        the memory's; log_keys (B, 1, 1, 1): ln of the keys that may be attended (read with
+        attention_scales_with_keys). Returns (B, M, width)."""
         batch, count, width = tokens.shape
         head_width = width // self.heads
         # (B, M, [query, key, value, gate], heads, head_width): one rotation for every part
@@ -662,13 +702,17 @@ class Spatial(nn.Module):
             batch, memory.shape[1], 2, self.heads, head_width
         )
         rotated = 3 if self.rotate_values else 2
-        projected = torch.cat(
-            [rotate(projected[:, :, :rotated], token_cos, token_sin), projected[:, :, rotated:]], 2
-        )
         kept = rotated - 1  # the memory's key, and its value with rotate_values
-        memory = torch.cat(
-            [rotate(memory[:, :, :kept], memory_cos, memory_sin), memory[:, :, kept:]], 2
-        )
+        if not self.ring_bands:
+            token_cos, token_sin, memory_cos, memory_sin = rotary
+            posed = rotate(projected[:, :, :rotated], token_cos, token_sin)
+            posed_memory = rotate(memory[:, :, :kept], memory_cos, memory_sin)
+        else:
+            token_frame, memory_frame = rotary
+            posed = to_world(projected[:, :, :rotated], token_frame, self.ring_bands)
+            posed_memory = to_world(memory[:, :, :kept], memory_frame, self.ring_bands)
+        projected = torch.cat([posed, projected[:, :, rotated:]], 2)
+        memory = torch.cat([posed_memory, memory[:, :, kept:]], 2)
         query, key, value, gate = projected.unbind(2)
         key = torch.cat([key, memory[:, :, 0]], 1).transpose(1, 2)
         value = torch.cat([value, memory[:, :, 1]], 1).transpose(1, 2)
@@ -679,8 +723,11 @@ class Spatial(nn.Module):
         attended = F.scaled_dot_product_attention(
             *autocast_inputs(query, key, value, key_mask)
         ).transpose(1, 2)
-        if self.rotate_values:  # back from the keys' frames to the query's
+        if self.rotate_values and not self.ring_bands:  # back from the keys' frames to the query's
             attended = rotate(attended, token_cos[:, :, 0], -token_sin[:, :, 0])
+        elif self.rotate_values:  # from the world frame to the query's body frame
+            frame = Frame(*(part[:, :, 0] for part in token_frame))
+            attended = to_body(attended, frame, self.ring_bands)
         attended = attended * torch.sigmoid(gate)
         tokens = tokens + self.output(attended.reshape(batch, count, width))
         gate, up = self.mlp_input(self.mlp_norm(tokens)).chunk(2, -1)
@@ -768,8 +815,10 @@ class Policy(nn.Module):
         if not horizons or horizons[0] < 1 or list(horizons) != sorted(set(horizons)):
             raise ValueError(f"next_state_horizons {horizons} are not rising ticks from 1 up")
         self.config = config
+        if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
+            raise ValueError("ring_directions must be even")
         self.position_code = make_position_code(config)
-        self.rotary = Rotary(config)
+        self.rotary = BodyFrame(config) if config.body_frame else Rotary(config)
         code = self.position_code.features
         self.encoder = Encoder(
             contract.SHIP_FEATURES + FOG_FEATURES + code,
@@ -932,6 +981,22 @@ class Policy(nn.Module):
             privileged=privileged,
         )
 
+    def _frames(self, pos: Tensor, heading: Tensor, field_pos: Tensor) -> tuple[Frame, Frame]:
+        """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the game
+        token isotropic at the origin, then the ships at their positions and headings) and
+        the fields' (each at its centre, heading towards the origin)."""
+        game = torch.zeros_like(heading[..., :1], dtype=torch.bool)
+        tokens = self.rotary.frame(
+            torch.cat([torch.zeros_like(pos[..., :1, :]), pos], -2),
+            torch.cat([torch.zeros_like(heading[..., :1]), heading], -1),
+            torch.cat([~game, game.expand(heading.shape)], -1),
+        )
+        fields = self.rotary.frame(field_pos, field_heading(field_pos))
+        return (
+            Frame(*(part.flatten(0, 1) for part in tokens)),
+            Frame(*(part.flatten(0, 1) for part in fields)),
+        )
+
     def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary, privileged=None):
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
@@ -961,20 +1026,23 @@ class Policy(nn.Module):
         # origin: only differences enter a ship-ship score. The game token sits at the centre
         # with heading 0 (the identity rotation); a field at its centre, heading towards the
         # arena centre (so the field's terms keep the arena's rotational symmetry).
-        ship_angles = self.rotary.angles(pos, obs["heading"])
-        pairs = ship_angles.shape[-1]
-        game_cos = ship_angles.new_ones((ticks, envs, 1, pairs))
-        game_sin = ship_angles.new_zeros((ticks, envs, 1, pairs))
-        field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
-        rotary = tuple(
-            part.flatten(0, 1)[:, :, None, None, :]
-            for part in (
-                torch.cat([game_cos, ship_angles.cos()], -2),
-                torch.cat([game_sin, ship_angles.sin()], -2),
-                field_angles.cos(),
-                field_angles.sin(),
+        if self.config.body_frame:
+            rotary = self._frames(pos, obs["heading"], field_pos)
+        else:
+            ship_angles = self.rotary.angles(pos, obs["heading"])
+            pairs = ship_angles.shape[-1]
+            game_cos = ship_angles.new_ones((ticks, envs, 1, pairs))
+            game_sin = ship_angles.new_zeros((ticks, envs, 1, pairs))
+            field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
+            rotary = tuple(
+                part.flatten(0, 1)[:, :, None, None, :]
+                for part in (
+                    torch.cat([game_cos, ship_angles.cos()], -2),
+                    torch.cat([game_sin, ship_angles.sin()], -2),
+                    field_angles.cos(),
+                    field_angles.sin(),
+                )
             )
-        )
 
         live = torch.cat([torch.ones_like(obs["key_mask"][..., :1]), obs["key_mask"]], -1)
         every_field = live.new_ones(live.shape[:-1] + (field_pos.shape[-2],))  # always present
