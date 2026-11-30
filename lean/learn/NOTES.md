@@ -327,7 +327,9 @@ training run, and the compile tripwire has not been run on them.
   "constant" (the default), "cosine" or "linear". After the warm-up the rate falls from
   `learning_rate` to `learning_rate_floor` x `learning_rate` (0) at the stage's last Adam step;
   `update` takes the stage's Adam steps as `total_steps` (lean.train: the stage's planned
-  updates x epochs x minibatches, so `--resume --updates N` restretches the fall). Each stage
+  updates x epochs x minibatches at the stage's start; review 2026-11-30: `--resume --updates N`
+  keeps that plan, so the rate never rises again, and an extension past it runs at the floor,
+  with a warning). Each stage
   has its own fall, as its own warm-up.
 - **Schedule-free AdamW** (`LearnConfig.optimiser` "schedule_free_adamw", `--optimiser`;
   `schedule_free.py`; Defazio et al. 2024, "The Road Less Scheduled"): AdamW on a base

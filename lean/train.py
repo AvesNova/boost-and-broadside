@@ -284,6 +284,9 @@ class Stage:
     teacher: TeacherTerm
     state: object
     carry: object
+    # The updates the learning rate's decay falls over: the plan at the stage's start, kept
+    # when a resume extends `updates`, so the rate never rises again (past it, the floor).
+    decay_updates: int
 
 
 def random_states(generator, device, deals=None) -> dict:
@@ -356,6 +359,7 @@ def save_run(
         adam_steps=stage.adam_steps,
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
+        decay_updates=stage.decay_updates,
         optimiser=stage.optimiser.state_dict(),
         league=stage.league.state(),
         game_state=stage.state,
@@ -416,6 +420,7 @@ def new_stage(
         TeacherTerm(off=target is not None),
         state,
         carry,
+        updates,
     )
 
 
@@ -445,6 +450,15 @@ def restored_stage(
         league.snapshot_directory = out / SNAPSHOTS
     league.load(checkpoint["league"], policy, averages, source)
     set_random_states(checkpoint["random"], generator, device, deals)
+    decay_updates = checkpoint.get("decay_updates", checkpoint["planned"])
+    if updates > decay_updates and config.learning_rate_decay != "constant":
+        print(
+            f"warning: {checkpoint['stage']} extended to {updates} updates; the "
+            f"{config.learning_rate_decay} learning-rate decay keeps its plan of "
+            f"{decay_updates} updates, so the extra updates run at the floor "
+            f"({config.learning_rate_floor} x the learning rate)",
+            flush=True,
+        )
     return Stage(
         checkpoint["stage"],
         updates,
@@ -457,6 +471,7 @@ def restored_stage(
         TeacherTerm(**checkpoint["teacher"]),
         checkpoint["game_state"],
         checkpoint["carry"],
+        decay_updates,
     )
 
 
@@ -558,7 +573,7 @@ def run_stage(
             stage.optimiser,
             store,
             step_index=stage.adam_steps,
-            total_steps=stage.updates * config.epochs * config.minibatches,
+            total_steps=stage.decay_updates * config.epochs * config.minibatches,
             generator=generator,
             compiled=compiled,
             gradients=main and every > 0 and index % every == 0,
