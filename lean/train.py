@@ -5,6 +5,7 @@
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR  # RL from a BC checkpoint
     python -m lean.train --resume DIR          # continue from DIR's latest checkpoint
     python -m lean.train --smoke [--stage ...] # a few tiny updates on the CPU
+    python -m lean.train --exploit RUN/rl.pt:ema --out DIR  # RL against one frozen target
 
 The BC stage clones the scripted teacher's full distribution on the student's own games
 (half self-play, half against the scripted agent) and trains every head and the critics;
@@ -16,7 +17,8 @@ snapshots on v2's schedule, every member resident; each game draws its member at
 by PFSP). The league opens at RL's start, so the EMA plays from RL's first tick. Both
 stages keep an EMA and a uniform average of the weights (lean.learn.weights), saved with the
 live weights in DIR/<stage>.pt at the stage's end. Evaluation (the crossover) is its own
-command: python -m lean.eval.
+command: python -m lean.eval. `--exploit` (lean.exploit) trains a fresh learner for one RL
+stage against one frozen target agent and scores it against the target at every checkpoint.
 
 Checkpoints: with `--out`, every LearnConfig.checkpoint_every environment steps of a stage
 DIR/checkpoints/<stage>_<steps>.pt holds everything a resume needs (none is deleted; each
@@ -67,7 +69,7 @@ from pathlib import Path
 
 import torch
 
-from lean import game, model, scripted, wandb_log
+from lean import exploit, game, model, scripted, wandb_log
 from lean.learn import (
     League,
     LearnConfig,
@@ -239,15 +241,26 @@ def save_run(path: Path, stage: Stage, policy, config: LearnConfig, generator, p
 
 
 def new_stage(
-    name: str, updates: int, config: LearnConfig, game_config, policy, envs: int, generator
+    name: str,
+    updates: int,
+    config: LearnConfig,
+    game_config,
+    policy,
+    envs: int,
+    generator,
+    target: dict | None = None,
 ) -> Stage:
     """A fresh optimiser, league, game and averages from the policy's current weights; RL
-    opens the league (its personas and the EMA join before the first deal)."""
+    opens the league (its personas and the EMA join before the first deal), or with `target`
+    (a network's stepper weights, lean.exploit) the league is that one frozen network and the
+    teacher term is off."""
     device = next(policy.parameters()).device
     league = League(config, device)
     averages = WeightAverages(policy, config)
     scripted_config = scripted.ScriptedConfig()
-    if name == "rl":
+    if target is not None:
+        league.fix(policy, target)
+    elif name == "rl":
         league.open(policy, averages, scripted_config)
     state, carry = start(
         config, game_config, policy, Opponent(scripted_config, league), envs, generator
@@ -261,7 +274,7 @@ def new_stage(
         make_optimiser(config, policy),
         averages,
         league,
-        TeacherTerm(),
+        TeacherTerm(off=target is not None),
         state,
         carry,
     )
@@ -315,11 +328,14 @@ def run_stage(
     plan: dict,
     stop: StopRequest | None = None,
     log: wandb_log.WandbLog | None = None,
+    score=None,
 ) -> WeightAverages | None:
     """The stage's remaining updates; saves out/checkpoints/<stage>_<steps>.pt every
     config.checkpoint_every environment steps and out/<stage>.pt at its end when `out`. On a
     `stop` request, after the update in progress: a checkpoint (if none was just written) and
-    None. `log` gets every update's record (lean.wandb_log.update_record)."""
+    None. `log` gets every update's record (lean.wandb_log.update_record). `score` (path,
+    steps, updates) is called on every periodic checkpoint and on out/<stage>.pt unless the
+    last periodic one was at the same steps (lean.exploit.Scoring)."""
     device = next(policy.parameters()).device
     ticks = config.segment_ticks
     opponent = Opponent(scripted.ScriptedConfig(), stage.league)
@@ -332,6 +348,7 @@ def run_stage(
     envs = stage.state.exists.shape[0]
     previous_dealt = league.dealt.tolist()
     peak_so_far = 0.0
+    scored_steps = None
     while stage.index < stage.updates:
         index = stage.index
         began = time.perf_counter()
@@ -486,6 +503,9 @@ def run_stage(
         if due:
             save_run(path, stage, policy, config, generator, plan)
             print(f"{stage.name}: checkpoint {path}", flush=True)
+            if score is not None:
+                score(path, stage.steps, stage.index)
+                scored_steps = stage.steps
         if stop is not None and stop.requested:
             if path is None:
                 print(
@@ -515,6 +535,8 @@ def run_stage(
             teacher=dataclasses.asdict(stage.teacher),
         )
         print(f"{stage.name}: saved {out / f'{stage.name}.pt'}", flush=True)
+        if score is not None and scored_steps != stage.steps:
+            score(out / f"{stage.name}.pt", stage.steps, stage.index)
     return stage.averages
 
 
@@ -738,7 +760,46 @@ def main() -> None:
             "--no-compile runs eagerly"
         ),
     )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=None,
+        help="environment steps between checkpoints (LearnConfig.checkpoint_every)",
+    )
+    parser.add_argument(
+        "--exploit",
+        default=None,
+        metavar="TARGET.pt[:ema|live|uniform]",
+        help="one RL stage against this frozen target, scored against it (lean.exploit)",
+    )
+    parser.add_argument(
+        "--exploit-store", type=Path, default=None, help="default: OUT/exploit.sqlite"
+    )
+    parser.add_argument(
+        "--exploit-sizes",
+        type=int,
+        nargs=2,
+        default=(4, 4),
+        metavar=("LEARNER", "TARGET"),
+        help="the scoring games' ships per side (default 4 4)",
+    )
+    parser.add_argument(
+        "--exploit-games", type=int, default=1024, help="scoring games per checkpoint"
+    )
+    parser.add_argument(
+        "--exploit-learner-weights",
+        nargs="+",
+        choices=exploit.WEIGHTS,
+        default=["ema"],
+        help="the learner's weights scored (each its own row)",
+    )
     arguments = parser.parse_args()
+    if arguments.exploit is not None:
+        if arguments.stage == "bc":
+            parser.error("--exploit is an RL stage: not with --stage bc")
+        if arguments.out is None:
+            parser.error("--exploit needs --out (its checkpoints and exploit.csv)")
+        arguments.stage = "rl"
     if arguments.start is not None and arguments.stage != "rl":
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
 
@@ -779,8 +840,14 @@ def main() -> None:
             config = dataclasses.replace(config, segments_per_update=arguments.segments_per_update)
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
+        if arguments.checkpoint_every is not None:
+            config = dataclasses.replace(config, checkpoint_every=arguments.checkpoint_every)
+        if arguments.exploit is not None:
+            config = exploit.exploit_config(config)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         updates = config.rl_updates if arguments.updates is None else arguments.updates
+        if arguments.exploit is not None and arguments.updates is None:
+            updates = exploit.default_updates(envs, config)
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
         plan = dict(
             stage=arguments.stage,
@@ -792,6 +859,11 @@ def main() -> None:
             compiled=arguments.compile and not arguments.smoke,
             out=None if arguments.out is None else str(arguments.out),
             start=None if arguments.start is None else str(arguments.start),
+            exploit=(
+                None
+                if arguments.exploit is None
+                else exploit.plan_entry(arguments, Path(arguments.out))
+            ),
         )
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]
@@ -801,6 +873,12 @@ def main() -> None:
     fresh = model.ModelConfig.for_arena(
         game_config.arena_radius, value_level_names=config.level_names
     )
+    exploiting = plan.get("exploit")
+    target = None
+    if exploiting is not None:
+        target = exploit.load_target(exploiting["target"], exploiting["weights"], device)
+        # From scratch the learner takes the target's architecture.
+        fresh = target.config
     policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
     planned = {"bc": plan["bc_updates"], "rl": plan["updates"]}
@@ -816,6 +894,12 @@ def main() -> None:
             f"{config.level_names} (LearnConfig.objective_levels): a checkpoint from before "
             "the objective levels were optional has 5"
         )
+    target_network = None
+    score = None
+    if target is not None:
+        target_network = exploit.target_weights(target, policy)
+        del target
+        score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
 
     stop = StopRequest()
     try:
@@ -828,7 +912,14 @@ def main() -> None:
                 )
             else:
                 stage = new_stage(
-                    name, planned[name], config, game_config, policy, plan["envs"], generator
+                    name,
+                    planned[name],
+                    config,
+                    game_config,
+                    policy,
+                    plan["envs"],
+                    generator,
+                    target_network,
                 )
             log = wandb_log.WandbLog(
                 arguments.wandb,
@@ -838,7 +929,17 @@ def main() -> None:
             )
             try:
                 averages = run_stage(
-                    stage, config, game_config, policy, generator, compiled, out, plan, stop, log
+                    stage,
+                    config,
+                    game_config,
+                    policy,
+                    generator,
+                    compiled,
+                    out,
+                    plan,
+                    stop,
+                    log,
+                    score,
                 )
             finally:
                 log.finish()

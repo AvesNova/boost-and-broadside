@@ -62,6 +62,12 @@ rows take the scripted call
 (lean.learn.rollout.scripted_rows). The shapes are fixed for the run, and the EMA is present
 from RL's first tick, so the routing compiles there once.
 
+Exploitation (`fix`, lean.train --exploit): the pool is one frozen network, the target,
+held as snapshot member FIRST_SNAPSHOT (labelled "target", its weights under `stored`
+TARGET_STEPS); the yardstick and every other member are absent, and after_update takes no
+snapshot and changes no weights (level 1 still runs). The target's share is 1, so level 1
+gives it slots until its rows cover every league environment.
+
 Snapshot schedule (`SnapshotSchedule`, v2's src/bnb/runtime/snapshots.py): v2's
 LEAGUE_SNAPSHOTS, 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 110, 130 and 160M environment
 steps, then every 30M (the last gap). Retention (`retained`, v2's src/bnb/league/pool.py):
@@ -89,6 +95,8 @@ EMA = 1
 UNIFORM = 2
 FIRST_SNAPSHOT = 3
 RETIRED = -1  # the member of a league game whose member has left the league (not tallied)
+TARGET_STEPS = 0  # the frozen target's key in League.stored (exploitation, League.fix)
+TARGET_LABEL = "target"
 SCRIPTED_KIND, EMA_KIND, UNIFORM_KIND, SNAPSHOT_KIND, PERSONA_KIND = (
     "scripted",
     "ema",
@@ -289,6 +297,7 @@ class League:
         self.taken = 0  # snapshots taken so far
         self.loads = 0  # network slot loads so far (level 1)
         self.opened = False
+        self.frozen = False  # the pool is the one frozen target (fix)
         self.template: Stepper | None = None  # the network the slots' weights fill
         self.table: NetworkTable | None = None
         self._sync()
@@ -620,6 +629,35 @@ class League:
         self.free_drained(rows)
         self.allocate(rows, averages, policy)
 
+    def fix(self, policy, weights: dict[str, Tensor]) -> None:
+        """Exploitation's start in place of `open`: the pool becomes the one frozen network
+        `weights` (stepper_weights of the policy's architecture), member FIRST_SNAPSHOT
+        labelled "target"; the yardstick leaves the pool and no other member joins
+        (after_update keeps the pool as it is). Level 1 loads the target's slots."""
+        if self.opened:
+            raise RuntimeError("the league is already open")
+        if self.snapshot_members < 1:
+            raise ValueError("exploitation holds the target as a snapshot: snapshot_members >= 1")
+        self.template = template(policy)
+        expected = set(stepper_weights(policy))
+        if set(weights) != expected:
+            raise ValueError("the target's weights are not of the learner's architecture")
+        self.present.zero_()
+        self.stored[TARGET_STEPS] = {
+            name: value.detach().to("cpu", copy=True) for name, value in weights.items()
+        }
+        self.ordinal[FIRST_SNAPSHOT] = 0
+        self.snapshot_step[FIRST_SNAPSHOT] = TARGET_STEPS
+        self.taken = 1
+        self._start_member(FIRST_SNAPSHOT)
+        self._freeze()
+        self.opened = True
+        self.allocate([0] * self.entries)
+
+    def _freeze(self) -> None:
+        self.frozen = True
+        self.labels[FIRST_SNAPSHOT] = TARGET_LABEL
+
     def after_update(
         self, policy, averages, steps_before: int, steps_after: int, member: Tensor, slot: Tensor
     ) -> Tensor:
@@ -634,6 +672,9 @@ class League:
             raise RuntimeError("League.open comes before the first after_update (RL's start)")
         rows = self.slot_rows(slot)
         self.free_drained(rows)
+        if self.frozen:
+            self.allocate(rows)
+            return member
         if self.schedule.due(steps_before, steps_after):
             ordinals = [*self.ordinal.values(), self.taken]  # the new snapshot's ordinal last
             kept = retained(ordinals, self.recent, self.history_from, self.snapshot_members)
@@ -684,6 +725,13 @@ class League:
         if orphans:
             raise RuntimeError(f"league slots {orphans} have games but are free")
         self.allocate(rows)
+        if self.frozen:
+            held = len(self._loaded(FIRST_SNAPSHOT)) * width
+            if held < league_envs:
+                raise RuntimeError(
+                    f"the target's slots hold {held} rows, fewer than the {league_envs} league "
+                    "environments (raise league_spare_slots or league_capacity_factor)"
+                )
         networks = [index for index in range(self.slot_count) if self.slot_state[index] != FREE]
         if not networks or league_envs == 0:
             self.table = None
@@ -812,15 +860,24 @@ class League:
             "ordinal": dict(self.ordinal),
             "snapshot_step": dict(self.snapshot_step),
             "stored": {
-                steps: None if self.snapshot_directory is not None else weights
+                steps: None if self._on_disk(steps) else weights
                 for steps, weights in self.stored.items()
             },
             "taken": self.taken,
             "loads": self.loads,
             "opened": self.opened,
+            "frozen": self.frozen,
             "width": self.width,
             "league_envs": self.league_envs,
         }
+
+    def _on_disk(self, steps: int) -> bool:
+        """Whether a stored snapshot's weights are in `snapshot_directory` (then a state()
+        names them without weights)."""
+        return (
+            self.snapshot_directory is not None
+            and snapshot_path(self.snapshot_directory, steps).exists()
+        )
 
     def load(self, state: dict, policy, averages, directory: Path | None = None) -> None:
         """Restore a state(); the snapshots it names without weights are read from `directory`
@@ -844,6 +901,8 @@ class League:
         self.taken, self.loads = state["taken"], state["loads"]
         self.opened, self.width = state["opened"], state["width"]
         self.league_envs = state["league_envs"]
+        if state.get("frozen", False):
+            self._freeze()
         self.template = template(policy)
         self.stored = {}
         for steps, weights in state["stored"].items():
