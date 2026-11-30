@@ -190,7 +190,7 @@ def decompose(
     (store.batch_index's, host), split into two halves of its micro-batches; `counts`
     (RolloutStore.counts), `loss_names`, `blank_teacher`, `weights` and `support` as `update`
     uses them. Leaves every .grad as it was; draws nothing."""
-    from lean.learn.training import loss_inputs, minibatch_loss
+    from lean.learn.training import loss_inputs, minibatch_loss, privileged_input
 
     device = store.device
     rows = [row for row, owner in enumerate(owners) if owner == 0]
@@ -214,6 +214,7 @@ def decompose(
                 denominators,
                 support,
                 parts=True,
+                **privileged_input(batch),
             )
             if accumulated is None:
                 names = tuple(terms)
