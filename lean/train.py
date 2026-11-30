@@ -55,8 +55,9 @@ LearnConfig's 4). `--auto-size` lays the update out for the machine's memory fro
 environment ticks and views), and the micro-batch; the update, and every hyperparameter
 defined on it, is unchanged. It probes the model the run trains (fresh with `--settings` and
 `--recurrence`, `--start`'s or the `--exploit` target's); data-parallel, the main process
-probes its share of the environments and every process takes that layout. Each update's line has `steps_per_second` and the peak memory
-(`peak_allocated_gib` on a GPU, `peak_resident_gib` on the CPU).
+probes its share of the environments and every process takes that layout. Each update's line
+has `steps_per_second` and the peak memory (`peak_allocated_gib` on a GPU,
+`peak_resident_gib` on the CPU).
 
 `--seed` fixes the initial weights, the scenario draws and the data order. The explicit
 generator (sampling, data order, league draws) is seeded `--seed` + GENERATOR_SEED_OFFSET and
@@ -72,8 +73,8 @@ count, the segment's length and the team-size range match.
 `--settings FILE` (a fresh run): a JSON object {"learn": {...}, "game": {...}, "model": {...}}
 of LearnConfig, GameConfig and ModelConfig fields that replace the defaults (lists become
 tuples where the default is a tuple). The run's plan keeps it, so `--resume` plays the same
-game; with `--start` the model fields must equal the checkpoint's model (a different model
-needs a fresh run).
+game; with `--start` the model fields must equal the checkpoint's model but for
+START_MODEL_FIELDS (a different model needs a fresh run).
 
 `--compile` (the default) compiles the rollout tick and the update's loss. An update
 collects LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs`
@@ -103,6 +104,14 @@ write (600 above), and the unit's TimeoutStopSec above that.
 `--recurrence rg_lru|gru` and `--recurrent-width N` set a fresh model's recurrent cell and
 recurrent branch width (ModelConfig; kept in the checkpoint, so `--resume` and `--start` take
 the checkpoint's). The trainer prints the model's parameter counts at the start.
+
+`--privileged-critic` builds the policy with ModelConfig.privileged_critic: the value head also
+reads the true state of each seat's living enemies (lean.model.privileged), collected and stored
+with the rollout; `--privileged-stop-gradient` with it sets ModelConfig.privileged_stop_gradient
+(the flags, or the same fields in `--settings`, the flags last). They apply to a fresh run and to
+one from `--start` (START_MODEL_FIELDS: a BC checkpoint without the encoder gets a fresh one; its
+other weights load as they are); `--resume` keeps its checkpoint's model, and `--exploit`
+without `--start` the target's.
 """
 
 import argparse
@@ -204,6 +213,9 @@ GENERATOR_SEED_OFFSET = 1_000_003
 # The deal generator's seed less the default generators' (another large prime).
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
+# The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
+# critic's (a checkpoint without its encoder gets a fresh one, lean.model.privileged).
+START_MODEL_FIELDS = ("privileged_critic", "privileged_hidden", "privileged_stop_gradient")
 
 
 class StopRequest:
@@ -876,9 +888,21 @@ def with_settings(config, changes: dict):
     return dataclasses.replace(config, **converted)
 
 
+def model_flags(arguments) -> dict:
+    """The ModelConfig fields the model flags set (--privileged-critic,
+    --privileged-stop-gradient), applied after the model settings; none when not given."""
+    flags = {}
+    if arguments.privileged_critic:
+        flags["privileged_critic"] = True
+    if arguments.privileged_stop_gradient:
+        flags["privileged_stop_gradient"] = True
+    return flags
+
+
 def fresh_model_config(arguments, game_config, config: LearnConfig, model_settings: dict):
     """A fresh model's ModelConfig: the arena's, the critic's levels the learner's
-    (LearnConfig.level_names), with --recurrence, --recurrent-width and the model settings."""
+    (LearnConfig.level_names), with --recurrence, --recurrent-width, the model settings and
+    then the model flags (model_flags)."""
     architecture = {
         name: value
         for name, value in (
@@ -887,12 +911,20 @@ def fresh_model_config(arguments, game_config, config: LearnConfig, model_settin
         )
         if value is not None
     }
-    return with_settings(
+    fresh = with_settings(
         model.ModelConfig.for_arena(
             game_config.arena_radius, value_level_names=config.level_names, **architecture
         ),
         model_settings,
     )
+    return dataclasses.replace(fresh, **model_flags(arguments))
+
+
+def start_model_config(start_config, arguments, model_settings: dict):
+    """The model of a run from --start: the checkpoint's `start_config` with the model
+    settings' START_MODEL_FIELDS and then the model flags (model_flags)."""
+    changes = {name: value for name, value in model_settings.items() if name in START_MODEL_FIELDS}
+    return dataclasses.replace(with_settings(start_config, changes), **model_flags(arguments))
 
 
 def auto_layout(
@@ -913,7 +945,9 @@ def auto_layout(
     failure = None
     if main:
         if arguments.start is not None:
-            probed = load_checkpoint(arguments.start, "cpu")["model_config"]
+            probed = start_model_config(
+                load_checkpoint(arguments.start, "cpu")["model_config"], arguments, model_settings
+            )
         elif arguments.exploit is not None:
             target_path = exploit.parse_target(arguments.exploit)[0]
             probed = load_checkpoint(target_path, "cpu")["model_config"]
@@ -1074,6 +1108,19 @@ def main() -> None:
         default=None,
         help="a fresh model's recurrent branch width (default: ModelConfig.recurrent_width)",
     )
+    parser.add_argument(
+        "--privileged-critic",
+        action="store_true",
+        help="the value head also reads the true enemy state (ModelConfig.privileged_critic)",
+    )
+    parser.add_argument(
+        "--privileged-stop-gradient",
+        action="store_true",
+        help=(
+            "with --privileged-critic: the value head reads the trunk detached "
+            "(ModelConfig.privileged_stop_gradient)"
+        ),
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
@@ -1133,6 +1180,10 @@ def main() -> None:
         parser.error("--settings is for a fresh run: a resumed run keeps its own")
     if arguments.auto_size and arguments.resume is not None:
         parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
+    if arguments.privileged_stop_gradient and not arguments.privileged_critic:
+        parser.error("--privileged-stop-gradient needs --privileged-critic")
+    if arguments.privileged_critic and arguments.resume is not None:
+        parser.error("--privileged-critic: a resume keeps its checkpoint's model")
 
     parallel, device = data_parallel.start(arguments.device)
     try:
@@ -1189,6 +1240,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 for name, value in (
                     ("--recurrence", arguments.recurrence),
                     ("--recurrent-width", arguments.recurrent_width),
+                    ("--privileged-critic", arguments.privileged_critic or None),
                     ("model settings", settings["model"] or None),
                 )
                 if value is not None
@@ -1200,10 +1252,16 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 )
         if settings["model"] and arguments.start is not None:
             start_model = load_checkpoint(arguments.start, "cpu")["model_config"]
-            if with_settings(start_model, settings["model"]) != start_model:
+            kept = {
+                name: value
+                for name, value in settings["model"].items()
+                if name not in START_MODEL_FIELDS
+            }
+            if with_settings(start_model, kept) != start_model:
                 parser.error(
                     "model settings differ from --start's checkpoint model: a different model "
-                    "needs a fresh run"
+                    f"needs a fresh run (from --start only {', '.join(START_MODEL_FIELDS)} may "
+                    "change)"
                 )
         config = with_settings(
             smoke_config() if arguments.smoke else LearnConfig(), settings["learn"]
@@ -1295,8 +1353,19 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         stages = stages[stages.index(resumed["stage"]) :]
     elif plan["start"] is not None:
         checkpoint = load_checkpoint(Path(plan["start"]), device)
-        policy = model.Policy(checkpoint["model_config"]).to(device)
-        policy.load_state_dict(policy_weights(checkpoint, config.handoff))
+        start_config = start_model_config(
+            checkpoint["model_config"], arguments, plan["settings"]["model"]
+        )
+        policy = model.Policy(start_config).to(device)
+        weights = policy_weights(checkpoint, config.handoff)
+        if start_config.privileged_critic and not checkpoint["model_config"].privileged_critic:
+            # The checkpoint has no privileged encoder: the policy's fresh one is kept.
+            weights.update(
+                (name, value)
+                for name, value in policy.state_dict().items()
+                if name.startswith("privileged_encoder.")
+            )
+        policy.load_state_dict(weights)
     if parallel is not None:
         # Every process starts from rank 0's weights; the other ranks' default generators (the
         # compiled rollout's draws) then take their own seeds.

@@ -204,6 +204,24 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   update's loss reads no geometry); `observed` is resident (counted on the device). The
   counts per view are own, next_valid, labelled and observed tokens (the pair counts went
   with the pair losses).
+- **Privileged critic** (branch critic-48, 2026-11-30; `ModelConfig.privileged_critic`, off by
+  default; `--privileged-critic`, `--privileged-stop-gradient`; `lean/model/NOTES.md`). On:
+  `act` builds each seat's `privileged_record` from the true state and the live step adds the
+  encoder's term to the value, so the stored values and the bootstrap are the privileged
+  critic's; `collect` keeps the record per tick (`Rollout.privileged`, float32 in the store,
+  9 floats = 36 bytes per ship slot and tick); the update's loss, the fresh-target pass
+  (`targets_every_epoch`), the gradient decomposition and the diagnostics read it
+  (`training.privileged_names`, `privileged_input`). Off: no record is built, stored or read,
+  and the calls are the ones made before the option existed.
+  Cost, measured on the CPU, eager, float32 (4 threads, 2026-11-30), option on against off:
+  the store 6.13 -> 7.04 MB at 32 environments x 64 ticks (+14.7%; at the default update,
+  512 ticks x 3,073 views x 8 slots, +453 MB of pinned host memory); the encoder's activations
+  held for the backward pass, 72 MB per micro-batch of 512 ticks x 2 views; at 32
+  environments x 64 ticks (48 seats; two rounds of three updates each, medians) collect 10.4
+  -> 11.3 s (+8%) and the update 13.1 -> 13.8 s (+5%; 14.3 s with the stop-gradient), single
+  updates spreading about 5%; at the default shapes the live step of one 512-seat chunk 109 ->
+  113 ms (+4%) and one micro-batch's forward and backward 849 -> 864 ms (+2%). Not measured on
+  a GPU; the compile tripwire (`docs/rewrite/sections/scoreboard/compile_check.py`) needs one.
 
 ## The league
 
@@ -512,7 +530,10 @@ support built once), `test_hit_head.py`, `test_probe.py` (the trained rows are t
 in a fogged rollout, the seen label, the probe reads only its two tokens and the order, its rows
 are the observed pairs with the game's targets and no NaN from masked rows, it fits to a plateau
 below the baseline and a warm start stops sooner, it leaves torch's default generator alone),
-`test_rewards.py`, `test_store.py`, `test_diagnostics.py` (explained variance and calibration
+`test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
+stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
+update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
+does; slow: the compiled path), `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training
 unchanged with the pass on), `test_wandb_views.py` (every panel's series logged by a smoke

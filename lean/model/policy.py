@@ -21,6 +21,7 @@ from lean import contract
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.position import Rotary, make_position_code
 from lean.model.priors import column_log_prior, log_prior
+from lean.model.privileged import PrivilegedEncoder
 from lean.model.temporal import Temporal
 from lean.model.value import buffered_centres, hl_gauss_targets
 
@@ -182,6 +183,11 @@ class ModelConfig:
     recurrence: the temporal sublayer's recurrent cell, "rg_lru" (Griffin's RG-LRU) or "gru"
     (lean.model.gru). recurrent_width: the recurrent branch's width (its projections,
     convolution, state and carry rows); None is `width` (state_width).
+    privileged_critic: the value head also reads the true state of the seat's living enemies
+    through a separate encoder (lean.model.privileged; hidden width privileged_hidden), given
+    to step and sequence as `privileged`. privileged_stop_gradient: the value head then reads
+    the trunk's tokens detached, so the value loss trains the value head and the privileged
+    encoder only.
     """
 
     width: int = 128
@@ -229,6 +235,9 @@ class ModelConfig:
     incoming_class_frequencies: tuple[float, ...] = INCOMING_CLASS_FREQUENCIES
     damage_column: GeometryColumn = DAMAGE_COLUMN
     seen_rate: float = SEEN_RATE
+    privileged_critic: bool = False
+    privileged_hidden: int = 64
+    privileged_stop_gradient: bool = False
 
     @classmethod
     def for_arena(cls, arena_radius: float, **fields) -> ModelConfig:
@@ -578,6 +587,13 @@ class HeadGroup(nn.Module):
             for part, norm, last in zip(parts, self.norms, self.lasts, strict=True)
         ]
 
+    def head(self, index: int, inputs: Tensor) -> Tensor:
+        """Head `index` alone on `inputs`: its rows of the first projection, its norm and its
+        last layer (forward's output `index` when every head reads `inputs`)."""
+        rows = slice(index * self.hidden, (index + 1) * self.hidden)
+        part = F.linear(inputs, self.first.weight[rows], self.first.bias[rows])
+        return self.lasts[index](F.gelu(self.norms[index](part)))
+
 
 class Block(nn.Module):
     """One temporal sublayer, then `spatial_per_block` spatial sublayers (v2's temporal_first).
@@ -634,6 +650,12 @@ class Policy(nn.Module):
             2,
         )
         self.auxiliary_heads = HeadGroup(config.width, config.head_hidden, auxiliary, config)
+        # The privileged critic's encoder: absent (no parameters) unless the option is on.
+        self.privileged_encoder = (
+            PrivilegedEncoder(config.privileged_hidden, config.width)
+            if config.privileged_critic
+            else None
+        )
         # The supports on the device, built once (a table made inside a compiled graph is a
         # host-to-device copy at every call); not in the state dict.
         families = {"damage": (config.damage_column,)}
@@ -701,14 +723,22 @@ class Policy(nn.Module):
         return torch.zeros(config.blocks, envs, 1 + slots, 4, config.state_width, device=device)
 
     def step(
-        self, obs, carry: Tensor, position_offset: Tensor | None = None, reset: Tensor | None = None
+        self,
+        obs,
+        carry: Tensor,
+        position_offset: Tensor | None = None,
+        reset: Tensor | None = None,
+        privileged: Tensor | None = None,
     ):
         """One tick.
 
         obs: lean.contract.Obs with fields shaped (E, ...). carry: from initial_carry or a
         previous call. position_offset: optional (E, 2) metres added to positions in the
         token code only (see draw_position_offset). reset: optional (E,) bool, zero the
-        carry of those environments before this tick.
+        carry of those environments before this tick. privileged: optional (E, N,
+        PRIVILEGED_COLUMNS), lean.model.privileged.privileged_record: the value logits then
+        include the privileged encoder's term (config.privileged_critic); without it they are
+        the trunk's alone and the encoder does not run.
         Returns policy logits (E, N, 42), value logits (E, N, value_levels, BINS) and the new
         carry. Outputs of rows with key_mask False are meaningless and their carry is zero.
         """
@@ -718,6 +748,7 @@ class Policy(nn.Module):
             None if reset is None else reset[None],
             None if position_offset is None else position_offset[None],
             with_auxiliary=False,
+            privileged=None if privileged is None else privileged[None],
         )
         return logits[0], value_logits[0], carry
 
@@ -727,12 +758,14 @@ class Policy(nn.Module):
         carry: Tensor,
         reset: Tensor,
         position_offset: Tensor | None = None,
+        privileged: Tensor | None = None,
     ) -> Sequence:
         """T ticks for the learner; equal to T calls of step.
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
         0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
-        (E, 2) or (T, E, 2) metres.
+        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS), as
+        step's.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, NEXT_STATE, BINS) (a categorical per column of
         next_state_target, over the bins of next_state_centres), hit logits (T, E, N,
@@ -751,9 +784,10 @@ class Policy(nn.Module):
             reset,
             position_offset,
             with_auxiliary=True,
+            privileged=privileged,
         )
 
-    def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary):
+    def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary, privileged=None):
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (
@@ -820,7 +854,17 @@ class Policy(nn.Module):
             tokens = tokens.view(ticks, envs, 1 + slots, -1)
 
         ships = tokens[:, :, 1:]
-        logits, value_logits = self.heads(ships)
+        if privileged is None:
+            logits, value_logits = self.heads(ships)
+        else:
+            if self.privileged_encoder is None:
+                raise ValueError("privileged inputs given to a policy without a privileged critic")
+            # The value head reads the tokens (detached under privileged_stop_gradient) plus
+            # the encoder's term; the policy head reads the tokens alone.
+            valued = ships.detach() if self.config.privileged_stop_gradient else ships
+            extra = self.privileged_encoder(pos, obs["heading"], privileged)
+            logits = self.heads.head(0, ships)
+            value_logits = self.heads.head(1, valued + extra.to(valued.dtype))
         value_logits = value_logits.view(
             ticks, envs, slots, self.config.value_levels, self.config.value_bins
         )

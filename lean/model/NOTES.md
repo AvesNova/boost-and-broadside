@@ -171,6 +171,29 @@ game, 128 environments x 6,000 ticks on the CPU, `docs/rewrite/sections/heads-27
 next-state record's last column (`seen_targets`): one float16 column more in the stored record,
 no new rollout field.
 
+## Privileged critic (branch critic-48, 2026-11-30; off by default)
+
+`ModelConfig.privileged_critic`: the value head also reads the true state of the seat's living
+enemies, which the fogged observation hides. `privileged.py`: `privileged_record(state,
+seat_environment, seat_team)` gives (S, N, 9) float32 per seat (`PRIVILEGED_COLUMNS`: true x, y,
+heading cos and sin, world velocity x and y, energy and shield fractions, then `enemy`, 1 on a
+living enemy; every other row zero). `PrivilegedEncoder` is separate from the trunk: for each
+ship slot i and enemy j, 11 features in i's own frame (the offset's two components and length,
+symlog over 1,000 m; its unit direction; the enemy's heading and world velocity in that frame;
+its energy and shield), a two-layer MLP (`privileged_hidden` 64), mean and maximum over the
+living enemies, one Linear to the trunk's width (21,440 parameters, 1% of the model's). The
+result is added to the ship tokens the value head reads; the policy head and the auxiliary heads
+read the tokens alone (`HeadGroup.head` runs one head). The last Linear starts at zero, so a
+fresh encoder leaves the critic's outputs as they were.
+
+`privileged_stop_gradient` (default False): the value head reads the tokens detached, so the
+value loss trains the value head and the encoder and no longer the trunk.
+
+`step` and `sequence` take the record as `privileged`; without it the encoder does not run and
+the value logits are the trunk's alone (the league's networks and the evaluation runner call it
+that way). With the option off the policy has no encoder and its state dict is unchanged, so
+earlier checkpoints load.
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the

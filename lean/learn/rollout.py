@@ -33,6 +33,7 @@ from lean.model.agent import (
     seat_view,
     select_environments,
 )
+from lean.model.privileged import privileged_record
 from lean.model.value import decode_value
 from lean.scripted import ScriptedConfig
 
@@ -67,7 +68,9 @@ class Decision(NamedTuple):
     every seat with each seat's `position_offset` (S, 2), its sampled `joint` actions (S, N),
     their `log_probability` and the decoded `value` (S, N, LEVELS) (zero outside `own`) on the
     critic's support `value_centres` (LEVELS, BINS), the policy's new carry `policy_carry`, and
-    the scripted agent's move for every ship (`scripted`)."""
+    the scripted agent's move for every ship (`scripted`). `privileged` (S, N,
+    PRIVILEGED_COLUMNS): the privileged critic's record the value was computed with, None
+    with the option off."""
 
     views: tuple[Obs, Obs]
     observation: Obs
@@ -79,6 +82,7 @@ class Decision(NamedTuple):
     policy_carry: Tensor
     scripted_rows: dict | None
     teacher_row: Tensor
+    privileged: Tensor | None = None
 
 
 @dataclass
@@ -194,6 +198,9 @@ class Rollout:
     (RolloutStore.end_segment); only the update's last segment keeps an unlabelled tail. The
     store then unlabels the rows whose bullet could not report a miss (store.unresolved_rows:
     before an episode end or the update's end); this record keeps them.
+    privileged: (T, S, N, PRIVILEGED_COLUMNS) lean.model.privileged.privileged_record on
+    that tick's state, the privileged critic's input; None with the option off
+    (ModelConfig.privileged_critic).
     bootstrap_value: (S, N, LEVELS) value after the last tick, zero outside `own` except on
     fallen ships' team-wide levels (returns.fallen_team_values).
     value_centres: (LEVELS, BINS) the critic's support the values were decoded with.
@@ -232,6 +239,7 @@ class Rollout:
     carry: CollectCarry
     # (lean.learn.diagnostics.GAME_WIDTH,) the segment's game statistics (tick_game_sums).
     game_sums: Tensor | None = None
+    privileged: Tensor | None = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
     TICK_FIELDS = (
@@ -249,6 +257,7 @@ class Rollout:
         "geometry",
         "fallen",
         "deal_row",
+        "privileged",
     )
 
 
@@ -704,13 +713,20 @@ def assemble_hit_labels(outcomes: Tensor) -> Tensor:
 
 
 @torch.compiler.nested_compile_region
-def _policy_chunk(policy, fields: tuple, carry: Tensor, offset: Tensor, reset: Tensor | None):
+def _policy_chunk(
+    policy,
+    fields: tuple,
+    carry: Tensor,
+    offset: Tensor,
+    reset: Tensor | None,
+    privileged: Tensor | None = None,
+):
     """One chunk of chunked_step: Policy.step on a chunk's rows (a nested compile region,
     decorated here, outside any traced code)."""
-    return policy.step(Obs(*fields), carry, offset, reset)
+    return policy.step(Obs(*fields), carry, offset, reset, privileged)
 
 
-def chunked_step(policy, chunks: int):
+def chunked_step(policy, chunks: int, privileged: Tensor | None = None):
     """`policy`'s step (Policy.step: (view, carry, offset, reset) -> (logits, value_logits,
     carry), rows on dimension 0 of the view and 1 of the carry) run over `chunks` equal row
     chunks (the last shorter when they do not divide) and the outputs joined: rows are
@@ -719,9 +735,14 @@ def chunked_step(policy, chunks: int):
     compile region (torch.compiler.nested_compile_region): the step is traced and compiled
     once and called per chunk, so the compile does not grow with the chunks. Under a dynamic
     compile the caller makes one call (act: compile_shapes "dynamic"): Dynamo (PyTorch 2.15)
-    cannot trace the region with unspecialised sizes and numbers ("Freevar has no source")."""
+    cannot trace the region with unspecialised sizes and numbers ("Freevar has no source").
+    `privileged` (rows, N, PRIVILEGED_COLUMNS) or None: Policy.step's, chunked with the rows."""
     if chunks <= 1:
-        return policy.step
+        if privileged is None:
+            return policy.step
+        return lambda view, carry, offset, reset=None: policy.step(
+            view, carry, offset, reset, privileged
+        )
 
     def forward(view, carry: Tensor, offset: Tensor, reset: Tensor | None = None):
         fields = tuple(getattr(view, field.name) for field in dataclasses.fields(view))
@@ -737,6 +758,7 @@ def chunked_step(policy, chunks: int):
                     carry[:, part],
                     offset[part],
                     None if reset is None else reset[part],
+                    None if privileged is None else privileged[part],
                 )
             )
         logits, value_logits, carries = zip(*parts, strict=True)
@@ -759,15 +781,24 @@ def act(
     (lean.model.agent.agent_step, the agent tick the league and evaluation share; its sampled
     joint action, log-probability and value) and the scripted agent's per-ship parameters
     (its moves are scripted_moves', after this). `support` (returns.value_support) the
-    critic's support on the device, else built here."""
+    critic's support on the device, else built here. With policy.config.privileged_critic the
+    seats' privileged record is built from `state` and the value includes its term; otherwise
+    nothing of it runs."""
     envs = state.exists.shape[0]
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
     views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
     observation = seat_view(views, seat_environment, seat_team)
     seat_offset = carry.position_offset.index_select(0, seat_environment)
+    privileged = None
+    if policy.config.privileged_critic:
+        privileged = privileged_record(state, seat_environment, seat_team)
     step = agent_step(
-        chunked_step(policy, config.policy_step_chunks if config.compile_shapes == "static" else 1),
+        chunked_step(
+            policy,
+            config.policy_step_chunks if config.compile_shapes == "static" else 1,
+            privileged,
+        ),
         config.bf16,
         observation,
         carry.policy,
@@ -791,6 +822,7 @@ def act(
         policy_carry=step.carry,
         scripted_rows=scripted_rows(opponent, state, carry),
         teacher_row=seat_environment * 2 + seat_team,
+        privileged=privileged,
     )
 
 
@@ -915,7 +947,9 @@ def collect(
     runs where it is used (scripted_moves): on the league environments every tick (the
     scripted members' moves), and with `teacher` on the self-play environments too, for the
     teacher's record on every seat (the BC target; without `teacher` Rollout.teacher is None:
-    RL once the teacher term is off, lean.train). Finished environments are re-dealt at
+    RL once the teacher term is off, lean.train). With policy.config.privileged_critic each
+    tick's privileged record is kept too (Rollout.privileged); otherwise none is built or
+    stored. Finished environments are re-dealt at
     once from deals drawn together at the segment's start (NextEpisodes: team sizes, the
     game's deal, personas, learner team, position offset) with a league member drawn as they
     finish, their carries treated as zero by the next step (`reset`); league games that end
@@ -1014,6 +1048,8 @@ def collect(
         }
         if teacher:
             tick_records["teacher"] = teacher_record
+        if decision.privileged is not None:
+            tick_records["privileged"] = decision.privileged
         if store is not None:
             store.write_tick(segment, index, tick_records)
         else:

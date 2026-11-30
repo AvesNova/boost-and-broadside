@@ -556,7 +556,7 @@ def diagnose(
     then fitted. Means over those views' valid rows. Draws from the probe's generators only."""
     from lean.learn.probe import PairRows, Probe, draw_rows
     from lean.learn.rollout import observed_rows
-    from lean.learn.training import loss_inputs, minibatch_loss
+    from lean.learn.training import loss_inputs, minibatch_loss, privileged_input
 
     device = store.device
     rows = [row for row, owner in enumerate(owners) if owner == 0]
@@ -576,7 +576,14 @@ def diagnose(
             game_token = torch.ones_like(observation.key_mask[..., :1])
             taps.mask = torch.cat([game_token, observation.key_mask], -1).flatten(0, 1)
             _, measures = minibatch_loss(
-                config, policy, *inputs, weights, denominators, support, errors=True
+                config,
+                policy,
+                *inputs,
+                weights,
+                denominators,
+                support,
+                errors=True,
+                **privileged_input(batch),
             )
             draw_rows(
                 pairs,

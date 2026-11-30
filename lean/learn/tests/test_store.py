@@ -71,7 +71,12 @@ def test_streamed_segments_equal_the_unstreamed_rollouts():
     seats = reference[0].done.shape[1]
     names = (
         store.observation_names
-        + tuple(name for name in reference[0].TICK_FIELDS if name != "position_offset")
+        + tuple(
+            name
+            for name in reference[0].TICK_FIELDS
+            # (A field the rollout was collected without is None: the privileged record.)
+            if name != "position_offset" and getattr(reference[0], name) is not None
+        )
         + ("hit_label",)
     )
     batch = whole_batch(store, names)
