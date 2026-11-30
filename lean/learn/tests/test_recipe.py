@@ -457,16 +457,20 @@ def test_update_refuses_an_optimiser_that_cannot_skip_without_a_host_read():
         update(config, policy, torch.optim.Adam(policy.parameters()), rollout, generator=generator)
 
 
-def test_the_learning_rate_warms_up_over_its_adam_steps_then_stays_constant():
+@pytest.mark.parametrize("cloning", [False, True])
+def test_the_learning_rate_warms_up_over_its_adam_steps_then_stays_constant(cloning):
+    """Catches a stage warmed up over the other stage's steps: RL over warmup_steps, the BC
+    stage over bc_warmup_steps."""
     config = LearnConfig()
-    warmup, peak = config.warmup_steps, config.learning_rate
+    warmup = config.bc_warmup_steps if cloning else config.warmup_steps
+    peak = config.learning_rate
     assert warmup % 2 == 0  # the half-way step below
-    assert learning_rate(config, 0) == pytest.approx(peak / warmup)
-    assert learning_rate(config, warmup // 2 - 1) == pytest.approx(peak / 2)
+    assert learning_rate(config, 0, cloning) == pytest.approx(peak / warmup)
+    assert learning_rate(config, warmup // 2 - 1, cloning) == pytest.approx(peak / 2)
     assert (
-        learning_rate(config, warmup - 1)
-        == learning_rate(config, warmup)
-        == learning_rate(config, 10**7)
+        learning_rate(config, warmup - 1, cloning)
+        == learning_rate(config, warmup, cloning)
+        == learning_rate(config, 10**7, cloning)
         == peak
     )
 

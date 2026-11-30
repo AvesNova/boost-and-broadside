@@ -86,8 +86,7 @@ def test_parked_field_slots_change_nothing_in_the_game():
 def test_each_environment_has_its_own_fields_and_sees_them():
     """Fields differ between environments, and the medium at the same point differs with them."""
     state, _, _ = fresh()
-    x = state.fields[:, core.FIELD_X]
-    assert (x[0] != x[1]).any()
+    assert (state.fields != state.fields[:1]).any(-1).any(-1)[1:].all()
     centre_of_first = state.fields[:, core.FIELD_X, :1], state.fields[:, core.FIELD_Y, :1]
     log_index, _, _ = core.medium(state.fields, *centre_of_first)
     first_used = core.field_mask(state.fields)[:, 0]

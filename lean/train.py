@@ -652,6 +652,7 @@ def smoke_config() -> LearnConfig:
         segment_ticks=8,
         micro_batch_views=4,
         warmup_steps=2,
+        bc_warmup_steps=2,
         bc_updates=2,
         rl_updates=2,
         league_snapshot_steps=(64,),

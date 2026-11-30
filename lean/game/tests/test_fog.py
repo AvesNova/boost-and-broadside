@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 
-from lean.contract import FIRES, GLOBAL_COLUMNS, POWERS, REAL, STICKS
+from lean.contract import FIRES, GLOBAL_COLUMNS, POWERS, REAL, SHIP_SCALARS, STICKS
 from lean.game import GameConfig, card, core, draw_noise, observe, reset, step
 from lean.game.tests.values import game_value
 from lean.scripted import ScriptedConfig, act, chaser_act, draw_uniforms, personas
@@ -619,11 +619,14 @@ def test_a_zone_death_out_of_sight_stays_hidden_until_seen():
     # both far out of ship 0's sight.
     state = duel([(0.0, 0.0), (FOG.arena_radius + 400.0, 0.0), (0.0, -2.0 * VISION)])
     state = state.replace(shield=torch.tensor([[100.0, 0.0, 100.0]]))
+    state = core.perceive(state, torch.tensor([[False, True, False]]))  # ship 1 seen once
     before = observe(FOG, state, 0)
+    assert before.key_mask[0].tolist() == [True, True, False]  # ship 2 never seen
     state, out = step(FOG, state, idle(state), no_noise(state))
     assert out.died[0].tolist() == [False, True, False] and not out.done[0]
     view = observe(FOG, state, 0)
-    assert torch.equal(view.key_mask, before.key_mask) and torch.equal(view.globals, before.globals)
+    assert not view.visible[0, 1] and torch.equal(view.key_mask, before.key_mask)
+    assert float(view.ship[0, 1, SHIP_SCALARS + 1]) == 1.0  # its alive flag, as last seen
     assert float(view.globals[0, ENEMY_ALIVE]) == pytest.approx(math.log(2.0))
     # The wreck comes into sight: the death is seen.
     edge = FOG.arena_radius + 400.0
