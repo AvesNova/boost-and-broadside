@@ -1,4 +1,4 @@
-"""Position codes for the token inputs, and the rotary angles of attention.
+"""Position codes for the token inputs, and the rotary angles and body frames of attention.
 
 A position code is one small module: positions (..., 2) metres in, features (..., features)
 out, with `features` (the output width) and `span` (metres: the range of the random position
@@ -9,6 +9,7 @@ period is hundreds of radians, and bf16 keeps 8 bits.
 """
 
 import math
+from typing import NamedTuple
 
 import torch
 from torch import Tensor, nn
@@ -149,3 +150,78 @@ class Rotary(nn.Module):
             return torch.cat(
                 [positions.float() @ self.waves.T, heading.float()[..., None] * self.harmonics], -1
             )
+
+
+class Frame(NamedTuple):
+    """The poses of a row of tokens for body-frame attention (`BodyFrame.frame`), shaped to
+    broadcast against (..., parts, heads, head_width): `cos`, `sin` (..., 1, 1, pairs) of the
+    position phases, `step` (..., 1, 1) long (the heading's ring step, 0 .. directions - 1),
+    `isotropic` (..., 1, 1) bool (a token with a position and no heading)."""
+
+    cos: Tensor
+    sin: Tensor
+    step: Tensor
+    isotropic: Tensor
+
+
+class BodyFrame(nn.Module):
+    """A representation of the planar rigid motions (rotations by whole ring steps, any
+    translation) on each attention head, after GTA (Miyato et al. 2024): attention applies a
+    token's pose to its query, key and value, and the inverse of the query's pose to the
+    attended sum.
+
+    The ring has `directions` unit vectors u_m at 2 pi m / directions. Per band (rate r = 2 pi /
+    period) a head holds one complex number z_m per direction with z_(m + directions / 2) =
+    conj(z_m), stored as directions / 2 pairs of real dimensions. The pose (heading step s,
+    position p) acts by z_m -> exp(i r p.u_m) z_(m - s): a cyclic turn of the ring by s steps,
+    then one plane rotation per pair. An isotropic token's ring is replaced by its mean over
+    the ring in place of the turn. Pairs per head: bands * directions / 2, band-major.
+    """
+
+    def __init__(self, config):
+        super().__init__()
+        self.directions = config.ring_directions
+        self.half = self.directions // 2
+        self.bands = len(config.ring_periods)
+        angles = 2.0 * math.pi * torch.arange(self.half, dtype=torch.float64) / self.directions
+        rates = 2.0 * math.pi / torch.tensor(config.ring_periods, dtype=torch.float64)
+        units = torch.stack([angles.cos(), angles.sin()], -1)
+        waves = (rates[:, None, None] * units[None]).reshape(-1, 2)  # (bands * half, 2)
+        self.register_buffer("waves", waves.float(), persistent=False)
+
+    def step(self, heading: Tensor) -> Tensor:
+        """The ring step nearest each heading (radians, any range): (...) long."""
+        scaled = heading.float() * (self.directions / (2.0 * math.pi))
+        return torch.remainder(torch.round(scaled).long(), self.directions)
+
+    def frame(self, positions: Tensor, heading: Tensor, isotropic: Tensor | None = None) -> Frame:
+        """The Frame of tokens at positions (..., 2) metres with heading (...) radians;
+        isotropic (...) bool marks the tokens without a heading (none when None)."""
+        with torch.autocast(positions.device.type, enabled=False):
+            phase = (positions.to(self.waves.dtype) @ self.waves.T)[..., None, None, :]
+        step = self.step(heading)
+        if isotropic is None:
+            isotropic = torch.zeros_like(step, dtype=torch.bool)
+        step = torch.where(isotropic, 0, step)
+        return Frame(phase.cos(), phase.sin(), step[..., None, None], isotropic[..., None, None])
+
+
+def ring_turn(tensor: Tensor, step: Tensor, isotropic: Tensor, bands: int, half: int) -> Tensor:
+    """Turn each band's ring (BodyFrame: `bands` bands of `half` pairs) by `step` ring steps:
+    tensor (..., head_width) laid out as [first of each pair | second of each pair | rest];
+    step long and isotropic bool broadcast against the tensor's leading axes. An isotropic
+    token's first dimensions become their mean over the ring and its second dimensions zero."""
+    pairs = bands * half
+    first = tensor[..., :pairs].unflatten(-1, (bands, half))
+    second = tensor[..., pairs : 2 * pairs].unflatten(-1, (bands, half))
+    # Ring slot m - step of the full ring; the second half is the conjugate of the first.
+    slot = torch.arange(half, device=tensor.device) - step[..., None, None]
+    slot = torch.remainder(slot, 2 * half).expand(first.shape)
+    turned_first = torch.cat([first, first], -1).gather(-1, slot)
+    turned_second = torch.cat([second, -second], -1).gather(-1, slot)
+    flat = isotropic[..., None, None]
+    turned_first = torch.where(flat, first.mean(-1, keepdim=True), turned_first)
+    turned_second = torch.where(flat, torch.zeros_like(second), turned_second)
+    return torch.cat(
+        [turned_first.flatten(-2), turned_second.flatten(-2), tensor[..., 2 * pairs :]], -1
+    )
