@@ -145,13 +145,13 @@ class GameConfig:
     # "circle" every deflector number is a runtime input (`with_hit_model`).
     deflector: str = "circle"
     # The hit test's targets per bullet (`_hit_test`, `hit_targets`): each bullet is tested
-    # against its `near_targets` nearest living ships at tick start instead of every ship, so
-    # the test costs bullets x near_targets pairs after one distance pass, not bullets x ships
-    # (64v64: 196,608 pairs an environment tested in full, against 12,288 at 8). The same
-    # contacts as the full test unless a bullet has more than `near_targets` living ships
-    # within one tick's reach of it (the largest contact radius plus the relative move, tens
-    # of metres: ships that close are colliding). With at most `near_targets` slots (4v4), or
-    # 0, every ship is tested: the full test, unchanged.
+    # against the `near_targets` living ships it passes closest to in the tick instead of
+    # every ship, so the test costs bullets x near_targets pairs after one closest-approach
+    # pass, not bullets x ships (64v64: 196,608 pairs an environment tested in full, against
+    # 12,288 at 8). The same contacts as the full test unless a bullet's path comes within
+    # contact reach (the hit radius, the deflector's circle) of more than `near_targets`
+    # living ships in one tick. With at most `near_targets` slots (4v4), or 0, every ship is
+    # tested: the full test, unchanged.
     near_targets: int = 8
 
 
@@ -1809,7 +1809,7 @@ def _hit_test(
     index: SimpleNamespace,
 ) -> Contact:
     """The swept test between the two straight motions, every bullet against every ship
-    ((E, 2, N K, N), x and y on the second axis; against its nearest ships only,
+    ((E, 2, N K, N), x and y on the second axis; against the ships it passes closest to only,
     (E, 2, N K, `hit_targets`), when there are more slots than GameConfig.near_targets), in the
     relative frame (bullet minus ship). A
     contact is a closest approach within the hit radius of a ship alive at tick start (a dead
@@ -1839,14 +1839,24 @@ def _hit_test(
         candidate = index.other & contactable.reshape(E, N * K, 1) & state.alive[:, None, :]
         per_pair = _per_ship
     else:
-        # The nearest `targets` living ships of each bullet at tick start, not its owner
-        # (GameConfig.near_targets): one distance pass over every pair, then the test on
-        # (E, N K, targets) pairs whose ship is `near`.
+        # The `targets` living ships each bullet passes closest to this tick, not its owner
+        # (GameConfig.near_targets): one pass of the swept test's closest approach over every
+        # pair, then the test on (E, N K, targets) pairs whose ship is `near`. A contact or a
+        # deflector entry needs a closest approach within that ship's radius, so the kept
+        # pairs hold every one of them unless more ships than `targets` are that close.
         flat_xy = start_xy.reshape(E, 2, N * K)
+        travel = bullets[:, BULLET_X : BULLET_Y + 1].reshape(E, 2, N * K) - flat_xy
         gap_x = flat_xy[:, 0, :, None] - ships[:, 0, None, :]
         gap_y = flat_xy[:, 1, :, None] - ships[:, 1, None, :]
+        pass_x = travel[:, 0, :, None] - moved[:, 0, None, :]
+        pass_y = travel[:, 1, :, None] - moved[:, 1, None, :]
+        along = -(gap_x * pass_x + gap_y * pass_y) / (pass_x * pass_x + pass_y * pass_y).clamp_min(
+            1e-12
+        )
+        along = along.clamp(0.0, 1.0)
+        near_x, near_y = gap_x + along * pass_x, gap_y + along * pass_y
         distance = torch.where(
-            index.other & state.alive[:, None, :], gap_x * gap_x + gap_y * gap_y, torch.inf
+            index.other & state.alive[:, None, :], near_x * near_x + near_y * near_y, torch.inf
         )
         nearest, near = distance.topk(targets, dim=-1, largest=False)
         position = index.ship[:targets]
