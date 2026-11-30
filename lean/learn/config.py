@@ -227,6 +227,12 @@ class LearnConfig:
     # run) and makes a second compile an error, so a stray dynamic shape fails loudly;
     # "dynamic" compiles once for every size (duck sizing off), for runs whose sizes change.
     compile_shapes: str = "static"
+    # The loss micro-batch's compiled forward and backward (training.minibatch_loss) replayed
+    # as CUDA graphs (torch.compile mode "reduce-overhead"; compile_shapes "static" on a GPU
+    # only). Speed only: the same kernels, without the host's per-kernel launches, which
+    # bound the micro-batch at 2 views (RTX 5060 Ti, RL at 2,048 environments: the loss
+    # loop 134 s -> 78 s per update).
+    loss_cuda_graphs: bool = True
     # The rollout's live-policy step (rollout.act) runs its seats in this many equal chunks
     # (rollout.chunked_step; the league networks' slot tables stay whole; one call under
     # compile_shapes "dynamic"). Speed only: the rows

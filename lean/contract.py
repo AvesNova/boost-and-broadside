@@ -173,10 +173,14 @@ def compile_dynamic(function):
 class StaticGraph:
     """A function compiled for the sizes, strides and Python numbers of its first call
     (torch.compile with dynamic=False); every later call that would compile again raises
-    (torch.compiler stance fail_on_recompile) instead of recompiling."""
+    (torch.compiler stance fail_on_recompile) instead of recompiling. With `cuda_graphs` it
+    is replayed as CUDA graphs (mode "reduce-overhead"): its outputs are valid until its next
+    call."""
 
-    def __init__(self, function):
-        self.compiled = torch.compile(function, dynamic=False)
+    def __init__(self, function, cuda_graphs: bool = False):
+        self.compiled = torch.compile(
+            function, dynamic=False, mode="reduce-overhead" if cuda_graphs else None
+        )
         self.traced = False
 
     def __call__(self, *arguments, **keywords):
@@ -188,17 +192,18 @@ class StaticGraph:
             return self.compiled(*arguments, **keywords)
 
 
-def compile_graph(function, shapes: str):
+def compile_graph(function, shapes: str, cuda_graphs: bool = False):
     """`function` under torch.compile, `shapes` one of COMPILE_SHAPES: "static" (a training
     run: every size is fixed for the run, so the graph is specialised to them, run-uniform
-    Python numbers are folded in, and a second compile is an error, StaticGraph) or
-    "dynamic" (evaluation across sizes, compile_dynamic)."""
+    Python numbers are folded in, and a second compile is an error, StaticGraph, replayed as
+    CUDA graphs with `cuda_graphs`) or "dynamic" (evaluation across sizes, compile_dynamic;
+    `cuda_graphs` ignored)."""
     if shapes == "dynamic":
         return compile_dynamic(function)
     if shapes != "static":
         raise ValueError(f"compile shapes {shapes!r}, expected one of {COMPILE_SHAPES}")
     _default_compile_cache()
-    return StaticGraph(function)
+    return StaticGraph(function, cuda_graphs)
 
 
 def random_keywords(generator: torch.Generator | None, device) -> dict:

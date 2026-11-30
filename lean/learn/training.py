@@ -165,9 +165,10 @@ def make_optimiser(config: LearnConfig, policy) -> torch.optim.Optimizer:
 def accumulate(summed: list | None, gradients) -> list:
     """`summed` + `gradients` per parameter (None: nothing yet), in place, as backward's
     accumulation into .grad (the same additions in the same order) in one multi-tensor add;
-    a parameter without a gradient (None) keeps none until one arrives."""
+    a parameter without a gradient (None) keeps none until one arrives. The first gradients
+    are copied: a CUDA graph's outputs are overwritten by its next replay."""
     if summed is None:
-        return list(gradients)
+        return [None if gradient is None else gradient.clone() for gradient in gradients]
     both = [
         index
         for index, (total, gradient) in enumerate(zip(summed, gradients, strict=True))
@@ -748,6 +749,8 @@ def update(
 
         compiled_graphs = graphs(config.compile_shapes)
         loss_of, values = compiled_graphs.minibatch_loss, compiled_graphs.minibatch_values
+        if config.loss_cuda_graphs and store.device.type == "cuda":
+            loss_of = compiled_graphs.minibatch_loss_cuda_graphs
     else:
         loss_of, values = minibatch_loss, minibatch_values
     if cloning:
@@ -869,6 +872,9 @@ def update(
                 denominators = counts.index_select(0, members).sum(0)
                 if parallel is not None:
                     denominators = parallel.sum(denominators)
+            # A new step for the CUDA graphs (LearnConfig.loss_cuda_graphs): the previous
+            # micro-batch's outputs are consumed (its gradients added into `summed`).
+            torch.compiler.cudagraph_mark_step_begin()
             loss, measures = loss_of(
                 config,
                 policy,

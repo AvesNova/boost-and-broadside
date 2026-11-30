@@ -4,7 +4,7 @@ micro-batches.
 
     WANDB_MODE=disabled PYTHONPATH=. uv run --no-sync python docs/rewrite/sections/perf-29/bench.py \\
         --stage bc|rl [--updates 3] [--fill] [--profile] [--label TEXT] [--out rows.jsonl]
-        [--recurrence rg_lru|gru] [--recurrent-width N] [--micro N]
+        [--recurrence rg_lru|gru] [--recurrent-width N] [--micro N] [--no-loss-graphs] [--chunks N]
 
 `--fill` (RL): the league's snapshot members at their cap (LearnConfig.snapshot_members), copies
 of the fresh policy, and the uniform average, before the first collect (League.after_update
@@ -82,6 +82,10 @@ def main() -> None:
     parser.add_argument(
         "--recurrent-width", type=int, default=None, help="ModelConfig.recurrent_width"
     )
+    parser.add_argument(
+        "--no-loss-graphs", action="store_true", help="LearnConfig.loss_cuda_graphs False"
+    )
+    parser.add_argument("--chunks", type=int, default=None, help="LearnConfig.policy_step_chunks")
     arguments = parser.parse_args()
     os.makedirs(DATA, exist_ok=True)
 
@@ -89,6 +93,10 @@ def main() -> None:
     config = LearnConfig(diagnostics_every=0)
     if arguments.micro is not None:
         config = dataclasses.replace(config, micro_batch_views=arguments.micro)
+    if arguments.chunks is not None:
+        config = dataclasses.replace(config, policy_step_chunks=arguments.chunks)
+    if arguments.no_loss_graphs:
+        config = dataclasses.replace(config, loss_cuda_graphs=False)
     if arguments.spares is not None:
         config = dataclasses.replace(config, league_spare_slots=arguments.spares)
     if arguments.capacity_factor is not None:
@@ -116,6 +124,8 @@ def main() -> None:
         "snapshots": stage.league.snapshots,
         "envs": envs,
         "micro_batch_views": config.micro_batch_views,
+        "loss_cuda_graphs": config.loss_cuda_graphs,
+        "policy_step_chunks": config.policy_step_chunks,
         "league_spare_slots": config.league_spare_slots,
         "league_capacity_factor": config.league_capacity_factor,
         "recurrence": model_config.recurrence,
@@ -247,7 +257,8 @@ def profile(arguments, config, game_config, policy, stage, generator, setting) -
     report(prof, wall, "collect", PROFILE_TICKS, setting, arguments)
 
     # The loss: PROFILE_MICRO micro-batches inside a real update (the profiler steps per call).
-    loss = compiled.minibatch_loss
+    name = "minibatch_loss_cuda_graphs" if config.loss_cuda_graphs else "minibatch_loss"
+    loss = getattr(compiled, name)
     holder = {}
     calls = {"count": 0}
     start_at = 200
@@ -266,7 +277,7 @@ def profile(arguments, config, game_config, policy, stage, generator, setting) -
                 holder["prof"].__exit__(None, None, None)
             return loss(*args, **kwargs)
 
-    compiled.minibatch_loss = Wrapped()
+    setattr(compiled, name, Wrapped())
     try:
         update(
             config,
@@ -278,7 +289,7 @@ def profile(arguments, config, game_config, policy, stage, generator, setting) -
             cloning=teacher,
         )
     finally:
-        compiled.minibatch_loss = loss
+        setattr(compiled, name, loss)
     report(holder["prof"], holder["wall"], "learn", PROFILE_MICRO, setting, arguments)
 
 
