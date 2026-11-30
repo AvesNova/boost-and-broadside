@@ -1173,11 +1173,13 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         del target
         if main:
             score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
-    print(
-        f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
-        f"width {policy.config.state_width}, parameters {model.parameter_counts(policy.config)}",
-        flush=True,
-    )
+    if main:
+        print(
+            f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
+            f"width {policy.config.state_width}, "
+            f"parameters {model.parameter_counts(policy.config)}",
+            flush=True,
+        )
 
     stop = StopRequest()
     try:
