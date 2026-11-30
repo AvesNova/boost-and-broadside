@@ -1,6 +1,7 @@
 """Settings of the learner: the BC stage, PPO, the optimiser, weight averages, reward
 levels, the hit head, team-size draws, self-play and the league."""
 
+import math
 from dataclasses import dataclass
 
 from lean.contract import LEVEL_NAMES, level_names
@@ -122,6 +123,11 @@ class LearnConfig:
     # 0.999: about 16 updates at 128 steps each), then stays constant (no cooldown yet).
     learning_rate: float = 3e-4
     warmup_steps: int = 2000
+    # The learning rate after the warm-up: "constant" (the default), or "cosine" or "linear":
+    # a fall from learning_rate at the warm-up's end to learning_rate_floor x learning_rate at
+    # the stage's last Adam step (the stage's planned updates x epochs x minibatches).
+    learning_rate_decay: str = "constant"
+    learning_rate_floor: float = 0.0
     adam_epsilon: float = 1e-5
     # 2.0 (author 2026-11-29, after arm 3; 3.0 in arm 3, 1.0 before): at 1.0 the clip bound on
     # 97-99% of RL steps (norms 1.4-2.7), acting as a normaliser; at 3.0 it never bound (arm 3's
@@ -354,7 +360,29 @@ class LearnConfig:
         return self.level_names.index(name)
 
 
-def learning_rate(config: LearnConfig, step: int) -> float:
+LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
+
+
+def learning_rate(config: LearnConfig, step: int, total_steps: int | None = None) -> float:
     """Learning rate of Adam step `step` (from 0, counted from the stage's start): linear
-    warm-up over config.warmup_steps steps, then constant."""
-    return config.learning_rate * min(1.0, (step + 1) / max(1, config.warmup_steps))
+    warm-up over config.warmup_steps steps, then config.learning_rate_decay: constant, or a
+    cosine or linear fall to config.learning_rate_floor x config.learning_rate at step
+    `total_steps` - 1 (the stage's Adam steps; needed by the two decays) and beyond."""
+    if config.learning_rate_decay not in LEARNING_RATE_DECAYS:
+        raise ValueError(
+            f"learning_rate_decay is {config.learning_rate_decay!r}, not one of "
+            f"{LEARNING_RATE_DECAYS}"
+        )
+    rate = config.learning_rate * min(1.0, (step + 1) / max(1, config.warmup_steps))
+    if config.learning_rate_decay == "constant":
+        return rate
+    if total_steps is None:
+        raise ValueError(f"the {config.learning_rate_decay} decay needs the stage's Adam steps")
+    decay_steps = max(1, total_steps - 1 - config.warmup_steps)
+    progress = min(1.0, max(0.0, (step - config.warmup_steps) / decay_steps))
+    if config.learning_rate_decay == "cosine":
+        remaining = 0.5 * (1.0 + math.cos(math.pi * progress))
+    else:
+        remaining = 1.0 - progress
+    floor = config.learning_rate_floor
+    return rate * (floor + (1.0 - floor) * remaining)

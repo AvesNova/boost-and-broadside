@@ -444,6 +444,53 @@ def test_the_learning_rate_warms_up_over_its_adam_steps_then_stays_constant():
     )
 
 
+@pytest.mark.parametrize("decay", ["cosine", "linear"])
+def test_a_learning_rate_decay_falls_from_the_peak_to_the_floor_over_the_stage(decay):
+    """After the warm-up the rate falls from the peak to learning_rate_floor x the peak at
+    the stage's last step, never rising, half-way down at the middle of the decay."""
+    config = dataclasses.replace(LearnConfig(), learning_rate_decay=decay, learning_rate_floor=0.1)
+    warmup, peak = config.warmup_steps, config.learning_rate
+    total = 5 * warmup + 1
+    constant = LearnConfig()
+    for step in (0, warmup // 2, warmup - 1):
+        assert learning_rate(config, step, total) == learning_rate(constant, step)
+    assert learning_rate(config, warmup, total) == pytest.approx(peak)
+    rates = [learning_rate(config, step, total) for step in range(warmup, total)]
+    assert all(later <= earlier for earlier, later in zip(rates, rates[1:], strict=False))
+    floor = config.learning_rate_floor * peak
+    assert rates[len(rates) // 2] == pytest.approx((peak + floor) / 2)
+    assert rates[-1] == learning_rate(config, 2 * total, total) == pytest.approx(floor)
+    if decay == "linear":
+        quarter = rates[len(rates) // 4]
+        assert quarter == pytest.approx(peak - (peak - floor) / 4)
+
+
+def test_a_learning_rate_decay_needs_the_stage_length_and_a_known_name():
+    with pytest.raises(ValueError):
+        learning_rate(dataclasses.replace(LearnConfig(), learning_rate_decay="cosine"), 0)
+    with pytest.raises(ValueError):
+        learning_rate(dataclasses.replace(LearnConfig(), learning_rate_decay="step"), 0, 10)
+
+
+def test_an_update_follows_the_decay_through_the_stage():
+    config, policy, rollout, generator = rollout_of(epochs=2, learning_rate_decay="cosine")
+    optimiser = make_optimiser(config, policy)
+    steps = config.epochs * config.minibatches
+    metrics = update(
+        config,
+        policy,
+        optimiser,
+        rollout,
+        step_index=steps,
+        total_steps=3 * steps,
+        generator=generator,
+    )
+    assert metrics["learning_rate"] == pytest.approx(
+        learning_rate(config, 2 * steps - 1, 3 * steps)
+    )
+    assert metrics["learning_rate"] < learning_rate(config, steps, 3 * steps)
+
+
 def test_an_update_sets_the_rate_of_each_adam_step():
     config, policy, rollout, generator = rollout_of(epochs=2, warmup_steps=100)
     optimiser = make_optimiser(config, policy)

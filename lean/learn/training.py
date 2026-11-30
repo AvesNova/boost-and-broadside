@@ -528,6 +528,7 @@ def update(
     teacher_weight: float = 0.0,
     cloning: bool = False,
     step_index: int = 0,
+    total_steps: int | None = None,
     generator=None,
     compiled: bool = False,
     gradients: bool = False,
@@ -577,7 +578,8 @@ def update(
     one Adam step: the global gradient norm clipped to config.gradient_clip, and the step
     skipped (counted in `skipped_steps`) when that norm is not finite, through the fused
     optimiser's `found_inf` (no host read). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k); `adam_steps` reports the steps attempted.
+    is learning_rate(config, step_index + k, total_steps) (`total_steps`: the stage's Adam
+    steps, which the cosine and linear decays need); `adam_steps` reports the steps attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
     at collection; with config.targets_every_epoch they are recomputed from the current
@@ -653,7 +655,7 @@ def update(
     epoch_steps = []
     usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index)
+    rate = learning_rate(config, step_index, total_steps)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
@@ -739,7 +741,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps)
+                rate = learning_rate(config, step_index + steps, total_steps)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 for parameter, gradient in zip(parameters, summed, strict=True):

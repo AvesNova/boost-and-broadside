@@ -378,6 +378,7 @@ def run_stage(
             stage.optimiser,
             store,
             step_index=stage.adam_steps,
+            total_steps=stage.updates * config.epochs * config.minibatches,
             generator=generator,
             compiled=compiled,
             gradients=every > 0 and index % every == 0,
