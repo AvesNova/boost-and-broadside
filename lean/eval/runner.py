@@ -692,14 +692,15 @@ class _Run:
 
     def segment_stacks(self, widths: list[int], active: list[int]) -> list[tuple]:
         """The segment's batched calls: per precision with an active network, the whole stack
-        on W rows each, W the largest active width rounded up to a power of two (batched_moves
-        compiles with static shapes, so the widths are few graphs: one per power of two
-        used). Returns (NetworkStack, positions) per call."""
+        on W rows each, W the largest active width (at least E / 8) rounded up to a power of
+        two (batched_moves compiles with static shapes, so the widths are few graphs: one per
+        power of two used). Returns (NetworkStack, positions) per call."""
         calls = []
         for members, stack in zip(self.stack_members, self.stacks, strict=True):
             playing = [widths[index] for index in active if index in members]
             if playing:
-                width = 1 << (max(playing) - 1).bit_length()
+                # At least E / 8 rows: a drain or a ramp passes fewer widths (fewer graphs).
+                width = 1 << (max(max(playing), self.envs // 8, 2) - 1).bit_length()
                 calls.append((stack, torch.arange(width, device=self.device)))
         return calls
 
