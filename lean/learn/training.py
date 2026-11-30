@@ -85,6 +85,9 @@ MEASURES = (
 STORED_TARGET_VIEWS = 128
 # The update's own tallies beside the measures.
 UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")
+# The update's tallies computed from values every process shares (the summed gradients and
+# token counts): not summed over the processes.
+SAME_ON_EVERY_PROCESS = ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")
 # Power indices (lean.game.card: coast, dive, climb).
 POWER_NAMES = ("coast", "dive", "climb")
 
@@ -429,7 +432,12 @@ def minibatch_loss(
 
 @torch.no_grad()
 def target_pass(
-    config: LearnConfig, policy, store: RolloutStore, index: Tensor, values=minibatch_values
+    config: LearnConfig,
+    policy,
+    store: RolloutStore,
+    index: Tensor,
+    values=minibatch_values,
+    parallel=None,
 ) -> tuple[Tensor, Tensor]:
     """Advantages and value targets of every view, into store.targets(): the critic's
     values (`values`, minibatch_values or its compiled form, over the micro-batches of
@@ -442,7 +450,9 @@ def target_pass(
     Returns, on the device, the targets' range measures, usage_flags (4, LEVELS), the
     advantages' tallies before scaling (returns.advantage_sums, for each level's share), and
     the critic's sums (lean.learn.diagnostics.critic_sums of the values used against the
-    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling."""
+    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling.
+    `parallel` (lean.learn.parallel.DataParallel): the tallies and the advantages' scale are
+    over every process's views."""
     levels = len(config.level_names)
     advantage, target = store.targets(levels)
     support = value_support(config, policy.config.value_bins, store.device)
@@ -493,7 +503,15 @@ def target_pass(
         else:
             counts, paid, sums = counts + tally, paid | pays, sums + part
             critic, advantage_absolute = critic + fit, advantage_absolute + absolute
-    advantage.copy_(normalise_advantages(advantage, store.resident["own"]))
+    if parallel is not None:
+        counts, paid, sums, critic, advantage_absolute = parallel.sum_many(
+            [counts, paid, sums, critic, advantage_absolute]
+        )
+    advantage.copy_(
+        normalise_advantages(
+            advantage, store.resident["own"], None if parallel is None else parallel.sum_many
+        )
+    )
     return usage_flags(counts, paid, config), sums, (critic, advantage_absolute)
 
 
@@ -533,6 +551,7 @@ def update(
     gradients: bool = False,
     diagnose_heads: bool = False,
     probe=None,
+    parallel=None,
 ) -> dict[str, float]:
     """One update on the views of `data` (a RolloutStore, or one collected Rollout). Returns
     means over all minibatches as floats.
@@ -594,6 +613,15 @@ def update(
     Host reads and waits: the data order once and the wait for the store's copies (both at
     the start), the measures once at the end. Streaming adds a host wait per micro-batch
     only for a staging buffer's copy of two micro-batches before (RolloutStore.batches).
+
+    `parallel` (lean.learn.parallel.DataParallel; None in a single process): this process's
+    `data` is its share of the update's batch. Each epoch's minibatches are this process's
+    views in its own random order split into config.minibatches parts, the k-th minibatch the
+    union of every process's k-th part; the minibatch's token counts, the target pass's
+    tallies and the advantages' scale are summed over the processes, the gradients summed
+    before each step (so every process takes the same step) and the measures summed before
+    they are read: the update is the one of the whole batch. The gradient decomposition and
+    the diagnostics pass read this process's views only.
     """
     if not optimiser.defaults.get("fused"):
         raise ValueError(
@@ -662,7 +690,12 @@ def update(
     for epoch in range(config.epochs):
         if config.targets_every_epoch or epoch == 0:
             flags, sums, critic_part = target_pass(
-                config, policy, store, target_index, values if config.targets_every_epoch else None
+                config,
+                policy,
+                store,
+                target_index,
+                values if config.targets_every_epoch else None,
+                parallel,
             )
             share, deviation = advantage_shares(sums)
             usage.append(flags)
@@ -718,6 +751,8 @@ def update(
                     row : row + owners.count(part)
                 ].flatten()  # a minibatch's rows are consecutive
                 denominators = counts.index_select(0, members).sum(0)
+                if parallel is not None:
+                    denominators = parallel.sum(denominators)
             loss, measures = loss_of(
                 config,
                 policy,
@@ -742,6 +777,8 @@ def update(
                 rate = learning_rate(config, step_index + steps)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
+                if parallel is not None:
+                    summed = parallel.sum_gradients(summed, parameters)
                 for parameter, gradient in zip(parameters, summed, strict=True):
                     parameter.grad = gradient
                 summed = None
@@ -769,6 +806,13 @@ def update(
     before_norms, moved_norms = group_norms(before), group_norms(moved)
     del before, moved
 
+    if parallel is not None:
+        # The measures and the KL sums are this process's shares of the whole batch's; the
+        # step's tallies (norms, skips, clips, labelled share) are the same on every process.
+        shared = [name for name in totals if name not in SAME_ON_EVERY_PROCESS]
+        reduced = parallel.sum_many([totals[name] for name in shared] + [epoch_kl, kl_first])
+        totals.update(zip(shared, reduced[: len(shared)], strict=True))
+        epoch_kl, kl_first = reduced[len(shared) :]
     names = list(totals)
     levels = len(config.level_names)
     pieces = [totals[name].reshape(-1) for name in names]

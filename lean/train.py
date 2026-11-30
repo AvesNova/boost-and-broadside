@@ -54,6 +54,22 @@ two never replay each other's draws (correctness-review-2026-11-28 finding 8). `
 (the default) compiles the rollout tick and the update's loss. An update collects
 LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs` environments
 into one RolloutStore (streamed to pinned host memory on a GPU), then learns from them.
+
+Several GPUs (data-parallel, lean.learn.parallel): launch with torchrun, one process per GPU,
+
+    torchrun --standalone --nproc_per_node N -m lean.train [the same arguments]
+
+`--envs` stays the run's total (split evenly: it must divide by N), and every setting keeps
+its meaning on the whole batch: an update is still `--envs` x segments x ticks environment
+steps and config.minibatches Adam steps per epoch. Each process (rank) runs its share of the
+environments on cuda:LOCAL_RANK (gloo on the CPU) and collects its own rollout; each
+minibatch's gradients are summed over the processes before the step, so the weights, the
+averages and the league's pool and tallies stay the same on every process. Rank 0 prints,
+logs to W&B and writes the checkpoints and snapshots; each other rank k writes its own games,
+league slots and random states to DIR/checkpoints/rank<k>/<name>.pt before rank 0 writes
+DIR/checkpoints/<name>.pt. `--resume` needs the same N. The random streams differ per rank
+(seeded from `--seed` + rank x lean.learn.parallel.RANK_SEED_STRIDE; rank 0's are a single
+process's). Without torchrun (or with N = 1) nothing changes.
 """
 
 import argparse
@@ -83,7 +99,9 @@ from lean.learn import (
     start,
     update,
 )
+from lean.learn import parallel as data_parallel
 from lean.learn.diagnostics import game_metrics
+from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.probe import Probe
 
@@ -213,9 +231,42 @@ def set_random_states(states: dict, generator, device) -> None:
         torch.cuda.set_rng_state(states["cuda"].cpu(), device)
 
 
-def save_run(path: Path, stage: Stage, policy, config: LearnConfig, generator, plan: dict) -> None:
-    """A checkpoint a run can resume from (the module's docstring)."""
+def rank_path(path: Path, rank: int) -> Path:
+    """Where rank `rank` (above 0) keeps its share of checkpoint `path`."""
+    return path.parent / f"rank{rank}" / path.name
+
+
+def save_run(
+    path: Path,
+    stage: Stage,
+    policy,
+    config: LearnConfig,
+    generator,
+    plan: dict,
+    parallel: DataParallel | None = None,
+) -> None:
+    """A checkpoint a run can resume from (the module's docstring). Data-parallel: every rank
+    above 0 writes its games, league and random states to rank_path, then rank 0 the
+    checkpoint (so a checkpoint's ranks' files exist once it does)."""
     device = next(policy.parameters()).device
+    if parallel is not None and not parallel.main:
+        share = rank_path(path, parallel.rank)
+        share.parent.mkdir(parents=True, exist_ok=True)
+        temporary = share.with_name(share.name + ".tmp")
+        torch.save(
+            {
+                "league": stage.league.state(),
+                "game_state": stage.state,
+                "carry": dataclasses.replace(stage.carry, next_episodes=None),
+                "random": random_states(generator, device),
+            },
+            temporary,
+        )
+        temporary.replace(share)
+    if parallel is not None:
+        parallel.barrier()
+        if not parallel.main:
+            return
     path.parent.mkdir(parents=True, exist_ok=True)
     save_checkpoint(
         path,
@@ -238,13 +289,29 @@ def save_run(path: Path, stage: Stage, policy, config: LearnConfig, generator, p
     )
 
 
+def new_league(config: LearnConfig, device, parallel: DataParallel | None) -> League:
+    """The stage's league: data-parallel, over this process's share of the games, the
+    snapshot files written by rank 0 only."""
+    if parallel is None:
+        return League(config, device)
+    return League(config, device, parallel.processes, writes_snapshots=parallel.main)
+
+
 def new_stage(
-    name: str, updates: int, config: LearnConfig, game_config, policy, envs: int, generator
+    name: str,
+    updates: int,
+    config: LearnConfig,
+    game_config,
+    policy,
+    envs: int,
+    generator,
+    parallel: DataParallel | None = None,
 ) -> Stage:
     """A fresh optimiser, league, game and averages from the policy's current weights; RL
-    opens the league (its personas and the EMA join before the first deal)."""
+    opens the league (its personas and the EMA join before the first deal). `envs` this
+    process's environments."""
     device = next(policy.parameters()).device
-    league = League(config, device)
+    league = new_league(config, device, parallel)
     averages = WeightAverages(policy, config)
     scripted_config = scripted.ScriptedConfig()
     if name == "rl":
@@ -275,16 +342,19 @@ def restored_stage(
     updates: int,
     source: Path,
     out: Path | None,
+    parallel: DataParallel | None = None,
 ) -> Stage:
     """The stage a checkpoint holds, the policy loaded with its live weights; the league's
-    snapshots are read from the `source` directory (copied into out/snapshots if missing)."""
+    snapshots are read from the `source` directory (copied into out/snapshots if missing).
+    Data-parallel, a rank above 0 passes the checkpoint with its own share (rank_path) in
+    place of rank 0's."""
     device = next(policy.parameters()).device
     policy.load_state_dict(checkpoint["live"])
     optimiser = make_optimiser(config, policy)
     optimiser.load_state_dict(checkpoint["optimiser"])
     averages = WeightAverages(policy, config)
     averages.load({key: value for key, value in checkpoint["averages"].items()})
-    league = League(config, device)
+    league = new_league(config, device, parallel)
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     league.load(checkpoint["league"], policy, averages, source)
@@ -315,11 +385,13 @@ def run_stage(
     plan: dict,
     stop: StopRequest | None = None,
     log: wandb_log.WandbLog | None = None,
+    parallel: DataParallel | None = None,
 ) -> WeightAverages | None:
     """The stage's remaining updates; saves out/checkpoints/<stage>_<steps>.pt every
     config.checkpoint_every environment steps and out/<stage>.pt at its end when `out`. On a
     `stop` request, after the update in progress: a checkpoint (if none was just written) and
-    None. `log` gets every update's record (lean.wandb_log.update_record)."""
+    None. `log` gets every update's record (lean.wandb_log.update_record). `parallel`: this
+    process's share of a data-parallel run (the module's docstring); only rank 0 prints."""
     device = next(policy.parameters()).device
     ticks = config.segment_ticks
     opponent = Opponent(scripted.ScriptedConfig(), stage.league)
@@ -330,6 +402,8 @@ def run_stage(
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     envs = stage.state.exists.shape[0]
+    processes = 1 if parallel is None else parallel.processes
+    main = parallel is None or parallel.main
     previous_dealt = league.dealt.tolist()
     peak_so_far = 0.0
     while stage.index < stage.updates:
@@ -342,6 +416,7 @@ def run_stage(
         teacher = stage.name == "bc" or not stage.teacher.off
         if not teacher:
             store.drop("teacher")
+        tallies = None if parallel is None else league.tallies()
         for segment in range(config.segments_per_update):
             rollout = collect(
                 config,
@@ -360,8 +435,11 @@ def run_stage(
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
         del rollout
+        if parallel is not None:
+            league.merge(tallies, parallel.sum_many)
+            game_sums = parallel.sum(game_sums)
         timing.collected()
-        update_steps = envs * ticks * config.segments_per_update
+        update_steps = envs * ticks * config.segments_per_update * processes
         before = stage.steps
         stage.steps += update_steps
         win_rate = league.scripted_win_rate()
@@ -380,9 +458,12 @@ def run_stage(
             step_index=stage.adam_steps,
             generator=generator,
             compiled=compiled,
-            gradients=every > 0 and index % every == 0,
-            diagnose_heads=config.diagnostics_every > 0 and index % config.diagnostics_every == 0,
+            gradients=main and every > 0 and index % every == 0,
+            diagnose_heads=main
+            and config.diagnostics_every > 0
+            and index % config.diagnostics_every == 0,
             probe=probe,
+            parallel=parallel,
             **options,
         )
         # The host reads below come after the update's own (no wait in the hot path).
@@ -394,6 +475,11 @@ def run_stage(
                 policy, stage.averages, before, stage.steps, stage.carry.member, stage.carry.slot
             )
             stage.carry = dataclasses.replace(stage.carry, member=member)
+        if parallel is not None:
+            parallel.agree(
+                torch.cat([league.membership().to(device), data_parallel.fingerprint(policy)]),
+                "the league's pool and tallies or the live weights",
+            )
         stage.index += 1
         elapsed = time.perf_counter() - began
         rate = update_steps / elapsed
@@ -403,90 +489,106 @@ def run_stage(
         metrics["perf/learn_seconds"] = elapsed - collect_seconds
         metrics.update(league.metrics(previous_dealt))
         previous_dealt = league.dealt.tolist()
-        metrics.update(gpu_state(device))
-        shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN)
-        shares = " ".join(
-            f"{value:.2f}" for name, value in metrics.items() if name.startswith("advantage_share_")
-        )
-        rates = " ".join(f"{value:.2f}" for value in league.win_rates()[league.present].tolist())
-        summary = league.summary()
-        loaded = " ".join(f"{kind}:{count}" for kind, count in summary["loaded"].items() if count)
-        memory, peak = "", None
-        if device.type == "cuda":
-            update_peak = torch.cuda.max_memory_allocated(device) / 2**30
-            torch.cuda.reset_peak_memory_stats(device)
-            peak_so_far = max(peak_so_far, update_peak)
-            peak = peak_so_far  # the run's peak so far (as before), the update's below
-            metrics["perf/peak_allocated_update_gib"] = update_peak
-            memory = f" peak_allocated_gib {peak:.2f}"
-        print(
-            f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
-            f"league_members {league.present_count()} snapshots {league.snapshots} "
-            f"league_slots [{loaded}] closing {summary['closing']} draining "
-            f"{summary['draining']} unhoused {summary['unhoused']} scripted_dealt "
-            f"{summary['scripted_dealt']:.3f} "
-            f"league_win_rates [{rates}] steps_per_second {rate:.0f}{memory} {shown} "
-            f"advantage_shares [{shares}]",
-            flush=True,
-        )
-        detail = " ".join(f"{name}={metrics[name]:.4g}" for name in DETAIL if name in metrics)
-        print(f"{stage.name} update {index} detail {detail}", flush=True)
-        if "gradient/actor_share" in metrics:
-            print_gradients(stage.name, index, metrics)
-        if any(name.startswith("representation/") for name in metrics):
-            print_diagnostics(stage.name, index, metrics)
-        useless = [
-            name.removeprefix("critic/explained_variance/")
-            for name, value in metrics.items()
-            if name.startswith("critic/explained_variance/") and value < 0.0
-        ]
-        if index < EXPLAINED_VARIANCE_GRACE:  # a fresh critic explains nothing yet
-            useless = []
-        if useless:
-            print(
-                f"{stage.name} update {index} WARNING critic explained variance below 0: "
-                f"{' '.join(useless)}",
-                flush=True,
-            )
-        warnings = [
-            name.removeprefix("range_warning_")
-            for name, value in metrics.items()
-            if name.startswith("range_warning_") and value > 0
-        ]
-        if warnings:
-            print(
-                f"{stage.name} update {index} WARNING value support: {' '.join(warnings)}",
-                flush=True,
-            )
-        if metrics["kl_warning"] > 0:
-            epochs = " ".join(
-                f"{value:.4f}"
+        if main:
+            metrics.update(gpu_state(device))
+        if main:
+            shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN)
+            shares = " ".join(
+                f"{value:.2f}"
                 for name, value in metrics.items()
-                if name.startswith("approximate_kl_epoch_")
+                if name.startswith("advantage_share_")
             )
+            rates = " ".join(
+                f"{value:.2f}" for value in league.win_rates()[league.present].tolist()
+            )
+            summary = league.summary()
+            loaded = " ".join(
+                f"{kind}:{count}" for kind, count in summary["loaded"].items() if count
+            )
+            memory, peak = "", None
+            if device.type == "cuda":
+                update_peak = torch.cuda.max_memory_allocated(device) / 2**30
+                torch.cuda.reset_peak_memory_stats(device)
+                peak_so_far = max(peak_so_far, update_peak)
+                peak = peak_so_far  # the run's peak so far (as before), the update's below
+                metrics["perf/peak_allocated_update_gib"] = update_peak
+                memory = f" peak_allocated_gib {peak:.2f}"
             print(
-                f"{stage.name} update {index} WARNING approximate KL above {config.kl_warning} "
-                f"(epochs: {epochs})",
+                f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
+                f"league_members {league.present_count()} snapshots {league.snapshots} "
+                f"league_slots [{loaded}] closing {summary['closing']} draining "
+                f"{summary['draining']} unhoused {summary['unhoused']} scripted_dealt "
+                f"{summary['scripted_dealt']:.3f} "
+                f"league_win_rates [{rates}] steps_per_second {rate:.0f}{memory} {shown} "
+                f"advantage_shares [{shares}]",
                 flush=True,
             )
-        if metrics["skipped_steps"] > 0:
-            print(
-                f"{stage.name} update {index} WARNING {metrics['skipped_steps']:.0f} steps skipped "
-                "(gradient norm not finite)",
-                flush=True,
-            )
-        if log is not None:
-            log.log(
-                wandb_log.update_record(
-                    stage.name, index, stage.steps, win_rate, league, rate, metrics, peak
+            detail = " ".join(f"{name}={metrics[name]:.4g}" for name in DETAIL if name in metrics)
+            print(f"{stage.name} update {index} detail {detail}", flush=True)
+            if "gradient/actor_share" in metrics:
+                print_gradients(stage.name, index, metrics)
+            if any(name.startswith("representation/") for name in metrics):
+                print_diagnostics(stage.name, index, metrics)
+            useless = [
+                name.removeprefix("critic/explained_variance/")
+                for name, value in metrics.items()
+                if name.startswith("critic/explained_variance/") and value < 0.0
+            ]
+            if index < EXPLAINED_VARIANCE_GRACE:  # a fresh critic explains nothing yet
+                useless = []
+            if useless:
+                print(
+                    f"{stage.name} update {index} WARNING critic explained variance below 0: "
+                    f"{' '.join(useless)}",
+                    flush=True,
                 )
-            )
+            warnings = [
+                name.removeprefix("range_warning_")
+                for name, value in metrics.items()
+                if name.startswith("range_warning_") and value > 0
+            ]
+            if warnings:
+                print(
+                    f"{stage.name} update {index} WARNING value support: {' '.join(warnings)}",
+                    flush=True,
+                )
+            if metrics["kl_warning"] > 0:
+                epochs = " ".join(
+                    f"{value:.4f}"
+                    for name, value in metrics.items()
+                    if name.startswith("approximate_kl_epoch_")
+                )
+                print(
+                    f"{stage.name} update {index} WARNING approximate KL above {config.kl_warning} "
+                    f"(epochs: {epochs})",
+                    flush=True,
+                )
+            if metrics["skipped_steps"] > 0:
+                print(
+                    f"{stage.name} update {index} WARNING {metrics['skipped_steps']:.0f} "
+                    "steps skipped (gradient norm not finite)",
+                    flush=True,
+                )
+            if log is not None:
+                log.log(
+                    wandb_log.update_record(
+                        stage.name, index, stage.steps, win_rate, league, rate, metrics, peak
+                    )
+                )
         path = None if out is None else out / CHECKPOINTS / f"{stage.name}_{stage.steps:012d}.pt"
         due = out is not None and checkpoints.due(before, stage.steps)
         if due:
-            save_run(path, stage, policy, config, generator, plan)
-            print(f"{stage.name}: checkpoint {path}", flush=True)
-        if stop is not None and stop.requested:
+            save_run(path, stage, policy, config, generator, plan, parallel)
+            if main:
+                print(f"{stage.name}: checkpoint {path}", flush=True)
+        stopping = stop is not None and stop.requested is not None
+        if parallel is not None:
+            stopping = parallel.any(stopping)
+        if stopping:
+            if not main:
+                if path is not None and not due:
+                    save_run(path, stage, policy, config, generator, plan, parallel)
+                return None
             if path is None:
                 print(
                     f"{stage.name}: stopped after update {index} (no --out: nothing saved)",
@@ -494,14 +596,15 @@ def run_stage(
                 )
             else:
                 if not due:
-                    save_run(path, stage, policy, config, generator, plan)
+                    save_run(path, stage, policy, config, generator, plan, parallel)
                 print(
-                    f"{stage.name}: stopped after update {index} ({stop.requested}), "
+                    f"{stage.name}: stopped after update {index} "
+                    f"({stop.requested or 'a stop on another process'}), "
                     f"checkpoint {path}; continue with --resume {out}",
                     flush=True,
                 )
             return None
-    if out is not None:
+    if out is not None and main:
         out.mkdir(parents=True, exist_ok=True)
         save_checkpoint(
             out / f"{stage.name}.pt",
@@ -742,12 +845,26 @@ def main() -> None:
     if arguments.start is not None and arguments.stage != "rl":
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
 
-    device = torch.device(arguments.device)
+    parallel, device = data_parallel.start(arguments.device)
+    try:
+        train(arguments, parser, parallel, device)
+    finally:
+        if parallel is not None:
+            parallel.finish()
+
+
+def train(arguments, parser, parallel: DataParallel | None, device) -> None:
+    """main's run, in this process (one of a data-parallel run's when `parallel`)."""
+    rank = 0 if parallel is None else parallel.rank
+    processes = 1 if parallel is None else parallel.processes
+    main = rank == 0
     if arguments.threads > 0:
         torch.set_num_threads(arguments.threads)
     # Training deals use the training spawn; evaluation (lean.eval) plays the standard one.
     game_config = game.GameConfig(training_spawn=True)
-    generator = torch.Generator(device=device).manual_seed(arguments.seed + GENERATOR_SEED_OFFSET)
+    generator = torch.Generator(device=device).manual_seed(
+        arguments.seed + GENERATOR_SEED_OFFSET + rank * RANK_SEED_STRIDE
+    )
 
     resumed = None
     if arguments.resume is not None:
@@ -760,11 +877,19 @@ def main() -> None:
         plan = dict(resumed["plan"])
         if arguments.updates is not None:
             plan["updates"] = arguments.updates
-        print(
-            f"resume: {path} ({resumed['stage']} update {resumed['updates']}, {resumed['steps']} "
-            "steps)",
-            flush=True,
-        )
+        if plan.get("processes", 1) != processes:
+            parser.error(
+                f"{path} is from a run of {plan.get('processes', 1)} processes: resume it with "
+                "as many"
+            )
+        if rank > 0:
+            resumed = {**resumed, **load_checkpoint(rank_path(path, rank), device)}
+        if main:
+            print(
+                f"resume: {path} ({resumed['stage']} update {resumed['updates']}, "
+                f"{resumed['steps']} steps)",
+                flush=True,
+            )
     else:
         config = smoke_config() if arguments.smoke else LearnConfig()
         if arguments.gradient_diagnostics_every is not None:
@@ -780,6 +905,8 @@ def main() -> None:
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
+        if envs % processes:
+            parser.error(f"--envs {envs} does not split evenly over {processes} processes")
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
         plan = dict(
@@ -792,6 +919,7 @@ def main() -> None:
             compiled=arguments.compile and not arguments.smoke,
             out=None if arguments.out is None else str(arguments.out),
             start=None if arguments.start is None else str(arguments.start),
+            processes=processes,
         )
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]
@@ -810,6 +938,12 @@ def main() -> None:
         checkpoint = load_checkpoint(Path(plan["start"]), device)
         policy = model.Policy(checkpoint["model_config"]).to(device)
         policy.load_state_dict(policy_weights(checkpoint, config.handoff))
+    if parallel is not None:
+        # Every process starts from rank 0's weights; the other ranks' default generators (the
+        # compiled rollout's draws) then take their own seeds.
+        parallel.broadcast_module(policy)
+        if rank > 0:
+            torch.manual_seed(plan["seed"] + rank * RANK_SEED_STRIDE)
     if policy.config.value_levels != len(config.level_names):
         raise ValueError(
             f"the policy's critic has {policy.config.value_levels} levels, the learner trains "
@@ -824,21 +958,38 @@ def main() -> None:
                 break
             if resumed is not None and name == resumed["stage"]:
                 stage = restored_stage(
-                    resumed, config, policy, generator, planned[name], snapshots, out
+                    resumed, config, policy, generator, planned[name], snapshots, out, parallel
                 )
             else:
                 stage = new_stage(
-                    name, planned[name], config, game_config, policy, plan["envs"], generator
+                    name,
+                    planned[name],
+                    config,
+                    game_config,
+                    policy,
+                    plan["envs"] // processes,
+                    generator,
+                    parallel,
                 )
             log = wandb_log.WandbLog(
-                arguments.wandb,
+                arguments.wandb if main else "off",
                 out,
                 name,
                 run_config(name, config, policy, game_config, plan, out),
             )
             try:
                 averages = run_stage(
-                    stage, config, game_config, policy, generator, compiled, out, plan, stop, log
+                    stage,
+                    config,
+                    game_config,
+                    policy,
+                    generator,
+                    compiled,
+                    out,
+                    plan,
+                    stop,
+                    log,
+                    parallel,
                 )
             finally:
                 log.finish()

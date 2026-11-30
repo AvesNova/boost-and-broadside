@@ -220,12 +220,27 @@ class League:
     ("snapshot", steps); None when free), `slot_weights` (device buffers, allocated once per
     slot and reused), the snapshots' ordinals and steps, `stored` (snapshot steps -> host
     weights).
+
+    Data-parallel (`processes` above 1, lean.learn.parallel): every process holds a League
+    over its own league environments, with the same members, snapshots and tallies and its
+    own slots. A process sees every `processes`-th game of the run, so its tallies decay by
+    league_decay ** processes per game; `merge` after each collect sums the processes' new
+    games into the tallies every process then holds. Only the process with
+    `writes_snapshots` writes snapshot files.
     """
 
-    def __init__(self, config: LearnConfig, device=None):
+    def __init__(
+        self,
+        config: LearnConfig,
+        device=None,
+        processes: int = 1,
+        writes_snapshots: bool = True,
+    ):
         self.device = torch.device(device) if device is not None else torch.device("cpu")
         self.floor = config.league_floor
-        self.decay = config.league_decay
+        self.decay = config.league_decay**processes
+        self.processes = processes
+        self.writes_snapshots = writes_snapshots
         self.capacity_factor = config.league_capacity_factor
         # The networks' matmul weights stacked in bf16 when they run under bf16 autocast on a
         # GPU (lean.model.agent.precision): the values autocast would cast them to at every
@@ -373,6 +388,49 @@ class League:
         self.ended = self.ended + count
         self.wins = self.wins * factor + wins * per_game
         self.draws = self.draws * factor + draws * per_game
+
+    TALLIES = ("games", "wins", "draws", "ended", "dealt")
+
+    def tallies(self) -> dict[str, Tensor]:
+        """Copies of the tallies (TALLIES), for `merge` after the next collect."""
+        return {name: getattr(self, name).clone() for name in self.TALLIES}
+
+    def merge(self, previous: dict[str, Tensor], sum_many) -> None:
+        """Data-parallel: the tallies of every process's games since `previous` (`tallies`,
+        the same on every process), on every process. Each process's new games add their
+        decayed weights (its tallies less `previous` decayed by its own games, n); the
+        previous tallies decay by the run's games, decay ** (sum n / processes) (the per-game
+        decay is league_decay ** processes); `ended` and `dealt` add up. `sum_many`
+        (lean.learn.parallel.DataParallel.sum_many) sums over the processes."""
+        count = self.ended - previous["ended"]
+        kept = self.decay**count
+        count, games, wins, draws, dealt = sum_many(
+            [
+                count,
+                self.games - previous["games"] * kept,
+                self.wins - previous["wins"] * kept,
+                self.draws - previous["draws"] * kept,
+                self.dealt - previous["dealt"],
+            ]
+        )
+        factor = self.decay ** (count / self.processes)
+        self.games = previous["games"] * factor + games
+        self.wins = previous["wins"] * factor + wins
+        self.draws = previous["draws"] * factor + draws
+        self.ended = previous["ended"] + count
+        self.dealt = previous["dealt"] + dealt
+
+    def membership(self) -> Tensor:
+        """(1-D float) the pool's members and snapshots: present, each snapshot member's
+        steps (-1 for none), the snapshots taken, the tallies (for DataParallel.agree)."""
+        steps = [float(self.snapshot_step.get(member, -1)) for member in range(self.members)]
+        return torch.cat(
+            [
+                self.present.double().cpu(),
+                torch.tensor(steps + [float(self.taken)], dtype=torch.float64),
+                *(getattr(self, name).double().cpu() for name in self.TALLIES),
+            ]
+        )
 
     # ---- slots (host side)
 
@@ -648,7 +706,7 @@ class League:
                 name: value.to("cpu", copy=True) for name, value in stepper_weights(policy).items()
             }
             self.stored[steps_after] = weights
-            if self.snapshot_directory is not None:
+            if self.snapshot_directory is not None and self.writes_snapshots:
                 save_snapshot(self.snapshot_directory, steps_after, weights)
             self.ordinal[index] = self.taken
             self.snapshot_step[index] = steps_after
@@ -851,6 +909,7 @@ class League:
                 weights = load_snapshot(directory, steps, "cpu")
             if (
                 self.snapshot_directory is not None
+                and self.writes_snapshots
                 and not snapshot_path(self.snapshot_directory, steps).exists()
             ):
                 save_snapshot(self.snapshot_directory, steps, weights)
