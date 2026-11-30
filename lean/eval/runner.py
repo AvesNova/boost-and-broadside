@@ -81,6 +81,9 @@ RANDOM = -2
 FIXED_CONFIG = ScriptedConfig()
 # The smallest batch width a network runs on: a compiled graph specialises sizes 0 and 1.
 MINIMUM_WIDTH = 2
+# The fewest networks a compiled call runs batched by default (laptop 4070, 4v4, E 2,048: 8
+# networks 15.2 games/s batched against 20.7 one call each; 30 networks 16.0 against 8.3).
+BATCHED_FROM = 12
 
 
 @dataclass
@@ -576,29 +579,31 @@ def play(
 ) -> Outcome:
     """Play the queue's games (see the module's docstring) on at most `envs` environments on
     the table's device (fewer for a short queue: Q / `slot_games`, at least `minimum_envs`;
-    with `refill`, `envs` and `minimum_envs` alone). `scripted_table` (S, len(PARAMETERS)) float32
-    holds the scripted agents' vectors (one row at least, even when every seat is a network);
-    `policies` the lean.model.Policy objects the queue's network indices name (one architecture),
-    `bf16` each one's precision, the setting it was trained with (lean.learn.LearnConfig.bf16;
-    default True for each). `batched`: the networks of one precision run in one call per tick
-    (batched_moves), else one call per network (seat_moves); default with `compiled` (eagerly, vmap
-    runs slower than the calls). At most ceil(`deal_share` x E) games start in a segment (the
-    networks' batch width follows it). `seconds`: the cutoff in seconds of play, after which no game
-    starts (None: the queue's end). `refill(records) -> Queue | None` (see the module's docstring)
-    is called after every segment; appended games may not have more ships than the first queue's
-    largest game. `scripted_seats`: whether any seat is scripted or random (default: read from the
-    queue; give it with `refill` when only later games have one). Every draw comes from torch's
-    default generators (a compiled graph cannot take a generator object), seeded by `seed` inside a
-    fork of their states: the caller's are restored on return. `progress(games_started, busy_slots,
-    seconds)` is called after each segment. The Outcome covers every game of the queue, the appended
-    ones included.
+    with `refill`, `envs` and `minimum_envs` alone). `scripted_table` (S, len(PARAMETERS))
+    float32 holds the scripted agents' vectors (one row at least, even when every seat is a
+    network); `policies` the lean.model.Policy objects the queue's network indices name (one
+    architecture), `bf16` each one's precision, the setting it was trained with
+    (lean.learn.LearnConfig.bf16; default True for each). `batched`: the networks of one
+    precision run in one call per tick (batched_moves), else one call per network (seat_moves);
+    default when `compiled` with BATCHED_FROM networks or more (eagerly vmap is slower; with few
+    networks the padded batched call costs more GPU time than the separate calls save on the
+    host). At most ceil(`deal_share` x E) games start in a segment (the networks' batch width
+    follows it). `seconds`: the cutoff in seconds of play, after which no game starts (None: the
+    queue's end). `refill(records) -> Queue | None` (see the module's docstring) is called after
+    every segment; appended games may not have more ships than the first queue's largest game.
+    `scripted_seats`: whether any seat is scripted or random (default: read from the queue; give
+    it with `refill` when only later games have one). Every draw comes from torch's default
+    generators (a compiled graph cannot take a generator object), seeded by `seed` inside a fork
+    of their states: the caller's are restored on return. `progress(games_started, busy_slots,
+    seconds)` is called after each segment. The Outcome covers every game of the queue, the
+    appended ones included.
     """
     policies = list(policies)
     bf16 = [True] * len(policies) if bf16 is None else list(bf16)
     if len({repr(policy.config) for policy in policies}) > 1:
         raise ValueError("one runner call takes networks of one architecture")
     devices = list(range(torch.cuda.device_count())) if scripted_table.device.type == "cuda" else []
-    batched = compiled if batched is None else batched
+    batched = compiled and len(policies) >= BATCHED_FROM if batched is None else batched
     with torch.random.fork_rng(devices=devices):
         torch.random.default_generator.manual_seed(seed)
         if devices:

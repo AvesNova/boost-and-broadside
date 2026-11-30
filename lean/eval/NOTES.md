@@ -131,7 +131,8 @@ its moves and carry back to its own seats only (`index_copy_`, padding rows to a
 2E); a seat's carry is zeroed when its game is at tick 0. W per network and segment is its
 seats in play plus those of the games the segment may start, at most E per seat side it
 plays (host arithmetic on the queue and one read per segment; nothing is read in a tick).
-Per tick (compiled, the default `batched`): one `batched_moves` call for every network of one
+Per tick (compiled with `runner.BATCHED_FROM` (12) networks or more, the default `batched`):
+one `batched_moves` call for every network of one
 precision (their weights stacked once per call, `torch.func.vmap` over them through the
 weightless template, each network on W rows, W the largest of the networks' widths; the
 seats are ranked per network by a stable sort, so no host read), as the training league's
