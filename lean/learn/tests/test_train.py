@@ -230,6 +230,34 @@ def test_start_without_the_rl_stage_is_refused(monkeypatch, tmp_path):
         run(monkeypatch, "--start", str(tmp_path / "bc.pt"))
 
 
+def test_start_accepts_model_settings_only_when_they_match_its_checkpoint(monkeypatch, tmp_path):
+    """--start with model settings: the BC checkpoint's own model is accepted, another model is
+    refused."""
+    run(monkeypatch, "--stage", "bc", "--out", str(tmp_path / "bc"))
+    start = tmp_path / "bc" / "bc.pt"
+    width = load_checkpoint(start, "cpu")["model_config"].width
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"model": {"width": width * 2}}))
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "--stage", "rl", "--start", str(start), "--settings", str(settings))
+    settings.write_text(json.dumps({"model": {"width": width}}))
+    out = tmp_path / "rl"
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--start",
+        str(start),
+        "--settings",
+        str(settings),
+        "--updates",
+        "1",
+        "--out",
+        str(out),
+    )
+    assert load_checkpoint(out / "rl.pt", "cpu")["model_config"].width == width
+
+
 ROOT = Path(__file__).resolve().parents[3]
 STOP_UPDATES = 6
 

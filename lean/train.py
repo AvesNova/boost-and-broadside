@@ -1047,7 +1047,12 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             else read_settings(arguments.settings)
         )
         if settings["model"] and arguments.start is not None:
-            parser.error("model settings need a fresh model: --start's checkpoint has its own")
+            start_model = load_checkpoint(arguments.start, "cpu")["model_config"]
+            if with_settings(start_model, settings["model"]) != start_model:
+                parser.error(
+                    "model settings differ from --start's checkpoint model: a different model "
+                    "needs a fresh run"
+                )
         config = with_settings(
             smoke_config() if arguments.smoke else LearnConfig(), settings["learn"]
         )

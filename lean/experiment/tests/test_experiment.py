@@ -141,6 +141,10 @@ def test_the_plan_runs_seed_by_seed_with_a_shared_bc_and_an_own_bc(tmp_path):
     assert by_label["entropy/seed1"].start == shared.final
     assert by_label["wide/seed1"].start == by_label["wide/seed1/bc"].final
     assert shared.settings["learn"] == {"league_spare_slots": 8}
+    # The RL job starts from its BC checkpoint's model: its settings have no model fields.
+    assert by_label["wide/seed1/bc"].settings["model"] == {"width": 256}
+    assert by_label["wide/seed1"].settings["model"] == {}
+    assert by_label["wide/seed1"].settings["learn"] == {"league_spare_slots": 8}
     hashes = [job.hash for job in jobs]
     assert len(set(hashes)) == len(hashes)
     command = runner.train_command(spec, by_label["entropy/seed1"])

@@ -33,7 +33,8 @@ seed bookkeeping between the screen and confirm stages.
 
 An arm's settings are the base's with its own sections' fields on top. A shared-BC arm's BC
 stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model
-changes needs its own BC (`bc = "own"`).
+changes needs its own BC (`bc = "own"`). An RL job's settings file has no model fields: it
+takes the model of the BC checkpoint it starts from.
 """
 
 import copy

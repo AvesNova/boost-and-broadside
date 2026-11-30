@@ -71,6 +71,12 @@ def run_directory(spec: Spec, arm: str | None, seed: int) -> Path:
     return spec.root / (f"shared-bc-seed{seed}" if arm is None else f"{arm}-seed{seed}")
 
 
+def rl_settings(settings: dict) -> dict:
+    """An RL job's --settings: `settings` with an empty model section (the BC checkpoint it
+    starts from carries the model)."""
+    return {**settings, "model": {}}
+
+
 def plan(spec: Spec) -> list[Job]:
     """The training jobs in running order: per seed its shared BC (when an arm shares it),
     then per arm its own BC (bc = "own") and its RL."""
@@ -114,7 +120,7 @@ def plan(spec: Spec) -> list[Job]:
                     arm.name,
                     seed,
                     folder / "rl",
-                    settings,
+                    rl_settings(settings),
                     spec.rl_updates,
                     bc.final,
                 )
