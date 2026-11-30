@@ -87,6 +87,7 @@ from torch.nn import functional
 from lean.contract import random_keywords
 from lean.learn.config import LearnConfig
 from lean.model.agent import Stepper, split_weights, stepper_weights, template
+from lean.model.temporal import FLOAT32_LINEARS
 from lean.scripted import ScriptedConfig
 from lean.scripted.parameters import PARAMETERS, SAMPLED
 
@@ -182,12 +183,13 @@ def persona_rows(personas) -> tuple[str, ...]:
 
 
 def linear_weights(template_: nn.Module) -> set[str]:
-    """The names of the template's nn.Linear weights and biases: autocast casts them to its
-    dtype at every call (its matmuls), so a bf16 copy gives the same values."""
+    """The names of the template's nn.Linear weights and biases that autocast casts to its
+    dtype at every call (its matmuls), so a bf16 copy gives the same values: every nn.Linear
+    but those the recurrence reads in float32 (lean.model.temporal.FLOAT32_LINEARS)."""
     return {
         f"{module_name}.{name}"
         for module_name, module in template_.named_modules()
-        if isinstance(module, nn.Linear)
+        if isinstance(module, nn.Linear) and module_name.rpartition(".")[2] not in FLOAT32_LINEARS
         for name, _ in module.named_parameters(recurse=False)
     }
 

@@ -29,6 +29,8 @@ from lean.model.scan import linear_scan
 TAPS = 4  # the convolution reads the current input and the 3 before it
 RECURRENCES = ("rg_lru", "gru")  # ModelConfig.recurrence
 CONTRIBUTION_FLOOR = 1e-6  # v2's floor under 1 - a_t^2
+# The nn.Linear layers whose weights the recurrence reads directly in float32, autocast off.
+FLOAT32_LINEARS = ("gru_hidden",)
 
 
 class Temporal(nn.Module):

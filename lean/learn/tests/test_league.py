@@ -891,3 +891,15 @@ def test_retention_keeps_at_most_the_cap_and_drops_the_oldest_past_it():
         assert len(kept) <= 12
     capped = retained(set(range(40)), 8, 3, 4)
     assert capped == set(range(36, 40))
+
+
+def test_the_bf16_table_keeps_the_gru_hidden_weights_float32():
+    """linear_weights (the weights the league table stacks in bf16) holds the GRU's input
+    projection but not its hidden projection, which the recurrence reads in float32."""
+    from lean.learn.pool import linear_weights
+    from lean.model.agent import template
+    from lean.model.tests.test_model import make_policy
+
+    names = linear_weights(template(make_policy(recurrence="gru")))
+    assert any(name.endswith("gru_input.weight") for name in names)
+    assert not any("gru_hidden" in name for name in names)
