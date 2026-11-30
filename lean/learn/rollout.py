@@ -564,13 +564,25 @@ def league_actions(
     return network_actions(config, league, views, carry, scripted_action, generator, networks)
 
 
-def start(config: LearnConfig, game_config, policy, opponent: Opponent, envs: int, generator):
-    """Deal E environments and build the carry. Returns (state, CollectCarry)."""
+def start(
+    config: LearnConfig,
+    game_config,
+    policy,
+    opponent: Opponent,
+    envs: int,
+    generator,
+    *,
+    deals=None,
+):
+    """Deal E environments and build the carry. Returns (state, CollectCarry). `deals` (a
+    generator; default `generator`) draws the deals (team sizes, the game's reset, learner
+    team, personas, position offset), `generator` the league members."""
     device = generator_device(generator)
-    sizes = draw_team_sizes(config, envs, generator)
+    deals = generator if deals is None else deals
+    sizes = draw_team_sizes(config, envs, deals, device)
     # The game sizes its slot axis from the largest total dealt at reset.
     sizes[0] = config.team_size_maximum
-    state = game.reset(game_config, envs, sizes, generator, device)
+    state = game.reset(game_config, envs, sizes, deals, device)
     slots = state.exists.shape[1]
     self_play = self_play_count(config, envs)
     league_envs = envs - self_play
@@ -585,12 +597,12 @@ def start(config: LearnConfig, game_config, policy, opponent: Opponent, envs: in
         opponent=policy.initial_carry(league_envs, slots, device),
         member=member,
         slot=slot,
-        learner_team=torch.randint(0, 2, (envs,), **random_keywords(generator, device)),
+        learner_team=torch.randint(0, 2, (envs,), **random_keywords(deals, device)),
         persona=scripted.personas(
-            opponent.scripted_config, envs, slots, generator, device, config.persona_spread
+            opponent.scripted_config, envs, slots, deals, device, config.persona_spread
         ),
         reset=torch.ones(envs, dtype=torch.bool, device=device),
-        position_offset=draw_position_offset(policy.config, envs, generator, device),
+        position_offset=draw_position_offset(policy.config, envs, deals, device),
         ledger=blank_ledger(envs, slots, device),
         deal_row=torch.arange(envs, device=device),
     )
@@ -892,6 +904,7 @@ def collect(
     store=None,
     segment: int = 0,
     teacher: bool = True,
+    deals=None,
 ) -> Rollout:
     """Step E environments for `ticks` ticks and record every seat the live policy plays.
 
@@ -915,7 +928,9 @@ def collect(
     All random draws come from `generator`; with `compiled` (a tick's two halves, the
     league networks' moves run as lean.learn.compiled's graphs) they come from
     torch's default generator of the device instead, since a compiled graph cannot take a
-    generator object. Nothing is read back to the host in the loop.
+    generator object. `deals` (a generator), when given, draws the segment's deals
+    (NextEpisodes) instead, compiled or not: a stream of deals that the policy's own draws
+    do not move. Nothing is read back to the host in the loop.
     """
     envs, slots = state.exists.shape
     device = state.exists.device
@@ -939,7 +954,14 @@ def collect(
     carry = dataclasses.replace(
         carry,
         next_episodes=draw_next_episodes(
-            config, game_config, policy, opponent, envs, slots, generator, device
+            config,
+            game_config,
+            policy,
+            opponent,
+            envs,
+            slots,
+            generator if deals is None else deals,
+            device,
         ),
         deal_row=torch.arange(envs, device=device),
     )
