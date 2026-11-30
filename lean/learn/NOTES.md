@@ -12,6 +12,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
     python -m lean.train --smoke --device cpu [--stage bc|rl]     # tiny, eager
     python -m lean.train ... --wandb online|offline|off    # W&B (default online; off without --out)
+    torchrun --standalone --nproc_per_node N -m lean.train ...   # data-parallel on N GPUs
 
 ## Modules
 
@@ -52,6 +53,15 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   process (cached per ranges, bins and device) and passed into the graphs; the next-state support is a policy buffer (a table made
   with torch.tensor inside a graph is a pageable copy at every call).
 - `lean/train.py`: the stages, checkpoints, `--resume`, the graceful stop (`StopRequest`).
+- `parallel.py`: data-parallel training over torchrun processes (`DataParallel`, `start`):
+  each process its share of the environments and its own rollout; `update(parallel=...)` sums
+  each minibatch's token counts, the target pass's tallies and the gradients over the
+  processes, so the step is the whole batch's (the same weights on every process);
+  `League.merge` sums the processes' new games into the tallies after each collect (each
+  process decays by league_decay ** N per game). Rank 0 prints, logs, writes checkpoints and
+  snapshots; ranks above 0 keep their games, league slots and random states in
+  `checkpoints/rank<k>/`. Checks: `tests/parallel_check.py` (torchrun, gloo) and
+  `tests/test_parallel.py`.
 - `lean/wandb_log.py`: W&B logging (`WandbLog`, `update_record`, the run's name and kept id);
   the backfill from a train.log is docs/rewrite/sections/ops-19/backfill.py.
 - `lean/wandb_views.py`: the W&B workspaces (one per stage, sections per group; built

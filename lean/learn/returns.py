@@ -137,18 +137,24 @@ def split_segments(records: Tensor, segments: int) -> Tensor:
     )
 
 
-def normalise_advantages(total: Tensor, mask: Tensor) -> Tensor:
+def normalise_advantages(total: Tensor, mask: Tensor, sum_many=None) -> Tensor:
     """Scale the advantages (summed over levels) over the whole update.
 
     total (T, E, N), mask (T, E, N) bool of valued tokens. Returns (T, E, N), zero outside
     the mask: divided by the standard deviation over the masked tokens, the mean not
     subtracted, from masked sums (no read-back). Fewer than two masked tokens leave the
-    advantages unscaled.
+    advantages unscaled. `sum_many` (lean.learn.parallel.DataParallel.sum_many) sums the
+    count and the sums over the processes, so the deviation is over every process's tokens.
     """
     weight = mask.to(total.dtype)
-    count = weight.sum()
-    mean = (total * weight).sum() / count.clamp(min=1.0)
-    variance = (((total - mean) * weight) ** 2).sum() / (count - 1.0).clamp(min=1.0)
+    count, summed = weight.sum(), (total * weight).sum()
+    if sum_many is not None:
+        count, summed = sum_many([count, summed])
+    mean = summed / count.clamp(min=1.0)
+    squares = (((total - mean) * weight) ** 2).sum()
+    if sum_many is not None:
+        (squares,) = sum_many([squares])
+    variance = squares / (count - 1.0).clamp(min=1.0)
     scale = torch.where(count >= 2, variance.sqrt(), 1.0)
     return total / scale.clamp(min=1e-8) * mask
 

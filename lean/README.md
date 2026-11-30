@@ -34,6 +34,7 @@ Run from the repository root, each with `uv run --no-sync` in front and `PYTHONP
     python -m lean.train --stage bc --out DIR       # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the BC hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N] # continue from DIR's latest checkpoint
+    torchrun --standalone --nproc_per_node N -m lean.train --out DIR   # data-parallel, N GPUs
 
     python -m lean.eval play STORE yardstick net:DIR/rl.pt:ema --games 512   # agents: lean/eval/NOTES.md
     python -m lean.eval report STORE yardstick net:DIR/rl.pt
