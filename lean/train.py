@@ -149,6 +149,12 @@ CHECKPOINTS = "checkpoints"
 GENERATOR_SEED_OFFSET = 1_000_003
 
 
+def announce(line: str) -> None:
+    """A line written straight to standard output's descriptor: a signal handler's print could
+    re-enter the buffered stream while the interrupted code is printing."""
+    os.write(1, (line + "\n").encode())
+
+
 class StopRequest:
     """SIGTERM / SIGINT handling (the module's docstring): the first signal sets `requested`,
     checked after each update; the second ends the process by that signal. `restore` puts the
@@ -163,16 +169,15 @@ class StopRequest:
     def handle(self, number, frame) -> None:
         name = signal.Signals(number).name
         if self.requested is not None:
-            print(f"{name} again: exiting now, no checkpoint", flush=True)
+            announce(f"{name} again: exiting now, no checkpoint")
             self.restore()
             signal.signal(number, signal.SIG_DFL)
             os.kill(os.getpid(), number)
             return
         self.requested = name
-        print(
+        announce(
             f"{name}: stopping after the update in progress (a checkpoint, then exit); "
-            "a second signal exits now",
-            flush=True,
+            "a second signal exits now"
         )
 
     def restore(self) -> None:
