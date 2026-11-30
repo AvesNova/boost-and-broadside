@@ -139,7 +139,9 @@ class LearnConfig:
     # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23. 0.1 (author
     # 2026-11-29, queue item 28, with one discount for every level).
     value_coefficient: float = 0.1
-    next_state_coefficient: float = 0.1
+    # 0.02 (author 2026-11-30, arm 5: the only change from arm 4): at 0.1 next-state took 0.7-1.0
+    # of the RL trunk gradient once the teacher term was off, at errors 2-18x under dead reckoning.
+    next_state_coefficient: float = 0.02
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
     # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
     # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
