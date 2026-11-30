@@ -71,6 +71,10 @@ def main() -> None:
     parser.add_argument("--out", default=None)
     parser.add_argument("--envs", type=int, default=None)
     parser.add_argument("--micro", type=int, default=None, help="LearnConfig.micro_batch_views")
+    parser.add_argument("--spares", type=int, default=None, help="LearnConfig.league_spare_slots")
+    parser.add_argument(
+        "--capacity-factor", type=float, default=None, help="LearnConfig.league_capacity_factor"
+    )
     arguments = parser.parse_args()
     os.makedirs(DATA, exist_ok=True)
 
@@ -78,6 +82,10 @@ def main() -> None:
     config = LearnConfig(diagnostics_every=0)
     if arguments.micro is not None:
         config = dataclasses.replace(config, micro_batch_views=arguments.micro)
+    if arguments.spares is not None:
+        config = dataclasses.replace(config, league_spare_slots=arguments.spares)
+    if arguments.capacity_factor is not None:
+        config = dataclasses.replace(config, league_capacity_factor=arguments.capacity_factor)
     envs = arguments.envs or config.environments
     game_config = game.GameConfig(training_spawn=True)
     generator = torch.Generator(device=device).manual_seed(train.GENERATOR_SEED_OFFSET)
@@ -98,6 +106,8 @@ def main() -> None:
         "snapshots": stage.league.snapshots,
         "envs": envs,
         "micro_batch_views": config.micro_batch_views,
+        "league_spare_slots": config.league_spare_slots,
+        "league_capacity_factor": config.league_capacity_factor,
         **machine(),
     }
     print(json.dumps(setting), flush=True)
