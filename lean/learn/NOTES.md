@@ -87,7 +87,9 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   value there holds that team-mate's own future damage and kills). Its death penalty stays. Team-shared payments (boundary deaths,
   friendly-fire compensation, unattributed boundary healing) go to the living ships only.
 - **Seeds:** the explicit generator takes `--seed` + 1,000,003, torch's default generators
-  (initial weights, the compiled rollout's draws) `--seed`.
+  (initial weights, the compiled rollout's draws) `--seed`, the deal generator (`start`'s and
+  each segment's deals, compiled or not: `collect(..., deals=)`) `--seed` + 2,000,003, so runs
+  of one seed that differ in a setting get the same deals (lean/experiment/NOTES.md).
 - **BC stage** (`update(..., cloning=True)`): the student plays its own games (half self-play,
   half against the scripted agent). Loss: cross-entropy of the 42-way policy against the scripted
   teacher's full distribution (its joint over the 42 actions, flight x fire, `lean.scripted.Choice`) at 1.0, plus the

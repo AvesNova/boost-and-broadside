@@ -13,6 +13,7 @@ results. Plain eager code that also compiles.
 | `model/` | The policy: gated rotary attention, a Griffin recurrent block per token, categorical heads | `model/NOTES.md` |
 | `learn/`, `train.py` | Rollout, the BC stage, PPO with a shrinking teacher term, the league, checkpoints | `learn/NOTES.md` |
 | `eval/` | The evaluation runner, the game store, Elo, the crossover | `eval/NOTES.md` |
+| `experiment/` | Paired-seed experiments: a committed spec of arms and seeds, the runner, the analysis | `experiment/NOTES.md` |
 | `sandbox/`, `tool/` | The flight sandbox's world and the local web tool (tuning charts, fly the game) | `sandbox/NOTES.md`, `tool/NOTES.md` |
 
 Where things are written down:
@@ -35,11 +36,13 @@ Run from the repository root, each with `uv run --no-sync` in front and `PYTHONP
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the BC hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N] # continue from DIR's latest checkpoint
     torchrun --standalone --nproc_per_node N -m lean.train --out DIR   # data-parallel, N GPUs
+    python -m lean.train --settings FILE.json ...   # LearnConfig / GameConfig / ModelConfig changes (lean/train.py)
 
     python -m lean.eval play STORE yardstick net:DIR/rl.pt:ema --games 512   # agents: lean/eval/NOTES.md
     python -m lean.eval report STORE yardstick net:DIR/rl.pt
     python -m lean.eval elo STORE --sizes 4 4
     python -m lean.eval crossover STORE DIR/rl.pt --sizes 4 8 --games 64
+    python -m lean.experiment run experiments/NAME.toml --dry-run      # paired-seed experiments: lean/experiment/NOTES.md
 
     uv sync --extra tools                           # once: fastapi, uvicorn, websockets
     python -m lean.tool [--port 8000]               # web tool at http://127.0.0.1:8000/

@@ -327,3 +327,24 @@ def test_wandb_offline_keeps_one_run_id_that_a_resume_continues(monkeypatch, tmp
 
     assert wandb_log.run_name(out, "rl") == "logged-rl"
     assert wandb_log.run_name(tmp_path / "logged", "rl") == "logged-rl"
+
+
+def test_a_settings_file_changes_the_configs_and_the_plan_keeps_it(monkeypatch, tmp_path):
+    """--settings: LearnConfig and GameConfig changes reach the run, its checkpoints and the
+    plan a resume reads; an unknown field is refused."""
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps({"learn": {"entropy_coefficient": 0.01}, "game": {"field_count": 4}})
+    )
+    out = tmp_path / "run"
+    run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(out))
+    final = load_checkpoint(out / "bc.pt", "cpu")
+    assert final["learn_config"]["entropy_coefficient"] == 0.01
+    checkpoint = load_checkpoint(train.latest_checkpoint(out), "cpu")
+    assert checkpoint["plan"]["settings"]["game"] == {"field_count": 4}
+    assert checkpoint["game_state"].fields.shape[2] == 4
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "--resume", str(out), "--settings", str(settings))
+    settings.write_text(json.dumps({"learn": {"no_such_setting": 1}}))
+    with pytest.raises(ValueError, match="no_such_setting"):
+        run(monkeypatch, "--stage", "bc", "--settings", str(settings))

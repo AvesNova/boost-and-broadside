@@ -50,12 +50,24 @@ credentials or network it falls back to offline; a W&B failure never stops train
 `--out` W&B is off.
 
 `--seed` fixes the initial weights, the scenario draws and the data order. The explicit
-generator (scenario draws, sampling, data order) is seeded `--seed` + GENERATOR_SEED_OFFSET and
+generator (sampling, data order, league draws) is seeded `--seed` + GENERATOR_SEED_OFFSET and
 torch's default generators (initial weights; compiled, the rollout's draws) `--seed`, so the
-two never replay each other's draws (correctness-review-2026-11-28 finding 8). `--compile`
-(the default) compiles the rollout tick and the update's loss. An update collects
-LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs` environments
-into one RolloutStore (streamed to pinned host memory on a GPU), then learns from them.
+two never replay each other's draws (correctness-review-2026-11-28 finding 8). The deals
+(team sizes, spawns and map, learner team, personas, position offset; lean.learn.rollout.start
+and NextEpisodes) have a generator of their own, seeded `--seed` + DEAL_SEED_OFFSET: whatever
+the policy does, a seed deals the same starting games and, each segment, the same pool of
+deals taken in the same order (the k-th game to start takes deal k), so runs of one seed that
+differ in a setting see the same stream of deals (lean.experiment) while the environment
+count, the segment's length and the team-size range match.
+
+`--settings FILE` (a fresh run): a JSON object {"learn": {...}, "game": {...}, "model": {...}}
+of LearnConfig, GameConfig and ModelConfig fields that replace the defaults (lists become
+tuples where the default is a tuple). The run's plan keeps it, so `--resume` plays the same
+game; model changes need a fresh model (not `--start`, whose checkpoint has its own).
+
+`--compile` (the default) compiles the rollout tick and the update's loss. An update
+collects LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs`
+environments into one RolloutStore (streamed to pinned host memory on a GPU), then learns from them.
 
 Several GPUs (data-parallel, lean.learn.parallel): launch with torchrun, one process per GPU,
 
@@ -70,8 +82,8 @@ averages and the league's pool and tallies stay the same on every process. Rank 
 logs to W&B and writes the checkpoints and snapshots; each other rank k writes its own games,
 league slots and random states to DIR/checkpoints/rank<k>/<name>.pt before rank 0 writes
 DIR/checkpoints/<name>.pt. `--resume` needs the same N. The random streams differ per rank
-(seeded from `--seed` + rank x lean.learn.parallel.RANK_SEED_STRIDE; rank 0's are a single
-process's). Without torchrun (or with N = 1) nothing changes.
+(seeded from `--seed` + rank x lean.learn.parallel.RANK_SEED_STRIDE, the deals' likewise;
+rank 0's are a single process's). Without torchrun (or with N = 1) nothing changes.
 """
 
 import argparse
@@ -168,6 +180,9 @@ CHECKPOINTS = "checkpoints"
 # The explicit generator's seed less the default generators' (a large prime: no nearby
 # --seed of another run replays this run's other stream).
 GENERATOR_SEED_OFFSET = 1_000_003
+# The deal generator's seed less the default generators' (another large prime).
+DEAL_SEED_OFFSET = 2_000_003
+SETTINGS_SECTIONS = ("learn", "game", "model")
 
 
 class StopRequest:
@@ -205,6 +220,15 @@ class StopRequest:
         except RuntimeError:
             os.write(sys.stdout.fileno(), f"\n{message}\n".encode())
 
+    @staticmethod
+    def say(text: str) -> None:
+        """`text` on its own line of stdout, written to the file descriptor directly: the
+        signal may arrive inside a print, where a second print raises (reentrant call)."""
+        try:
+            os.write(sys.stdout.fileno(), f"\n{text}\n".encode())
+        except OSError, ValueError:
+            pass
+
     def restore(self) -> None:
         for number, handler in self.previous.items():
             signal.signal(number, handler)
@@ -227,17 +251,22 @@ class Stage:
     carry: object
 
 
-def random_states(generator, device) -> dict:
+def random_states(generator, device, deals=None) -> dict:
     states = {"generator": generator.get_state(), "torch": torch.get_rng_state()}
+    if deals is not None:
+        states["deals"] = deals.get_state()
     if device.type == "cuda":
         states["cuda"] = torch.cuda.get_rng_state(device)
     return states
 
 
-def set_random_states(states: dict, generator, device) -> None:
+def set_random_states(states: dict, generator, device, deals=None) -> None:
     """The generators' states back; a state is a CPU byte tensor (load_checkpoint maps the
-    checkpoint's tensors to the run's device, so a GPU resume reads them there)."""
+    checkpoint's tensors to the run's device, so a GPU resume reads them there). A checkpoint
+    without a deal generator's state leaves `deals` as seeded."""
     generator.set_state(states["generator"].cpu())
+    if deals is not None and "deals" in states:
+        deals.set_state(states["deals"].cpu())
     torch.set_rng_state(states["torch"].cpu())
     if "cuda" in states:
         torch.cuda.set_rng_state(states["cuda"].cpu(), device)
@@ -256,6 +285,7 @@ def save_run(
     generator,
     plan: dict,
     parallel: DataParallel | None = None,
+    deals=None,
 ) -> None:
     """A checkpoint a run can resume from (the module's docstring). Data-parallel: every rank
     above 0 writes its games, league and random states to rank_path, then rank 0 the
@@ -270,7 +300,7 @@ def save_run(
                 "league": stage.league.state(),
                 "game_state": stage.state,
                 "carry": dataclasses.replace(stage.carry, next_episodes=None),
-                "random": random_states(generator, device),
+                "random": random_states(generator, device, deals),
             },
             temporary,
         )
@@ -296,7 +326,7 @@ def save_run(
         game_state=stage.state,
         # The next segment's deals are drawn afresh when it starts (collect), so they are not kept.
         carry=dataclasses.replace(stage.carry, next_episodes=None),
-        random=random_states(generator, device),
+        random=random_states(generator, device, deals),
         plan=plan,
     )
 
@@ -319,6 +349,7 @@ def new_stage(
     generator,
     target: dict | None = None,
     parallel: DataParallel | None = None,
+    deals=None,
 ) -> Stage:
     """A fresh optimiser, league, game and averages from the policy's current weights; RL
     opens the league (its personas and the EMA join before the first deal), or with `target`
@@ -334,7 +365,7 @@ def new_stage(
         league.open(policy, averages, scripted_config)
     tallies = None if parallel is None else league.tallies()
     state, carry = start(
-        config, game_config, policy, Opponent(scripted_config, league), envs, generator
+        config, game_config, policy, Opponent(scripted_config, league), envs, generator, deals=deals
     )
     if parallel is not None:  # the first deals' members, counted over every process
         league.merge(tallies, parallel.sum_many)
@@ -362,6 +393,7 @@ def restored_stage(
     source: Path,
     out: Path | None,
     parallel: DataParallel | None = None,
+    deals=None,
 ) -> Stage:
     """The stage a checkpoint holds, the policy loaded with its live weights; the league's
     snapshots are read from the `source` directory (copied into out/snapshots if missing).
@@ -377,7 +409,7 @@ def restored_stage(
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     league.load(checkpoint["league"], policy, averages, source)
-    set_random_states(checkpoint["random"], generator, device)
+    set_random_states(checkpoint["random"], generator, device, deals)
     return Stage(
         checkpoint["stage"],
         updates,
@@ -406,6 +438,7 @@ def run_stage(
     log: wandb_log.WandbLog | None = None,
     score=None,
     parallel: DataParallel | None = None,
+    deals=None,
 ) -> WeightAverages | None:
     """The stage's remaining updates; saves out/checkpoints/<stage>_<steps>.pt every
     config.checkpoint_every environment steps and out/<stage>.pt at its end when `out`. On a
@@ -454,6 +487,7 @@ def run_stage(
                 store=store,
                 segment=segment,
                 teacher=teacher,
+                deals=deals,
             )
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
@@ -601,7 +635,7 @@ def run_stage(
         path = None if out is None else out / CHECKPOINTS / f"{stage.name}_{stage.steps:012d}.pt"
         due = out is not None and checkpoints.due(before, stage.steps)
         if due:
-            save_run(path, stage, policy, config, generator, plan, parallel)
+            save_run(path, stage, policy, config, generator, plan, parallel, deals)
             if main:
                 print(f"{stage.name}: checkpoint {path}", flush=True)
             if score is not None and main:
@@ -613,7 +647,7 @@ def run_stage(
         if stopping:
             if not main:
                 if path is not None and not due:
-                    save_run(path, stage, policy, config, generator, plan, parallel)
+                    save_run(path, stage, policy, config, generator, plan, parallel, deals)
                 return None
             if path is None:
                 print(
@@ -622,7 +656,7 @@ def run_stage(
                 )
             else:
                 if not due:
-                    save_run(path, stage, policy, config, generator, plan, parallel)
+                    save_run(path, stage, policy, config, generator, plan, parallel, deals)
                 print(
                     f"{stage.name}: stopped after update {index} "
                     f"({stop.requested or 'a stop on another process'}), "
@@ -775,6 +809,32 @@ def latest_checkpoint(path: Path) -> Path:
     return found[-1]
 
 
+def read_settings(path: Path) -> dict:
+    """A --settings file: {section: {field: value}} for the sections in SETTINGS_SECTIONS."""
+    settings = json.loads(Path(path).read_text())
+    unknown = set(settings) - set(SETTINGS_SECTIONS)
+    if unknown:
+        raise ValueError(f"{path}: unknown sections {sorted(unknown)} (known: {SETTINGS_SECTIONS})")
+    return {section: dict(settings.get(section) or {}) for section in SETTINGS_SECTIONS}
+
+
+def with_settings(config, changes: dict):
+    """`config` (a dataclass) with `changes`' fields replaced; a list becomes a tuple where the
+    field's current value is a tuple (JSON has no tuples). An unknown field is an error."""
+    if not changes:
+        return config
+    fields = {field.name for field in dataclasses.fields(config)}
+    unknown = set(changes) - fields
+    if unknown:
+        raise ValueError(f"{type(config).__name__} has no fields {sorted(unknown)}")
+    converted = {}
+    for name, value in changes.items():
+        if isinstance(getattr(config, name), tuple) and isinstance(value, list):
+            value = tuple(tuple(item) if isinstance(item, list) else item for item in value)
+        converted[name] = value
+    return dataclasses.replace(config, **converted)
+
+
 def smoke_config() -> LearnConfig:
     """Tiny settings for --smoke: 4 environments x 2 segments x 8 ticks = 64 steps an update,
     a snapshot after every update and a checkpoint every second one."""
@@ -831,6 +891,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--out", type=Path, default=None, help="directory for the stages' checkpoints"
+    )
+    parser.add_argument(
+        "--settings",
+        type=Path,
+        default=None,
+        help="a JSON file of LearnConfig / GameConfig / ModelConfig changes (fresh runs)",
     )
     parser.add_argument(
         "--resume", type=Path, default=None, help="a checkpoint, or a run directory (its latest)"
@@ -911,6 +977,8 @@ def main() -> None:
         arguments.stage = "rl"
     if arguments.start is not None and arguments.stage != "rl":
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
+    if arguments.settings is not None and arguments.resume is not None:
+        parser.error("--settings is for a fresh run: a resumed run keeps its own")
 
     parallel, device = data_parallel.start(arguments.device)
     try:
@@ -929,9 +997,6 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         torch.set_num_threads(arguments.threads)
     # Training deals use the training spawn; evaluation (lean.eval) plays the standard one.
     game_config = game.GameConfig(training_spawn=True)
-    generator = torch.Generator(device=device).manual_seed(
-        arguments.seed + GENERATOR_SEED_OFFSET + rank * RANK_SEED_STRIDE
-    )
 
     resumed = None
     if arguments.resume is not None:
@@ -942,6 +1007,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         )  # a checkpoint's snapshots sit beside its directory
         config = LearnConfig(**resumed["learn_config"])
         plan = dict(resumed["plan"])
+        plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
         if arguments.updates is not None:
             plan["updates"] = arguments.updates
         if plan.get("processes", 1) != processes:
@@ -958,7 +1024,16 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 flush=True,
             )
     else:
-        config = smoke_config() if arguments.smoke else LearnConfig()
+        settings = (
+            {section: {} for section in SETTINGS_SECTIONS}
+            if arguments.settings is None
+            else read_settings(arguments.settings)
+        )
+        if settings["model"] and arguments.start is not None:
+            parser.error("model settings need a fresh model: --start's checkpoint has its own")
+        config = with_settings(
+            smoke_config() if arguments.smoke else LearnConfig(), settings["learn"]
+        )
         if arguments.gradient_diagnostics_every is not None:
             config = dataclasses.replace(
                 config, gradient_diagnostics_every=arguments.gradient_diagnostics_every
@@ -998,14 +1073,23 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 else exploit.plan_entry(arguments, Path(arguments.out))
             ),
             processes=processes,
+            settings=settings,
         )
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]
+    game_config = with_settings(game_config, plan["settings"]["game"])
+    generator = torch.Generator(device=device).manual_seed(
+        plan["seed"] + GENERATOR_SEED_OFFSET + rank * RANK_SEED_STRIDE
+    )
+    deals = torch.Generator(device=device).manual_seed(
+        plan["seed"] + DEAL_SEED_OFFSET + rank * RANK_SEED_STRIDE
+    )
 
     torch.manual_seed(plan["seed"])
     # The critic's levels are the learner's (LearnConfig.level_names).
-    fresh = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
+    fresh = with_settings(
+        model.ModelConfig.for_arena(game_config.arena_radius, value_level_names=config.level_names),
+        plan["settings"]["model"],
     )
     exploiting = plan.get("exploit")
     target = None
@@ -1048,7 +1132,15 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 break
             if resumed is not None and name == resumed["stage"]:
                 stage = restored_stage(
-                    resumed, config, policy, generator, planned[name], snapshots, out, parallel
+                    resumed,
+                    config,
+                    policy,
+                    generator,
+                    planned[name],
+                    snapshots,
+                    out,
+                    parallel,
+                    deals,
                 )
             else:
                 stage = new_stage(
@@ -1061,6 +1153,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     generator,
                     target_network,
                     parallel,
+                    deals,
                 )
             log = wandb_log.WandbLog(
                 arguments.wandb if main else "off",
@@ -1082,6 +1175,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     log,
                     score,
                     parallel,
+                    deals,
                 )
             finally:
                 log.finish()

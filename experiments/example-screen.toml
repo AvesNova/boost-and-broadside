@@ -1,0 +1,33 @@
+# Example screen: one exploratory seed per arm (not for reporting). Copy, rename, commit, run:
+#   python -m lean.experiment run experiments/example-screen.toml --dry-run
+name = "example-screen"
+stage = "screen"
+root = "../../data/experiments/example-screen"
+seeds = [9001]
+baseline = "control"
+wandb = "online"
+
+[budget]
+bc_updates = 60
+rl_updates = 120
+
+[base.learn]
+league_spare_slots = 8
+league_capacity_factor = 2.0
+
+[[arms]]
+name = "control"
+
+[[arms]]
+name = "entropy"
+learn = { entropy_coefficient = 0.01 }
+
+[[arms]]
+name = "lambda"
+learn = { gae_lambda = 0.95 }
+
+[rating]
+weights = "ema"
+anchor = "yardstick"
+target_error = 0.02
+sizes = [{ size = 4, budget = 6000 }]
