@@ -51,7 +51,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   ledger.
 - `compiled.py`: `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
   count: one at self_play_share 0.5), league_networks, minibatch_values,
-  minibatch_loss. `LearnConfig.compile_shapes`: "static" (the default) compiles
+  minibatch_loss, and minibatch_loss_cuda_graphs (the loss replayed as CUDA graphs, torch.compile
+  "reduce-overhead"; used on a GPU while `LearnConfig.loss_cuda_graphs`, the default; the
+  update copies a minibatch's first gradients, since a replay overwrites the graph's outputs).
+  `LearnConfig.compile_shapes`: "static" (the default) compiles
   each for the run's sizes (environments, slots, fields, micro-batch, the league table: all
   fixed in a run) and any second compile raises; "dynamic" compiles once for every size (duck
   sizing off). The critic's support (`returns.value_support`) is built on the device once per
@@ -367,6 +370,16 @@ checkpoint's ModelConfig. With every option off the checkpoints, the store and t
 names are core's; the one-tick loss is the same arithmetic.
 
 ## Numbers (laptop RTX 4070, performance profile, 2,048 x 4 x 128, compiled, bf16, core game)
+
+- Speed 57 (2026-11-30, branch speed-57, rented RTX 5060 Ti 16 GB, other GPUs of the box
+  busy; the real trainer at 2,048 x 1 x 512, league filled, micro-batches of 2 views, second
+  update): the loss loop was host-bound, 6,144 micro-batches an update at 21.8 ms each against
+  12.9 ms of kernels (651 kernels each). CUDA graphs on the loss (`loss_cuda_graphs`): RL
+  6,851 -> 11,409 steps/s (learn 139.4 -> 78.2 s, collect 13.5 s), BC 7,099 -> 11,765 (learn
+  136.8 -> 78.2 s, collect 10.7 s); the first update's metrics equal, the second's
+  within the baseline's own run-to-run spread. Micro-batches of 8 views: 84.5 s
+  without graphs, 84.4 s with them (slower kernels per row). `policy_step_chunks` 1: collect
+  14.07 s against 13.50 s at 6. The collect tick is GPU-bound (26 ms, 25 ms of kernels).
 
 - Teacher 6 (2026-11-28, `docs/rewrite/sections/teacher-6-progress.md`, the real trainer, 3
   updates): the store 3,345.5 -> 2,601.5 MiB with the teacher (its record 1,008.1 -> 264.0
