@@ -32,7 +32,9 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   (the queue's end, or `seconds`) no game starts and every started game plays to its end (the
   drain), so the results are a prefix of the queue with each game whole. Each game's seat A
   and seat B is a scripted vector (`a`, `b`) or a network (`net_a`, `net_b`, an index into
-  `policies`, all one architecture), so one queue holds many pairings. Deals are drawn once
+  `policies`, of any architectures: each reads and writes its own part of the carry and
+  scales its seats' unit position offsets by its own span; only networks of one config and
+  precision are stacked), so one queue holds many pairings. Deals are drawn once
   per 32-tick segment (at most ceil(E / 8) games start in a segment); each seat draws its own
   position offset per game, as in training. A network acts through
   `lean.model.agent.network_step` (the agent step training's live policy and the league
@@ -143,7 +145,7 @@ views in one graph). Without networks the
 fused `tick` runs (scripted moves and the game in one graph).
 
 `Evaluator.ensure` puts every game with a network into one shuffled queue (one runner call per
-architecture), and the scripted-only games into a call of their own: inside a network call
+ship bucket, whatever the networks' architectures), and the scripted-only games into a call of their own: inside a network call
 they would pay the network tick's per-environment costs (views, routing). `minimum_envs`
 (default 2,048) lets a short job fill the GPU rather than keep 16 games per slot.
 
@@ -151,7 +153,7 @@ they would pay the network tick's per-environment costs (views, routing). `minim
 
 Without networks one graph (`tick`); with networks three (`decide` for a call's first tick,
 `batched_moves` or `seat_moves`, `advance_decide`), whatever the pairings: any number of networks of one
-architecture (each is new data for `seat_moves`) and scripted vectors in one queue. Team
+architecture (each is new data for `seat_moves`; another architecture is another graph) and scripted vectors in one queue. Team
 sizes are dynamic (lean.contract.compile_dynamic, duck sizing off): 4v4, 8v8, 16v16, 32v32
 and 4 against 8, one after another in one process and all five in one queue, compiled once
 with no recompile (TORCH_LOGS=recompiles silent, Dynamo's graph count unchanged).

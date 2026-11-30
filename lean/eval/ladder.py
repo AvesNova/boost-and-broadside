@@ -190,8 +190,6 @@ class Ladder:
             elif isinstance(agent, ScriptedAgent):
                 index[agent] = len(index)
         loaded = [evaluator.policy(agent) for agent in nets]
-        if len({repr(policy.config) for policy, _ in loaded}) > 1:
-            raise ValueError("a ladder's networks must share one architecture")
         count = len(self.members)
         pending = torch.zeros(count, count, dtype=torch.float64)
         schedule = []  # per queue index: (member A, member B, side)

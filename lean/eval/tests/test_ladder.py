@@ -223,3 +223,23 @@ def test_a_member_that_never_scores_is_unbounded_and_takes_no_more_games(tmp_pat
     planned = ladder.plan(64, torch.zeros(3, 3, dtype=torch.float64))
     assert planned and all(lowest not in (a, b) for a, b, _ in planned)
     assert any(row.unbounded for row in ladder.table())
+
+
+def test_ladder_rates_networks_of_different_architectures(tmp_path):
+    """Review C7: a default network and a GRU network in one ladder: both play and are rated."""
+    from lean.eval import NetworkAgent
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    nets = []
+    for index, config in enumerate([model.ModelConfig(), model.ModelConfig(recurrence="gru")]):
+        policy = model.Policy(config)
+        path = tmp_path / f"net{index}.pt"
+        save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+        nets.append(NetworkAgent(str(path), "live"))
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
+    ladder = Ladder(evaluator, [ScriptedAgent.of(), *nets], 1, target_elo=400.0, lot=4)
+    rows = ladder.run(budget=48)
+    assert {row.agent for row in rows} == {ScriptedAgent.of(), *nets}
+    assert ladder.played > 0 and store.total_games() == ladder.played

@@ -7,8 +7,10 @@ shuffled queue and one runner call (the runner routes each seat to its agent, as
 training league routes its environments to its members), whatever the pairings: networks
 against scripted agents and against each other. Scripted-only games are a call of their own
 (the runner's fused scripted tick: in a network call they would pay the network tick's
-per-environment costs), and networks of different architectures go to separate calls. A
-call's games are padded to its largest ship count, so calls are also split by ship bucket
+per-environment costs). Networks of different architectures share a call (the runner gives
+each its own part of the carry and its own position-offset span, and stacks only networks of
+one config). A call's games are padded to its largest ship count, so calls are also split by
+ship bucket
 (`ship_bucket`: a game's total ships up to the next power of two, so no game is padded to
 more than twice its ships; one compiled graph covers every bucket).
 """
@@ -114,7 +116,7 @@ class Evaluator:
     def ensure(self, requests: list[tuple]) -> list[dict[str, int]]:
         """Play until each request (agent A, agent B, sizes, games) has at least `games` games
         in the store; returns each pairing's counts (as `counts`)."""
-        groups = {}  # by the networks' architecture (None: scripted only) and ship bucket
+        groups = {}  # by whether a network plays (else scripted only) and ship bucket
         for agent_a, agent_b, sizes, games in requests:
             have = self.counts(agent_a, agent_b, sizes)
             missing = games - have["games"]
@@ -125,14 +127,8 @@ class Evaluator:
                 missing, max(0, math.ceil((have["games"] + missing) / 2) - have["as_team_zero"])
             )
             sides = [0] * team_zero + [1] * (missing - team_zero)
-            architectures = {
-                repr(self.policy(agent)[0].config)
-                for agent in (agent_a, agent_b)
-                if isinstance(agent, NetworkAgent)
-            }
-            if len(architectures) > 1:
-                raise ValueError("a pairing of two network architectures cannot share a call")
-            key = (next(iter(architectures), None), ship_bucket(sizes[0] + sizes[1]))
+            networks = any(isinstance(agent, NetworkAgent) for agent in (agent_a, agent_b))
+            key = (networks, ship_bucket(sizes[0] + sizes[1]))
             groups.setdefault(key, []).append((agent_a, agent_b, tuple(sizes), sides))
         for entries in groups.values():
             self._play_group(entries)

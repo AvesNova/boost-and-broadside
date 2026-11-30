@@ -447,3 +447,70 @@ def test_calls_split_by_ship_bucket():
     assert [ship_bucket(ships) for ships in (2, 3, 4, 5, 8, 9, 12, 64, 66)] == [
         2, 4, 4, 8, 8, 16, 16, 64, 128,
     ]  # fmt: skip
+
+
+def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_path, monkeypatch):
+    """Review C7: a default network, a GRU network with one block and a narrower state, a
+    body-frame network and a privileged-critic, multi-horizon network share one runner call;
+    every pairing among them plays and is stored."""
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    configs = [
+        model.ModelConfig(),
+        model.ModelConfig(recurrence="gru", blocks=1, recurrent_width=64),
+        model.ModelConfig(body_frame=True),
+        model.ModelConfig(privileged_critic=True, next_state_horizons=(1, 4)),
+    ]
+    nets = []
+    for index, config in enumerate(configs):
+        policy = model.Policy(config)
+        path = tmp_path / f"net{index}.pt"
+        save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+        nets.append(NetworkAgent(str(path), "live"))
+    calls = []
+    real = runner.play
+
+    def counting(*arguments, **keywords):
+        calls.append(len(arguments[3]))
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(runner, "play", counting)
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
+    requests = [(nets[0], other, (1, 1), 2) for other in nets[1:]]
+    requests.append((nets[1], nets[2], (1, 1), 2))
+    counts = evaluator.ensure(requests)
+    assert calls == [4] and [entry["games"] for entry in counts] == [2, 2, 2, 2]
+    assert store.total_games() == 8
+
+
+def test_the_batched_call_stacks_only_networks_of_one_config():
+    """Two default networks and two GRU networks: the batched path makes one stack per
+    config, and every game is played whole."""
+    torch.manual_seed(0)
+    configs = [model.ModelConfig()] * 2 + [model.ModelConfig(recurrence="gru")] * 2
+    policies = [model.Policy(config).eval() for config in configs]
+    games = 8
+    zeros = torch.zeros(games, dtype=torch.long)
+    net_a = torch.tensor([0, 1, 0, 1, 2, 3, 0, 2])
+    net_b = torch.tensor([2, 3, 3, 2, 3, 2, 1, 1])
+    queue = Queue(zeros, zeros, torch.arange(games) % 2, zeros + 1, zeros + 1, net_a, net_b)
+    table = torch.tensor([vector(scripted.ScriptedConfig())])
+    members = []
+    real = runner.stack_networks
+
+    def recording(networks_, chosen, count):
+        members.append(list(chosen))
+        return real(networks_, chosen, count)
+
+    import pytest
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "stack_networks", recording)
+        outcome = play(
+            GAME, queue, table, policies, bf16=[False] * 4, envs=8, segment=8, minimum_envs=8,
+            batched=True,
+        )  # fmt: skip
+    assert sorted(members) == [[0, 1], [2, 3]]
+    assert (outcome.result >= 0).all()

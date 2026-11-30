@@ -8,7 +8,7 @@ the results are those of a prefix of the queue, each game played whole.
 
 Seats: each game's seat A and seat B is a scripted agent (an index into `scripted`, a
 table of full parameter vectors, lean.scripted.parameters.vector), a network (an index
-into the call's networks, all of one architecture) or the random agent (RANDOM: a uniform
+into the call's networks, of any architectures) or the random agent (RANDOM: a uniform
 joint action per ship and tick). One queue may hold games of many
 pairings: scripted against scripted, networks against scripted agents and against each
 other. The scripted agent runs once per tick for every ship with every parameter row as a
@@ -22,8 +22,11 @@ weights are inputs, so another network of the same architecture is new data, and
 the network's own). Compiled, every network runs by default in one batched call per tick
 (batched_moves: the networks' weights stacked, torch.func.vmap over them, W rows each, as the
 training league's batched call); otherwise one call per network (seat_moves). Each seat draws its
-own position offset per game (as in training). The game half of the tick is lean.game.tick, also
-training's and the sandbox's.
+own position offset per game (as in training), drawn for a unit span and scaled by its
+network's offset_span. Networks of different architectures share a call: the carry has the
+call's most blocks and widest state, each network reading and writing its own part, and only
+networks of one config (and precision) are stacked. The game half of the tick is
+lean.game.tick, also training's and the sandbox's.
 
 Refill: with `refill`, the queue grows while the call runs. After every segment the
 callback gets the games finished since its last call (Records) and returns games to append
@@ -84,6 +87,27 @@ MINIMUM_WIDTH = 2
 # The fewest networks a compiled call runs batched by default (laptop 4070, 4v4, E 2,048: 8
 # networks 15.2 games/s batched against 20.7 one call each; 30 networks 16.0 against 8.3).
 BATCHED_FROM = 12
+
+
+class _UnitSpan:
+    """A stand-in config for draw_position_offset: offsets over a unit span."""
+
+    offset_span = 1.0
+
+
+UNIT_SPAN = _UnitSpan()
+
+
+def carry_shape(config) -> tuple[int, int]:
+    """(blocks, state_width): the parts of a network's recurrent carry that vary between
+    architectures (lean.model.Policy.initial_carry)."""
+    return config.blocks, config.state_width
+
+
+def play_key(config) -> str:
+    """What networks must share to be stacked in one batched call: their whole config (the
+    stack's template is the first network's module)."""
+    return repr(config)
 
 
 @dataclass
@@ -197,16 +221,18 @@ class Decision(NamedTuple):
     seat_fresh: Tensor | None
 
 
-def draw_deals(game_config, queue: Queue, first: int, count: int, slots: int, model_config, device):
+def draw_deals(game_config, queue: Queue, first: int, count: int, slots: int, networks, device):
     """Deals for the queue's games first .. first + count - 1 (rows past the queue's end
-    repeat its last game; they are never started). `model_config`: the networks' config (None
-    without networks: zero offsets)."""
+    repeat its last game; they are never started). `networks`: whether the call has networks
+    (without: zero offsets). The offsets are drawn for a unit span (UNIT_SPAN: uniform over
+    [-0.5, 0.5) per axis); each network scales its seats' offsets by its own config's
+    offset_span (seat_moves, batched_moves)."""
     index = (first + torch.arange(count, device=device)).clamp(max=len(queue) - 1)
     sizes = queue.team_sizes().index_select(0, index)
     state = game.deal(game_config, count, slots, sizes, None, device)
     offsets = [
-        draw_position_offset(model_config, count, None, device)
-        if model_config is not None
+        draw_position_offset(UNIT_SPAN, count, None, device)
+        if networks
         else torch.zeros(count, 2, device=device)
         for _ in range(2)
     ]
@@ -263,13 +289,16 @@ def seat_moves(
     carry: Tensor,
     offset: Tensor,
     seat_action: Tensor,
+    span: float = 1.0,
 ) -> None:
     """One network's moves on the seats it plays (decision.seat_net == `net`, a 0-d long),
     routed as the league routes its environments (lean.model.agent.route_rows, W =
     positions.shape[0]): the network runs once on its W rows (padding past its seats) from
     each seat's team view, its carry zeroed where the seat's game starts, and writes its
     seats' moves and carry into `seat_action` and `carry` in place (padding rows to the spare
-    row 2E). Only the network's own rows are read and written."""
+    row 2E). Only the network's own rows are read and written. `offset` holds unit offsets
+    (draw_deals), scaled by `span` (the network's offset_span); `carry` is the network's view
+    of the call's carry (its own blocks and width, _Run.carry_of)."""
     mine = decision.seat_net == net
     source, _ = route_rows(mine, positions.shape[0])
     view = seat_view(
@@ -280,7 +309,7 @@ def seat_moves(
     rows_carry = reset_carry(
         carry.index_select(SEAT_AXIS, source), decision.seat_fresh.index_select(0, source)
     )
-    step = network_step(network_, view, rows_carry, offset.index_select(0, source), None)
+    step = network_step(network_, view, rows_carry, offset.index_select(0, source) * span, None)
     spare = mine.shape[0]
     target = torch.where(positions < mine.sum(), source, spare)
     seat_action.index_copy_(0, target, split_joint(step.joint))
@@ -344,13 +373,15 @@ def batched_moves(
     carry: Tensor,
     offset: Tensor,
     seat_action: Tensor,
+    span: float = 1.0,
 ) -> None:
     """Every stacked network's moves on the seats it plays in one call: each network takes W
     = positions.shape[0] rows (its seats in order, then padding on seat 0's input), all S
     networks run at once (torch.func.vmap over the stacked weights through the weightless
     template), and each seat's moves and carry are written in place at its own row of
     `seat_action` and `carry` (padding rows to the spare row 2E). Seats of networks outside the
-    stack, and scripted, random and idle seats, are neither read nor written."""
+    stack, and scripted, random and idle seats, are neither read nor written. `span` and
+    `carry` as in seat_moves (the stack's networks share one config)."""
     width = positions.shape[0]
     members = next(iter(stack.parameters.values())).shape[0]
     rows = members * width
@@ -382,7 +413,7 @@ def batched_moves(
     rows_carry = reset_carry(
         carry.index_select(SEAT_AXIS, source), decision.seat_fresh.index_select(0, source)
     ).unflatten(SEAT_AXIS, (members, width))
-    rows_offset = offset.index_select(0, source).unflatten(0, (members, width))
+    rows_offset = (offset.index_select(0, source) * span).unflatten(0, (members, width))
 
     def one(parameters, buffers, member_view, member_carry, member_offset):
         return functional_call(
@@ -581,10 +612,11 @@ def play(
     the table's device (fewer for a short queue: Q / `slot_games`, at least `minimum_envs`;
     with `refill`, `envs` and `minimum_envs` alone). `scripted_table` (S, len(PARAMETERS))
     float32 holds the scripted agents' vectors (one row at least, even when every seat is a
-    network); `policies` the lean.model.Policy objects the queue's network indices name (one
-    architecture), `bf16` each one's precision, the setting it was trained with
+    network); `policies` the lean.model.Policy objects the queue's network indices name (any
+    architectures), `bf16` each one's precision, the setting it was trained with
     (lean.learn.LearnConfig.bf16; default True for each). `batched`: the networks of one
-    precision run in one call per tick (batched_moves), else one call per network (seat_moves);
+    config and precision run in one call per tick (batched_moves), else one call per network
+    (seat_moves);
     default when `compiled` with BATCHED_FROM networks or more (eagerly vmap is slower; with few
     networks the padded batched call costs more GPU time than the separate calls save on the
     host). At most ceil(`deal_share` x E) games start in a segment (the networks' batch width
@@ -600,8 +632,6 @@ def play(
     """
     policies = list(policies)
     bf16 = [True] * len(policies) if bf16 is None else list(bf16)
-    if len({repr(policy.config) for policy in policies}) > 1:
-        raise ValueError("one runner call takes networks of one architecture")
     devices = list(range(torch.cuda.device_count())) if scripted_table.device.type == "cuda" else []
     batched = compiled and len(policies) >= BATCHED_FROM if batched is None else batched
     with torch.random.fork_rng(devices=devices):
@@ -670,15 +700,11 @@ class _Run:
         ]
         self.net_index = [torch.tensor(index, device=device) for index in range(self.count)]
         self.policies = policies
-        # The networks of each precision, one stack each (batched_moves).
-        self.stack_members = (
-            [
-                [index for index in range(self.count) if bf16[index] == setting]
-                for setting in sorted(set(bf16))
-            ]
-            if batched
-            else []
-        )
+        # The networks of each architecture and precision, one stack each (batched_moves).
+        groups = {}
+        for index, policy in enumerate(policies):
+            groups.setdefault((play_key(policy.config), bf16[index]), []).append(index)
+        self.stack_members = list(groups.values()) if batched else []
         self.stacks = [
             stack_networks(self.networks, members, self.count) for members in self.stack_members
         ]
@@ -687,7 +713,13 @@ class _Run:
         self.scripted_seats = scripted_seats
         self.cumulative = seat_counts(self.host, self.count)
         self.functions = compiled() if compiled_ else eager()
-        self.model_config = policies[0].config if policies else None
+        self.spans = [float(policy.config.offset_span) for policy in policies]
+        self.carry_shapes = [carry_shape(policy.config) for policy in policies]
+        self.widest = (
+            tuple(max(shape[axis] for shape in self.carry_shapes) for axis in range(2))
+            if policies
+            else None
+        )
         self.capacity = total
         self.result = torch.full((total + 1,), NOT_PLAYED, dtype=torch.long, device=device)
         self.length = torch.zeros(total + 1, dtype=torch.long, device=device)
@@ -699,14 +731,14 @@ class _Run:
         """The segment's batched calls: per precision with an active network, the whole stack
         on W rows each, W the largest active width (at least E / 8) rounded up to a power of
         two (batched_moves compiles with static shapes, so the widths are few graphs: one per
-        power of two used). Returns (NetworkStack, positions) per call."""
+        power of two used). Returns (NetworkStack, positions, member indices) per call."""
         calls = []
         for members, stack in zip(self.stack_members, self.stacks, strict=True):
             playing = [widths[index] for index in active if index in members]
             if playing:
                 # At least E / 8 rows: a drain or a ramp passes fewer widths (fewer graphs).
                 width = 1 << (max(max(playing), self.envs // 8, 2) - 1).bit_length()
-                calls.append((stack, torch.arange(width, device=self.device)))
+                calls.append((stack, torch.arange(width, device=self.device), members))
         return calls
 
     def ceilings(self) -> list[int]:
@@ -720,9 +752,24 @@ class _Run:
             for index in range(self.count)
         ]
 
+    def initial_carry(self, envs: int, ships: int) -> Tensor:
+        """The call's zero carry (lean.model.Policy.initial_carry's layout) with the most blocks
+        and the widest state of its networks: each network reads and writes its own part
+        (carry_of)."""
+        blocks, width = self.widest
+        return torch.zeros(blocks, envs, 1 + ships, 4, width, device=self.device)
+
+    def carry_of(self, carry: Tensor, index: int) -> Tensor:
+        """Network `index`'s part of the call's carry: its blocks and state width (the whole
+        carry when it is the widest)."""
+        blocks, width = self.carry_shapes[index]
+        if (blocks, width) == self.widest:
+            return carry
+        return carry[:blocks, ..., :width]
+
     def deals_from(self, first: int, rows: int) -> Deals:
         return draw_deals(
-            self.game_config, self.queue, first, rows, self.ships, self.model_config, self.device
+            self.game_config, self.queue, first, rows, self.ships, self.count > 0, self.device
         )
 
     def append(self, games: Queue) -> None:
@@ -787,9 +834,7 @@ class _Run:
                 -1,
             ),
             # The seats' carry and moves, one spare row past the 2E seats (seat_moves).
-            self.policies[0].initial_carry(2 * envs + 1, ships, device)
-            if policies_present
-            else None,
+            self.initial_carry(2 * envs + 1, ships) if policies_present else None,
             torch.zeros((2 * envs + 1, ships, 3), dtype=torch.long, device=device)
             if policies_present
             else None,
@@ -831,16 +876,18 @@ class _Run:
                     )  # fmt: skip
                     continue
                 if self.stacks:
-                    for stack, stack_position in calls:
+                    for stack, stack_position, members in calls:
+                        member = members[0]
                         functions["batched_moves"](
-                            stack, stack_position, decision, slots.carry, slots.offset,
-                            slots.seat_action,
+                            stack, stack_position, decision, self.carry_of(slots.carry, member),
+                            slots.offset, slots.seat_action, self.spans[member],
                         )  # fmt: skip
                 else:
                     for index in active:
                         functions["seat_moves"](
                             self.networks[index], self.net_index[index], positions[index],
-                            decision, slots.carry, slots.offset, slots.seat_action,
+                            decision, self.carry_of(slots.carry, index), slots.offset,
+                            slots.seat_action, self.spans[index],
                         )  # fmt: skip
                 state, slots, taken, decision = functions["advance_decide"](
                     game_config, state, slots, decision,
