@@ -10,8 +10,10 @@ rate_k = lr x sqrt(1 - second_moment_decay^k):
     x = (1 - c_k) x + c_k z,  c_k = max(rate_1..rate_k)^2 / sum_i max(rate_1..rate_i)^2
     y = (1 - momentum) z + momentum x
 
-The parameters hold y between `train` and `eval` (the update's steps) and x otherwise (the
-rollout, the weight averages, checkpoints, the league's snapshots). z, x and v are the
+The parameters hold y between `train` and `eval` (lean.train's rollout and the update's
+steps: the rollout acts with the weights the update's first gradient is taken at, so the PPO
+ratio starts at 1) and x otherwise (the weight averages, checkpoints, the league's snapshots,
+evaluation). z, x and v are the
 optimiser's state; the step count, the largest rate and the weights' sum are in the
 parameter group, so `state_dict` holds everything a resume needs. The learning rate is the
 group's "lr" at each step (lean.learn.training.update sets it, the warm-up included).

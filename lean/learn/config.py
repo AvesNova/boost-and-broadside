@@ -134,7 +134,8 @@ class LearnConfig:
     # The optimiser: "adam" (the default: the fused Adam above) or "schedule_free_adamw"
     # (lean.learn.schedule_free; Defazio et al. 2024): AdamW whose gradient is taken at an
     # interpolation (schedule_free_momentum) between the stepped weights and their running
-    # average, the policy's weights outside an update being that average. It takes the same
+    # average; the rollout acts with that interpolation (the PPO ratio starts at 1) and the
+    # policy's weights everywhere else are the average. It takes the same
     # learning rate, warm-up, epsilon and clip, with weight_decay (decoupled; Adam has none).
     optimiser: str = "adam"
     schedule_free_momentum: float = 0.9
@@ -155,7 +156,13 @@ class LearnConfig:
     # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23. 0.1 (author
     # 2026-11-29, queue item 28, with one discount for every level).
     value_coefficient: float = 0.1
-    next_state_coefficient: float = 0.1
+    # 0.02 (review 2026-11-30, C6; 0.1 before; arm 5 rates it).
+    next_state_coefficient: float = 0.02
+    # The next-state horizons beyond one tick (ModelConfig.next_state_horizons): their mean
+    # nats per column at this weight, the one-tick horizon keeping next_state_coefficient, so
+    # horizons (1,) is the single-horizon term (PROVISIONAL: the one-tick weight; no
+    # measurement behind it).
+    next_state_horizon_coefficient: float = 0.02
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
     # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
     # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
@@ -187,8 +194,8 @@ class LearnConfig:
     # the policy by the cross-entropy to the scripted teacher's full distribution
     # (lean.scripted.decide's joint over the 42 actions) with weight bc_coefficient, no
     # surrogate; the entropy bonus, the critics and the auxiliary heads as in RL.
-    # 48 updates at 2,048 x 1 x 512 is 50.3M environment ticks.
-    bc_updates: int = 48
+    # 96 updates at 2,048 x 1 x 512 is 100.7M environment ticks (author 2026-11-30).
+    bc_updates: int = 96
     bc_coefficient: float = 1.0
     # The averaged weights the BC stage hands to RL: "ema", "uniform" or "live".
     handoff: str = "ema"
@@ -207,8 +214,9 @@ class LearnConfig:
     teacher_cutoff: float = 0.005
 
     # Weight averages kept beside the live weights, never fed back into training
-    # (lean.learn.weights): an EMA with this decay per update, and a uniform average of
-    # every update's weights from the end of the learning-rate warm-up.
+    # (lean.learn.weights): an EMA with this decay per update and a uniform average of every
+    # update's weights, both started from the live weights at the end of the stage's
+    # learning-rate warm-up.
     ema_decay: float = 0.95
     # The policy's forward passes (rollout, update, and evaluation of its checkpoints) under
     # bf16 autocast on a GPU (lean.model.agent.precision); the model keeps its position phases

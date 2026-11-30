@@ -27,8 +27,9 @@ SHIP_SCALARS = 25
 SHIP_FLAGS = 4
 SHIP_FEATURES = SHIP_SCALARS + SHIP_FLAGS + SHIP_TYPES
 # The game token's row (lean.game.core.observe): the current zone circle and the next
-# (centre, radius, over 1,000 m), the time to the zone stage's end (over 60 s), then ln of the
-# own and the enemy alive counts (enemies not seen dead) and ln of their ratio.
+# (centre, radius, over 1,000 m), the time to the zone stage's end (over 60 s), then the own
+# and the enemy alive counts (enemies not seen dead), each as a fraction of its team's size
+# (GameConfig.count_encoding "fractions"; ln of the count under "logs"), and ln of their ratio.
 GLOBAL_COLUMNS = (
     "zone_x",
     "zone_y",
@@ -37,8 +38,8 @@ GLOBAL_COLUMNS = (
     "next_zone_y",
     "next_zone_radius",
     "stage_time_left",
-    "own_alive_log",
-    "enemy_alive_log",
+    "own_alive",
+    "enemy_alive",
     "alive_log_ratio",
 )
 GLOBAL_FEATURES = len(GLOBAL_COLUMNS)

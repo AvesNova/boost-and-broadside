@@ -49,8 +49,8 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 
 - **Encoder:** per kind (ship, game, field) `gelu(norm(Linear))`, then a shared Linear and norm.
   The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 10: the zone now and at its
-  stage's end, the time to the stage's end, ln of the own and enemy alive counts and ln of
-  their ratio) + the position code
+  stage's end, the time to the stage's end, the own and enemy alive counts as fractions of
+  their teams' sizes and ln of their ratio; `GameConfig.count_encoding`) + the position code
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
@@ -202,9 +202,11 @@ fresh encoder leaves the critic's outputs as they were.
 `privileged_stop_gradient` (default False): the value head reads the tokens detached, so the
 value loss trains the value head and the encoder and no longer the trunk.
 
-`step` and `sequence` take the record as `privileged`; without it the encoder does not run and
-the value logits are the trunk's alone (the league's networks and the evaluation runner call it
-that way). With the option off the policy has no encoder and its state dict is unchanged, so
+`step` and `sequence` take the record as `privileged`; without it they raise ValueError
+(review 2026-11-30: a value without the term it was trained with is miscalibrated) unless
+`acting_only=True`, when the encoder does not run and the value logits are the trunk's alone,
+not a value (`agent.Stepper`, the league's networks and the evaluation runner, call it that
+way). With the option off the policy has no encoder and its state dict is unchanged, so
 earlier checkpoints load.
 
 ## Next-state horizons (llm-options-46, off by default)
@@ -214,8 +216,8 @@ has every column once per horizon (`next_state_head_columns`, horizon by horizon
 `<name>_<h>` beyond one tick), 5 x 63 outputs more per extra horizon on the same hidden
 layer. The target at horizon h is the same change against dead reckoning over h ticks
 (`next_state_change`: the move minus the world velocity x h ticks in the nose frame at the
-start, the wrapped heading change minus the nose rate x h ticks, the plain change of speed and
-store). The horizons must rise from at least 1; 1 need not be among them. How the learner
+start, the heading change minus the nose rate x h ticks wrapped into (-pi, pi], the plain
+change of speed and store). The horizons must rise from at least 1; 1 need not be among them. How the learner
 makes the targets and splits the loss: lean/learn/NOTES.md "Options".
 
 Supports: each column's range and knee at horizon h are its one-tick ones times
@@ -236,11 +238,14 @@ three sizes, rounded out):
 
 The same run at one tick gives 0.56 / 0.58 / 0.037 / 3.5 / 470, so the small sample agrees
 with queue item 15's ranges. Position grows about as h^2 to 8 ticks, speed and energy a
-little under h. Not done: the knees are scaled, not re-fitted per horizon; the longer
-horizons have no recorded prior (`priors.json`), so their biases start at 0 (uniform, ln 63
-nats) while the one-tick columns keep theirs; the heading column beyond about 16 ticks passes
-pi (the wrapped change minus an unwrapped constant turn), which a circular support would
-suit better.
+little under h. The longer horizons have no recorded prior (`priors.json`): each column
+starts at its one-tick column's prior (review 2026-11-30, C9), since its support is the
+one-tick support scaled by range(h) / range(1), so the one-tick marginal in bin space is its
+marginal when the change scales with its range (not measured; a recorded `next_state/<name>_<h>`
+record takes precedence). The heading target is wrapped into (-pi, pi] (review 2026-11-30;
+the table's 32- and 64-tick heading ranges were measured unwrapped, so at 64 ticks part of the
+support lies beyond pi and stays unused). Not done: the knees are scaled, not re-fitted per
+horizon.
 
 ## Attention scaled by the key count (llm-options-46, off by default)
 

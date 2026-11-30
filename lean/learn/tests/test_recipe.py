@@ -344,7 +344,6 @@ def test_an_rl_update_weighs_the_teacher_term_as_given():
 def test_the_ema_and_the_uniform_average_follow_their_formulas():
     config = LearnConfig(ema_decay=0.8, warmup_steps=10)
     policy = torch.nn.Linear(3, 2)
-    start = [p.detach().clone() for p in policy.parameters()]
     averages = WeightAverages(policy, config)
     history = []
     for update_index in range(5):
@@ -354,13 +353,46 @@ def test_the_ema_and_the_uniform_average_follow_their_formulas():
         history.append([p.detach().clone() for p in policy.parameters()])
         averages.update(policy, adam_steps=5 * (update_index + 1))  # warm-up ends after update 1
     for index, name in enumerate(dict(policy.named_parameters())):
-        ema = start[index]
-        for weights in history:
+        ema = history[1][index]  # the live weights at the warm-up's end
+        for weights in history[2:]:
             ema = 0.8 * ema + 0.2 * weights[index]
         assert torch.allclose(averages.ema[name], ema, atol=1e-6)
         uniform = torch.stack([weights[index] for weights in history[1:]]).mean(0)  # updates 1..4
         assert torch.allclose(averages.uniform[name], uniform, atol=1e-6)
     assert averages.count == 4
+
+
+def test_the_averages_start_from_the_live_weights_at_the_warm_up_end():
+    """During the warm-up the EMA is the live weights and the uniform average is empty; at
+    the warm-up's end both are the live weights, and no warm-up weights remain in either."""
+    config = LearnConfig(ema_decay=0.5, warmup_steps=10, bc_warmup_steps=20)
+    for cloning, warmup in ((False, 10), (True, 20)):
+        policy = torch.nn.Linear(3, 2)
+        averages = WeightAverages(policy, config, cloning=cloning)
+        steps = 0
+        while True:
+            with torch.no_grad():
+                for parameter in policy.parameters():
+                    parameter.add_(100.0)  # a large move per update: any trace shows
+            steps += 5
+            averages.update(policy, adam_steps=steps)
+            live = dict(policy.named_parameters())
+            for name, value in averages.ema.items():
+                assert torch.equal(value, live[name].detach())
+            if steps >= warmup:
+                break
+            assert averages.count == 0
+        assert averages.count == 1
+        for name, value in averages.uniform.items():
+            assert torch.equal(value, live[name].detach())
+        at_end = {name: value.detach().clone() for name, value in live.items()}
+        with torch.no_grad():
+            for parameter in policy.parameters():
+                parameter.add_(1.0)
+        averages.update(policy, adam_steps=steps + 5)
+        for name in at_end:
+            assert torch.allclose(averages.ema[name], at_end[name] + 0.5)
+            assert torch.allclose(averages.uniform[name], at_end[name] + 0.5)
 
 
 def test_averages_are_never_fed_back_into_training():
@@ -393,10 +425,11 @@ def test_averages_are_never_fed_back_into_training():
 def test_a_checkpoint_holds_the_live_weights_and_both_averages(tmp_path):
     config, policy, _, _ = rollout_of()
     averages = WeightAverages(policy, dataclasses.replace(config, warmup_steps=0))
-    with torch.no_grad():
-        for parameter in policy.parameters():
-            parameter.add_(0.5)
-    averages.update(policy, adam_steps=1)
+    for _ in range(2):  # the first update starts the averages, the second moves the EMA off
+        with torch.no_grad():
+            for parameter in policy.parameters():
+                parameter.add_(0.5)
+        averages.update(policy, adam_steps=1)
     save_checkpoint(tmp_path / "bc.pt", policy, averages, config, stage="bc")
     checkpoint = load_checkpoint(tmp_path / "bc.pt")
     assert (

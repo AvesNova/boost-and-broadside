@@ -6,7 +6,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 
 ## Entry points
 
-    python -m lean.train                                   # BC (48 updates), then RL (1000)
+    python -m lean.train                                   # BC (96 updates), then RL (1000)
     python -m lean.train --stage bc --out DIR              # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
@@ -100,8 +100,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   teacher's full distribution (its joint over the 42 actions, flight x fire, `lean.scripted.Choice`) at 1.0, plus the
   entropy bonus (0.003, as RL: author 2026-11-24, "on for the whole run, teacher phase
   included"; applied since 2026-11-28, item 11), value and the auxiliary heads; no
-  surrogate. 48 updates (50.3M ticks at 2,048 x 1 x 512), the learning rate warmed up over
-  `bc_warmup_steps` (512 Adam steps, 4 updates; RL's `warmup_steps` 2,000). The hand-off is
+  surrogate. 96 updates (100.7M ticks at 2,048 x 1 x 512), the learning rate warmed up over
+  `bc_warmup_steps` (512 Adam steps, 4 of the 96 updates; RL's `warmup_steps` 2,000). The hand-off is
   the stage's EMA, with a fresh optimiser, warm-up, league and averages.
 - **Teacher term in RL** (removed 2026-11-29, restored by the author 2026-11-30 ~00:50 for
   arm 4): the same cross-entropy at 0.5 x 0.95^k at RL update k; off for good once
@@ -129,8 +129,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   weight 0 the record is neither written nor copied (a zero record of the same shape goes into
   the same loss graph; scoring it costs nothing measurable) and once the term is off the store
   drops it (`RolloutStore.drop`).
-- **Averages:** an EMA (0.95 per update) and a uniform mean from the end of the warm-up; side
-  copies never read by training, saved with the live weights.
+- **Averages:** an EMA (0.95 per update) and a uniform mean, both started from the live
+  weights at the end of the stage's warm-up (author 2026-11-30; the EMA a copy of the live
+  weights until then, so no warm-up weights remain in either); side copies never read by
+  training, saved with the live weights.
 - **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 2.0 (author 2026-11-29:
   3.0 in arm 3 never bound, arm 3's BC peaking at a norm of 2.6; 1.0 before bound on 97-99% of
   RL steps), a non-finite step
@@ -325,18 +327,24 @@ training run, and the compile tripwire has not been run on them.
   "constant" (the default), "cosine" or "linear". After the warm-up the rate falls from
   `learning_rate` to `learning_rate_floor` x `learning_rate` (0) at the stage's last Adam step;
   `update` takes the stage's Adam steps as `total_steps` (lean.train: the stage's planned
-  updates x epochs x minibatches, so `--resume --updates N` restretches the fall). Each stage
+  updates x epochs x minibatches at the stage's start; review 2026-11-30: `--resume --updates N`
+  keeps that plan, so the rate never rises again, and an extension past it runs at the floor,
+  with a warning). Each stage
   has its own fall, as its own warm-up.
 - **Schedule-free AdamW** (`LearnConfig.optimiser` "schedule_free_adamw", `--optimiser`;
   `schedule_free.py`; Defazio et al. 2024, "The Road Less Scheduled"): AdamW on a base
   sequence z, the gradient taken at y = (1 - momentum) z + momentum x, x the running average
   of z weighted by the squared largest learning rate so far. `update` puts the policy on y
-  for its steps and back on x at its end, so the rollout, the EMA and uniform averages (now
-  averages of x), the league's snapshots and the checkpoints all hold x; z, x and Adam's
+  for its steps and back on x at its end, and lean.train puts it on y for the rollout too
+  (review 2026-11-30, C10: the convention y for gradients and for acting, x for evaluation),
+  so the behaviour log-probs are those of the point the first gradient is taken at and the
+  first minibatch's ratio is 1 (`test_schedule_free.py`); the EMA and uniform averages (now
+  averages of x), the league's snapshots, the checkpoints and evaluation hold x; z, x and Adam's
   second moment are the optimiser's state (three copies of the weights against Adam's two),
-  saved in the checkpoint's optimiser state, and a resume is exact (`test_train.py`). The
-  first minibatch of an update is therefore scored at y, not at the collecting weights x:
-  `policy/kl_first` reads that gap. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
+  saved in the checkpoint's optimiser state, and a resume is exact (`test_train.py`).
+  `policy/kl_first` is 0 to rounding (before 2026-11-30 the rollout acted with x, and it read
+  the x-to-y gap). y is a function of z and x, which change only at a step, so the rollout's
+  y is the update's starting y exactly. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
   (decoupled, applied at y; this optimiser only), Adam's second-moment decay 0.999, the same
   epsilon, clip, warm-up and learning rate (the decay above applies to it too). A non-finite
   step is skipped through `found_inf` as with fused Adam, but read on the host (one host
@@ -354,9 +362,13 @@ training run, and the compile tripwire has not been run on them.
   t + h - 1, and no episode of the seat ended on ticks t to t + h - 1; a horizon that passes
   the segment's end has no target (the last h - 1 ticks of a 512-tick segment: 6% of the rows
   at h = 32). The loss: each horizon is nats per column over its own valid rows (its own
-  count, `RolloutStore.counts` columns 4 on), and the `next_state` term is the mean over the
-  horizons, so `next_state_coefficient` is split evenly (0.025 each at four horizons).
-  Measures: `heads/next_state/<column>` for one tick as before, `<column>_<h>` for the
+  count, `RolloutStore.counts` columns 4 on); the one-tick horizon keeps the full
+  `next_state_coefficient` and the longer horizons' mean weighs
+  `next_state_horizon_coefficient` (0.02, provisional; review 2026-11-30, C9: the earlier mean
+  over all horizons gave the one-tick loss 1/H of the coefficient), so horizons (1,) is the
+  single-horizon term (`training.next_state_loss_weights`). The `next_state` measure is the
+  one-tick horizon's nats per column (without a one-tick horizon, the horizons' mean). Measures: `heads/next_state/<column>` for one tick as
+  before, `<column>_<h>` for the
   others, the same names in the gradient decomposition (`next_state_<column>_<h>`) and the
   diagnostics pass (`heads/next_state/error/<column>_<h>_<unit>`).
 - **Attention scaled by the key count** (`ModelConfig.attention_scales_with_keys`,

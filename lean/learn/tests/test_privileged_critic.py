@@ -78,6 +78,7 @@ def test_collection_records_the_privileged_inputs_and_their_values_when_on():
             rollout.reset,
             rollout.position_offset,
             privileged,
+            acting_only=True,
         ).value_logits
         return decode_value(logits.float(), support.centres, support.knees)
 
@@ -134,7 +135,7 @@ def test_the_chunked_policy_step_passes_the_record_with_its_rows(chunks):
     offset = torch.zeros(6, 2)
     with torch.no_grad():
         whole = policy.step(view, carry_rows, offset, None, record)
-        plain = policy.step(view, carry_rows, offset)
+        plain = policy.step(view, carry_rows, offset, acting_only=True)
         parts = rollout_module.chunked_step(policy, chunks, record)(view, carry_rows, offset)
     for joined, one in zip(parts, whole, strict=True):
         torch.testing.assert_close(joined, one, rtol=1e-5, atol=1e-5)
@@ -210,8 +211,12 @@ def test_the_value_loss_reads_the_record():
     )
     with torch.no_grad():
         _, given = minibatch_loss(config, policy, *arguments, **privileged_input(batch))
-        _, plain = minibatch_loss(config, policy, *arguments)
-    assert abs(float(given["value"] - plain["value"])) > 1e-4
+        # Another record in place of none (a value without the record raises).
+        other = {"privileged": privileged_input(batch)["privileged"] + 1.0}
+        _, plain = minibatch_loss(config, policy, *arguments, **other)
+        with pytest.raises(ValueError):
+            minibatch_loss(config, policy, *arguments)
+    assert abs(float(given["value"] - plain["value"])) > 1e-6
     for name in ("surrogate", "entropy", "bc", "next_state", "hit", "incoming", "damage", "seen"):
         assert torch.equal(given[name], plain[name]), name
 

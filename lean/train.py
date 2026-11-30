@@ -50,8 +50,10 @@ credentials or network it falls back to offline; a W&B failure never stops train
 `--out` W&B is off.
 
 Sizes: `--team-size N` plays every game NvN (16 is 16v16, 64 is 64v64; the default is
-LearnConfig's 4). `--auto-size` lays the update out for the machine's memory from a probe
-(lean.learn.autosize): fewer environments at once with more segments an update (the same
+LearnConfig's 4). Above 4 it prints a warning: the value supports, the reward scales and the
+heads' priors were measured at 4v4 and are not rescaled with the team size (no measured
+rule ties them to it). `--auto-size` lays the update out for the machine's memory from a
+probe (lean.learn.autosize): fewer environments at once with more segments an update (the same
 environment ticks and views), and the micro-batch; the update, and every hyperparameter
 defined on it, is unchanged. It probes the model the run trains (fresh with `--settings` and
 `--recurrence`, `--start`'s or the `--exploit` target's); data-parallel, the main process
@@ -148,6 +150,7 @@ from lean.learn.config import LEARNING_RATE_DECAYS
 from lean.learn.diagnostics import game_metrics
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
+from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.training import OPTIMISERS
 from lean.model.temporal import RECURRENCES
 
@@ -219,6 +222,10 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 START_MODEL_FIELDS = ("privileged_critic", "privileged_hidden", "privileged_stop_gradient")
 
 
+# The team size the value supports, reward scales and head priors were measured at.
+CALIBRATED_TEAM_SIZE = 4
+
+
 class StopRequest:
     """SIGTERM / SIGINT handling (the module's docstring): the first signal sets `requested`,
     checked after each update; the second ends the process by that signal. `restore` puts the
@@ -283,6 +290,9 @@ class Stage:
     teacher: TeacherTerm
     state: object
     carry: object
+    # The updates the learning rate's decay falls over: the plan at the stage's start, kept
+    # when a resume extends `updates`, so the rate never rises again (past it, the floor).
+    decay_updates: int
 
 
 def random_states(generator, device, deals=None) -> dict:
@@ -355,6 +365,7 @@ def save_run(
         adam_steps=stage.adam_steps,
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
+        decay_updates=stage.decay_updates,
         optimiser=stage.optimiser.state_dict(),
         league=stage.league.state(),
         game_state=stage.state,
@@ -415,6 +426,7 @@ def new_stage(
         TeacherTerm(off=target is not None),
         state,
         carry,
+        updates,
     )
 
 
@@ -444,6 +456,15 @@ def restored_stage(
         league.snapshot_directory = out / SNAPSHOTS
     league.load(checkpoint["league"], policy, averages, source)
     set_random_states(checkpoint["random"], generator, device, deals)
+    decay_updates = checkpoint.get("decay_updates", checkpoint["planned"])
+    if updates > decay_updates and config.learning_rate_decay != "constant":
+        print(
+            f"warning: {checkpoint['stage']} extended to {updates} updates; the "
+            f"{config.learning_rate_decay} learning-rate decay keeps its plan of "
+            f"{decay_updates} updates, so the extra updates run at the floor "
+            f"({config.learning_rate_floor} x the learning rate)",
+            flush=True,
+        )
     return Stage(
         checkpoint["stage"],
         updates,
@@ -456,6 +477,7 @@ def restored_stage(
         TeacherTerm(**checkpoint["teacher"]),
         checkpoint["game_state"],
         checkpoint["carry"],
+        decay_updates,
     )
 
 
@@ -507,6 +529,12 @@ def run_stage(
         if not teacher:
             store.drop("teacher")
         tallies = None if parallel is None else league.tallies()
+        # Under schedule-free AdamW the rollout acts with the gradient point y, the weights
+        # the update's first gradient is taken at, so the PPO ratio starts at 1; the policy
+        # holds the average x everywhere else (averages, league, checkpoints, evaluation).
+        acting_point = isinstance(stage.optimiser, ScheduleFreeAdamW)
+        if acting_point:
+            stage.optimiser.train()
         for segment in range(config.segments_per_update):
             rollout = collect(
                 config,
@@ -526,6 +554,8 @@ def run_stage(
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
         del rollout
+        if acting_point:
+            stage.optimiser.eval()
         if parallel is not None:
             league.merge(tallies, parallel.sum_many)
             game_sums = parallel.sum(game_sums)
@@ -549,7 +579,7 @@ def run_stage(
             stage.optimiser,
             store,
             step_index=stage.adam_steps,
-            total_steps=stage.updates * config.epochs * config.minibatches,
+            total_steps=stage.decay_updates * config.epochs * config.minibatches,
             generator=generator,
             compiled=compiled,
             gradients=main and every > 0 and index % every == 0,
@@ -1329,6 +1359,15 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 team_size_minimum=arguments.team_size,
                 team_size_maximum=arguments.team_size,
             )
+            if arguments.team_size > CALIBRATED_TEAM_SIZE:
+                print(
+                    f"WARNING: --team-size {arguments.team_size}: the value supports "
+                    "(LearnConfig.value_low / value_high / value_knee), the reward scales "
+                    "(reward_weights, damage_unit) and the heads' priors (lean/model/priors.json) "
+                    f"were measured at {CALIBRATED_TEAM_SIZE}v{CALIBRATED_TEAM_SIZE}; returns "
+                    "and head targets may fall outside the supports (see the range warnings)",
+                    flush=True,
+                )
         if arguments.micro_batch_views is not None:
             config = dataclasses.replace(config, micro_batch_views=arguments.micro_batch_views)
         if arguments.league_spare_slots is not None:
@@ -1451,7 +1490,13 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     stop = StopRequest()
     try:
         for name in stages:
-            if stop.requested:
+            # A stop between stages ends the run on every process together.
+            stopping = stop.requested is not None
+            if parallel is not None:
+                stopping = parallel.any(stopping)
+            if stopping:
+                if main:
+                    print(f"stopped before the {name} stage", flush=True)
                 break
             if resumed is not None and name == resumed["stage"]:
                 stage = restored_stage(

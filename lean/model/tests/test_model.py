@@ -541,7 +541,7 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
         assert torch.isfinite(obs.ship).all() and torch.isfinite(obs.globals).all()
         carry = policy.initial_carry(envs, 2 * per_team, "cpu")
         with torch.no_grad():
-            logits, value_logits, _ = policy.step(obs, carry)
+            logits, value_logits, _ = policy.step(obs, carry, acting_only=True)
         live = obs.key_mask
         assert torch.isfinite(logits[live]).all() and torch.isfinite(value_logits[live]).all()
         # The environments with the same number of fields in use, those slots kept.
@@ -552,8 +552,8 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
         subset = SimpleNamespace(**{name: getattr(obs, name)[rows] for name in OBS_FIELDS})
         trimmed = select(subset, FIELD_NAMES, kept)
         with torch.no_grad():
-            full = policy.step(subset, carry[:, rows])
-            fewer = policy.step(trimmed, carry[:, rows])
+            full = policy.step(subset, carry[:, rows], acting_only=True)
+            fewer = policy.step(trimmed, carry[:, rows], acting_only=True)
         assert torch.allclose(full[0][live[rows]], fewer[0][live[rows]], atol=1e-5)
 
 
@@ -1208,7 +1208,8 @@ def test_a_column_at_a_longer_horizon_has_its_measured_range_and_the_same_shape(
 
 def test_the_next_state_head_has_every_column_at_every_horizon():
     """The head's size, supports and names follow next_state_horizons; the other heads and
-    the trunk keep their sizes; a head column without a recorded prior starts uniform."""
+    the trunk keep their sizes; a longer horizon's column without a recorded prior starts at
+    its one-tick column's prior."""
     horizons = (1, 4, 16, 32)
     policy, plain = make_policy(next_state_horizons=horizons), make_policy()
     config = policy.config
@@ -1245,7 +1246,8 @@ def test_the_next_state_head_has_every_column_at_every_horizon():
     assert torch.equal(
         bias[:size], Policy(ModelConfig()).auxiliary_heads.lasts[0].bias.view(-1, bins)
     )
-    assert (bias[size:] == 0).all()
+    for horizon in range(1, len(horizons)):
+        assert torch.equal(bias[horizon * size : (horizon + 1) * size], bias[:size])
 
 
 @pytest.mark.parametrize("horizons", [(), (0, 1), (4, 1), (1, 1, 4)])
