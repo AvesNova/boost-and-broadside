@@ -377,8 +377,9 @@ names are core's; the one-tick loss is the same arithmetic.
   12.9 ms of kernels (651 kernels each). CUDA graphs on the loss (`loss_cuda_graphs`): RL
   6,851 -> 11,409 steps/s (learn 139.4 -> 78.2 s, collect 13.5 s), BC 7,099 -> 11,765 (learn
   136.8 -> 78.2 s, collect 10.7 s); the first update's metrics equal, the second's
-  within the baseline's own run-to-run spread. Micro-batches of 8 views: 84.5 s
-  without graphs, 84.4 s with them (slower kernels per row). `policy_step_chunks` 1: collect
+  within the baseline's own run-to-run spread. With graphs the loop is GPU-bound (12.92 ms
+  wall, 12.69 ms of kernels per micro-batch). Micro-batch views with graphs: 1: 85.0 s, 2:
+  78.2, 4: 80.5, 8: 84.4 (8 without graphs: 84.5): 2 stays the fastest. `policy_step_chunks` 1: collect
   14.07 s against 13.50 s at 6. The collect tick is GPU-bound (26 ms, 25 ms of kernels).
 
 - Teacher 6 (2026-11-28, `docs/rewrite/sections/teacher-6-progress.md`, the real trainer, 3
