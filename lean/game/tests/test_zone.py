@@ -137,8 +137,8 @@ def test_the_observation_reads_the_current_and_next_circle_and_the_time_left():
             ("next_zone_y", 0.0),
             ("next_zone_radius", -300.0 / core.ZONE_SCALE),
             ("stage_time_left", left / core.ZONE_TIME_SCALE),
-            ("own_alive_log", 0.0),
-            ("enemy_alive_log", 0.0),
+            ("own_alive", 1.0),
+            ("enemy_alive", 1.0),
             ("alive_log_ratio", 0.0),
         ):
             assert float(globals_[column[name]]) == pytest.approx(value, abs=1e-5), name

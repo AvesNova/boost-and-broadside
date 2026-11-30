@@ -49,8 +49,8 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 
 - **Encoder:** per kind (ship, game, field) `gelu(norm(Linear))`, then a shared Linear and norm.
   The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 10: the zone now and at its
-  stage's end, the time to the stage's end, ln of the own and enemy alive counts and ln of
-  their ratio) + the position code
+  stage's end, the time to the stage's end, the own and enemy alive counts as fractions of
+  their teams' sizes and ln of their ratio; `GameConfig.count_encoding`) + the position code
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +

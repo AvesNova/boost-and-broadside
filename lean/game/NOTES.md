@@ -192,16 +192,21 @@ other packages: `lean/contract.py`.
   field, a constant 4.0, and the level in half-octaves over 2): the ship's ln n and the
   field's share units. A field slot not in use (radius 0, parked at `PARKED_FIELD` 10,000 km:
   no medium, no sight block) is a zero row with `Obs.field_mask` False. The ship row's four
-  scalars after the medium are the local counts (`local_counts`): ln(1 + n) of the row's
-  allies and enemies within 697 m (the P-51D's gun range), then within 2,000 m, itself left
-  out, counting only the rows the team sees now and holds alive (`LOCAL_RADII`). The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
+  scalars after the medium are the local counts (`local_counts`): the row's allies and
+  enemies within 697 m (the P-51D's gun range), then within 2,000 m, itself left out,
+  counting only the rows the team sees now and holds alive (`LOCAL_RADII`), each as a
+  fraction of the alive count of the team it counts (the viewer's own ships alive, the
+  enemy's not seen dead). The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
   staged zones): the current circle (centre x, y, radius) and the next (centre x, y, radius;
   here the zone at the stage's end: the map centre, -300 m), each over `ZONE_SCALE` 1,000 m,
   the time to the stage's end over `ZONE_TIME_SCALE` 60 s (2.14 at the deal, 0 from 128.6 s),
-  then ln of the own alive count, ln of the enemy alive count (enemies not seen dead) and
-  ln(own / enemy) (10 columns; a count of 0, only at a game's end, reads as 1). Log counts and
-  their ratio stay in range from 1v1 to 64v64, and a 3v4 start reads as outnumbered (the
-  alive fractions of each team's starting size they replace read 1 and 1).
+  then the own alive count over the own team's size, the enemy alive count (enemies not seen
+  dead) over the enemy team's size, and ln(own / enemy) (10 columns; a count of 0, only at a
+  game's end, reads as 1 in the ratio). Count encoding (`GameConfig.count_encoding`, review
+  2026-11-30): "fractions" (the default) as above; "logs" (an arm, the encoding from
+  2026-11-28) ln of the two alive counts and ln(1 + n) local counts, which at 4v4 training
+  sit far below their 64v64 values (ln 64 = 4.2 against ln 4 = 1.4). The fractions stay in
+  [0, 1] from 1v1 to 64v64; the log ratio keeps a 3v4 start reading as outnumbered.
 - **Bullets: the ring is the clock** (core-decisions "Ghost-only bullets"): every ship, alive,
   dead or not existing, writes one bullet a tick into slot `tick mod BULLET_SLOTS` of its ring
   (`_fire`), overwriting the bullet written 12 ticks before, so every bullet lives exactly
