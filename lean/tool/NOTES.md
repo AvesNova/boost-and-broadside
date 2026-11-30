@@ -138,3 +138,30 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
   12 ticks; a contact makes it CONTACTED and it flies on): orange up to its contact, red from the contact on, all
   orange for a miss. Shots count real bullets (the step's `fired`; ghosts are not shots), hits the game's
   `shot_outcome` of those bullets (first contact with the enemy). "True size" draws the hit and core circles with a heading triangle (sandbox too).
+
+## Step profile and node setup (2026-11-30)
+
+- `python -m lean.tool.stepprofile [--team-sizes 4 16 64] [--dense] [--device cuda]`: a game
+  tick's stages timed one by one at the same ship count for every team size (the hit test,
+  damage, deflection, collisions, fog, flight; one team's observation), eager, every ship
+  firing every tick. `--dense` runs the hit test against every ship (`near_targets` 0). The
+  measured table: `lean/game/NOTES.md` "Numbers".
+- `bash lean/tool/node_setup.sh` (settings by environment variable, listed at the file's top:
+  `BRANCH`, `WORK`, `CACHE`, `TEAM_SIZE`, `RUN`, `TRAIN_ARGS`, `START`): on a fresh GPU node
+  it clones the repository into `$WORK/repo`, runs `uv sync --frozen`, makes
+  `TORCHINDUCTOR_CACHE_DIR` on a disk (`$WORK/cache/inductor`; a tmpfs path is refused, since
+  a reboot would cost the cold compile again), runs the smoke test (lean.train `--smoke` on
+  the CPU, then on the GPU at the team size, then the memory probe) and writes `$WORK/env.sh`
+  and `$WORK/run.sh`. `run.sh` starts the run (`--team-size $TEAM_SIZE --auto-size --out
+  $RUN`) or, when `$RUN/checkpoints` holds one, resumes it. With a systemd user session it
+  installs and enables the unit `bnb-train` (`Restart=on-failure`, `KillMode=mixed`,
+  `TimeoutStopSec` an hour, linger on, so it starts at boot); with Slurm it writes
+  `$WORK/train.sbatch`, which passes the pre-timeout SIGTERM to the trainer and requeues the
+  job. A stop is the trainer's graceful one (it finishes its update and writes a checkpoint),
+  so every restart continues from the last update. A run stopped before its first checkpoint
+  (every 10M steps, or a graceful stop) starts over.
+- Checked on a cloud box without GPU, systemd or Slurm: the clone (from a local path), the
+  cache check, the CPU smoke test, and `run.sh` through a start, a SIGTERM (exit 0, a
+  checkpoint), a resume that continued at the next update, and a rerun of the finished run
+  (exit 0, nothing redone). Not run anywhere yet: `uv sync` against the PyTorch index (that
+  box cannot reach it), the GPU steps, the systemd unit and the Slurm file.

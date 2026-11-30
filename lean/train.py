@@ -49,6 +49,15 @@ the config (LearnConfig, ModelConfig, GameConfig, seed, commit, stage, plan). Wi
 credentials or network it falls back to offline; a W&B failure never stops training. Without
 `--out` W&B is off.
 
+Sizes: `--team-size N` plays every game NvN (16 is 16v16, 64 is 64v64; the default is
+LearnConfig's 4). `--auto-size` lays the update out for the machine's memory from a probe
+(lean.learn.autosize): fewer environments at once with more segments an update (the same
+environment ticks and views), and the micro-batch; the update, and every hyperparameter
+defined on it, is unchanged. It probes the model the run trains (fresh with `--settings` and
+`--recurrence`, `--start`'s or the `--exploit` target's); data-parallel, the main process
+probes its share of the environments and every process takes that layout. Each update's line has `steps_per_second` and the peak memory
+(`peak_allocated_gib` on a GPU, `peak_resident_gib` on the CPU).
+
 `--seed` fixes the initial weights, the scenario draws and the data order. The explicit
 generator (sampling, data order, league draws) is seeded `--seed` + GENERATOR_SEED_OFFSET and
 torch's default generators (initial weights; compiled, the rollout's draws) `--seed`, so the
@@ -116,6 +125,7 @@ from lean.learn import (
     RolloutStore,
     TeacherTerm,
     WeightAverages,
+    autosize,
     collect,
     load_checkpoint,
     make_optimiser,
@@ -473,6 +483,7 @@ def run_stage(
     previous_dealt = league.dealt.tolist()
     peak_so_far = 0.0
     scored_steps = None
+    host_memory = autosize.Memory(device)
     while stage.index < stage.updates:
         index = stage.index
         began = time.perf_counter()
@@ -581,6 +592,9 @@ def run_stage(
                 peak = peak_so_far  # the run's peak so far (as before), the update's below
                 metrics["perf/peak_allocated_update_gib"] = update_peak
                 memory = f" peak_allocated_gib {peak:.2f}"
+            else:  # the process's peak resident set so far (the whole run's: never reset)
+                metrics["perf/peak_resident_gib"] = host_memory.peak() / 2**30
+                memory = f" peak_resident_gib {metrics['perf/peak_resident_gib']:.2f}"
             print(
                 f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
                 f"league_members {league.present_count()} snapshots {league.snapshots} "
@@ -862,6 +876,76 @@ def with_settings(config, changes: dict):
     return dataclasses.replace(config, **converted)
 
 
+def fresh_model_config(arguments, game_config, config: LearnConfig, model_settings: dict):
+    """A fresh model's ModelConfig: the arena's, the critic's levels the learner's
+    (LearnConfig.level_names), with --recurrence, --recurrent-width and the model settings."""
+    architecture = {
+        name: value
+        for name, value in (
+            ("recurrence", arguments.recurrence),
+            ("recurrent_width", arguments.recurrent_width),
+        )
+        if value is not None
+    }
+    return with_settings(
+        model.ModelConfig.for_arena(
+            game_config.arena_radius, value_level_names=config.level_names, **architecture
+        ),
+        model_settings,
+    )
+
+
+def auto_layout(
+    arguments,
+    config: LearnConfig,
+    game_config,
+    model_settings: dict,
+    envs: int,
+    parallel: DataParallel | None,
+    device,
+) -> tuple[LearnConfig, int]:
+    """(config, envs) laid out by the memory probe (lean.learn.autosize) for the model the run
+    trains (--start's, the --exploit target's or a fresh one). Data-parallel, the main process
+    probes its share of the environments and every process takes its layout."""
+    processes = 1 if parallel is None else parallel.processes
+    main = parallel is None or parallel.main
+    chosen = torch.full((3,), -1.0, dtype=torch.float64, device=device)
+    failure = None
+    if main:
+        if arguments.start is not None:
+            probed = load_checkpoint(arguments.start, "cpu")["model_config"]
+        elif arguments.exploit is not None:
+            target_path = exploit.parse_target(arguments.exploit)[0]
+            probed = load_checkpoint(target_path, "cpu")["model_config"]
+        else:
+            probed = fresh_model_config(arguments, game_config, config, model_settings)
+        try:
+            layout = autosize.choose(
+                config, game_config, probed, envs // processes, device, arguments.memory_fraction
+            )
+        except MemoryError as error:
+            failure = error
+        else:
+            print("\n".join(layout.lines()), flush=True)
+            chosen = torch.tensor(
+                [layout.environments, layout.segments_per_update, layout.micro_batch_views],
+                dtype=torch.float64,
+                device=device,
+            )
+    if parallel is not None:
+        # The others hold zeros: the sum is the main process's layout.
+        chosen = parallel.sum(chosen if main else torch.zeros_like(chosen))
+    if failure is not None:
+        raise failure
+    environments, segments, micro_batch_views = (int(value) for value in chosen.tolist())
+    if environments < 0:
+        raise MemoryError("the main process's memory probe found no layout (its error above)")
+    config = dataclasses.replace(
+        config, segments_per_update=segments, micro_batch_views=micro_batch_views
+    )
+    return config, environments * processes
+
+
 def smoke_config() -> LearnConfig:
     """Tiny settings for --smoke: 4 environments x 2 segments x 8 ticks = 64 steps an update,
     a snapshot after every update and a checkpoint every second one."""
@@ -894,6 +978,35 @@ def main() -> None:
         type=int,
         default=None,
         help="default: LearnConfig.segments_per_update (with --envs, the update's shape)",
+    )
+    parser.add_argument(
+        "--team-size",
+        type=int,
+        default=None,
+        help=(
+            "ships per team, every game (LearnConfig.team_size_minimum and _maximum; "
+            "16 is 16v16, 64 is 64v64)"
+        ),
+    )
+    parser.add_argument(
+        "--micro-batch-views",
+        type=int,
+        default=None,
+        help="views a micro-batch (LearnConfig.micro_batch_views; with --auto-size the largest)",
+    )
+    parser.add_argument(
+        "--auto-size",
+        action="store_true",
+        help=(
+            "choose the environments run at once (--envs x --segments-per-update stays the "
+            "update) and the micro-batch from a memory probe (lean.learn.autosize)"
+        ),
+    )
+    parser.add_argument(
+        "--memory-fraction",
+        type=float,
+        default=0.8,
+        help="--auto-size: the share of the device's free memory a layout may be predicted to use",
     )
     parser.add_argument(
         "--league-spare-slots",
@@ -1018,6 +1131,8 @@ def main() -> None:
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
     if arguments.settings is not None and arguments.resume is not None:
         parser.error("--settings is for a fresh run: a resumed run keeps its own")
+    if arguments.auto_size and arguments.resume is not None:
+        parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
 
     parallel, device = data_parallel.start(arguments.device)
     try:
@@ -1103,6 +1218,14 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         # resume keeps it): e.g. 8,192 environments x 1 segment = the same 1,048,576 ticks.
         if arguments.segments_per_update is not None:
             config = dataclasses.replace(config, segments_per_update=arguments.segments_per_update)
+        if arguments.team_size is not None:
+            config = dataclasses.replace(
+                config,
+                team_size_minimum=arguments.team_size,
+                team_size_maximum=arguments.team_size,
+            )
+        if arguments.micro_batch_views is not None:
+            config = dataclasses.replace(config, micro_batch_views=arguments.micro_batch_views)
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
         if arguments.checkpoint_every is not None:
@@ -1112,6 +1235,19 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         if envs % processes:
             parser.error(f"--envs {envs} does not split evenly over {processes} processes")
+        if arguments.auto_size:
+            # The same update (envs x segments x ticks, the same views) laid out for this
+            # machine's memory; kept in the checkpoint's LearnConfig and plan, so a resume
+            # does not probe again. Before the run's seeding: the probe's draws are its own.
+            config, envs = auto_layout(
+                arguments,
+                config,
+                with_settings(game_config, settings["game"]),
+                settings["model"],
+                envs,
+                parallel,
+                device,
+            )
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         if arguments.exploit is not None and arguments.updates is None:
             updates = exploit.default_updates(envs, config)
@@ -1145,21 +1281,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     )
 
     torch.manual_seed(plan["seed"])
-    # The critic's levels are the learner's (LearnConfig.level_names).
-    architecture = {
-        name: value
-        for name, value in (
-            ("recurrence", arguments.recurrence),
-            ("recurrent_width", arguments.recurrent_width),
-        )
-        if value is not None
-    }
-    fresh = with_settings(
-        model.ModelConfig.for_arena(
-            game_config.arena_radius, value_level_names=config.level_names, **architecture
-        ),
-        plan["settings"]["model"],
-    )
+    fresh = fresh_model_config(arguments, game_config, config, plan["settings"]["model"])
     exploiting = plan.get("exploit")
     target = None
     if exploiting is not None:

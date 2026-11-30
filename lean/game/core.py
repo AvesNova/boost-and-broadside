@@ -144,6 +144,15 @@ class GameConfig:
     # deflector inputs at the deal. "off" (an ablation) also skips the deflector's code; under
     # "circle" every deflector number is a runtime input (`with_hit_model`).
     deflector: str = "circle"
+    # The hit test's targets per bullet (`_hit_test`, `hit_targets`): each bullet is tested
+    # against the `near_targets` living ships it passes closest to in the tick instead of
+    # every ship, so the test costs bullets x near_targets pairs after one closest-approach
+    # pass, not bullets x ships (64v64: 196,608 pairs an environment tested in full, against
+    # 12,288 at 8). The same contacts as the full test unless a bullet's path comes within
+    # contact reach (the hit radius, the deflector's circle) of more than `near_targets`
+    # living ships in one tick. With at most `near_targets` slots (4v4), or 0, every ship is
+    # tested: the full test, unchanged.
+    near_targets: int = 8
 
 
 def built_once(build):
@@ -1800,7 +1809,9 @@ def _hit_test(
     index: SimpleNamespace,
 ) -> Contact:
     """The swept test between the two straight motions, every bullet against every ship
-    ((E, 2, N K, N), x and y on the second axis), in the relative frame (bullet minus ship). A
+    ((E, 2, N K, N), x and y on the second axis; against the ships it passes closest to only,
+    (E, 2, N K, `hit_targets`), when there are more slots than GameConfig.near_targets), in the
+    relative frame (bullet minus ship). A
     contact is a closest approach within the hit radius of a ship alive at tick start (a dead
     ship is no target) that is not the bullet's owner, by a `contactable` bullet (a ghost or a
     real bullet not yet contacted: a contacted one flies on without contact). First contact: the
@@ -1817,27 +1828,69 @@ def _hit_test(
     per_bullet = (E, 2, N * K, 1)
     ships = state.ships[:, X : Y + 1]
     start_xy = start_bullets[:, BULLET_X : BULLET_Y + 1]
-    start = start_xy.reshape(per_bullet) - ships[:, :, None, :]
     moved = torch.stack([flown.x, flown.y], 1) - ships
+    targets = hit_targets(config, N)
+    if targets == N:
+        # Every ship: pair p of a bullet is ship p.
+        near = None
+        position = index.ship
+        start = start_xy.reshape(per_bullet) - ships[:, :, None, :]
+        moved_pair = moved[:, :, None, :]
+        candidate = index.other & contactable.reshape(E, N * K, 1) & state.alive[:, None, :]
+        per_pair = _per_ship
+    else:
+        # The `targets` living ships each bullet passes closest to this tick, not its owner
+        # (GameConfig.near_targets): one pass of the swept test's closest approach over every
+        # pair, then the test on (E, N K, targets) pairs whose ship is `near`. A contact or a
+        # deflector entry needs a closest approach within that ship's radius, so the kept
+        # pairs hold every one of them unless more ships than `targets` are that close.
+        flat_xy = start_xy.reshape(E, 2, N * K)
+        travel = bullets[:, BULLET_X : BULLET_Y + 1].reshape(E, 2, N * K) - flat_xy
+        gap_x = flat_xy[:, 0, :, None] - ships[:, 0, None, :]
+        gap_y = flat_xy[:, 1, :, None] - ships[:, 1, None, :]
+        pass_x = travel[:, 0, :, None] - moved[:, 0, None, :]
+        pass_y = travel[:, 1, :, None] - moved[:, 1, None, :]
+        along = -(gap_x * pass_x + gap_y * pass_y) / (pass_x * pass_x + pass_y * pass_y).clamp_min(
+            1e-12
+        )
+        along = along.clamp(0.0, 1.0)
+        near_x, near_y = gap_x + along * pass_x, gap_y + along * pass_y
+        distance = torch.where(
+            index.other & state.alive[:, None, :], near_x * near_x + near_y * near_y, torch.inf
+        )
+        nearest, near = distance.topk(targets, dim=-1, largest=False)
+        position = index.ship[:targets]
+        pairs = near[:, None].expand(E, 2, N * K, targets)
+
+        def per_pair(values: Tensor | float) -> Tensor | float:
+            if not isinstance(values, Tensor):
+                return values
+            return values[:, None, :].expand(E, N * K, N).gather(2, near)
+
+        start = start_xy.reshape(per_bullet) - ships[:, :, None, :].expand(E, 2, N * K, N).gather(
+            3, pairs
+        )
+        moved_pair = moved[:, :, None, :].expand(E, 2, N * K, N).gather(3, pairs)
+        candidate = (nearest < torch.inf) & contactable.reshape(E, N * K, 1)
     relative = (bullets[:, BULLET_X : BULLET_Y + 1] - start_xy).reshape(per_bullet)
-    relative = relative - moved[:, :, None, :]
+    relative = relative - moved_pair
     relative_squared = (relative * relative).sum(1).clamp_min(1e-12)
     tau = (-(start * relative).sum(1) / relative_squared).clamp(0.0, 1.0)
     miss = start + tau[:, None] * relative
     miss_squared = (miss * miss).sum(1)
     radius = c["hit_radius"]
-    candidate = index.other & contactable.reshape(E, N * K, 1) & state.alive[:, None, :]
-    reach = _per_ship(radius * radius)
+    reach = per_pair(radius * radius)
     contact = (miss_squared < reach) & candidate
     if config.deflector == "off":
         target, hit, _ = _first_contact(contact, tau, miss_squared)
+        target = _target_ship(target, hit, near)
         return Contact(target, hit, _impact(state, flown, start_bullets, bullets, target))
     entry = circle_entry(
         start[:, 0],
         start[:, 1],
         relative[:, 0],
         relative[:, 1],
-        _per_ship(c["inverse_deflector_radius"]),
+        per_pair(c["inverse_deflector_radius"]),
     )
     entry = torch.where(candidate, entry, torch.inf)
     entry_tau, bend_ship = entry.min(-1)
@@ -1856,10 +1909,10 @@ def _hit_test(
         relative[:, 0],
         relative[:, 1],
         pair_entry,
-        _per_ship(c["inverse_deflector_radius"]),
-        _per_ship(c["deflector_turn"]),
+        per_pair(c["inverse_deflector_radius"]),
+        per_pair(c["deflector_turn"]),
     )
-    bend = index.ship == bend_ship[..., None]
+    bend = position == bend_ship[..., None]
     entry_tau = torch.where(bent, entry_tau, 0.0)
     rest = 1.0 - entry_tau
     move_x, move_y = _at(relative[:, 0], bend), _at(relative[:, 1], bend)
@@ -1867,13 +1920,14 @@ def _hit_test(
     bent_hit = bent & _at_bool(turn.miss_squared < reach, bend)
     bent_tau = entry_tau + rest * _at(turn.tau, bend)
     bent_hit = bent_hit & (bent_tau < first_tau)
-    straight = target[..., None] == index.ship
+    straight = target[..., None] == position
     impact = torch.where(
         bent_hit, _at(turn.impact, bend), _at(_line_impact(start, relative), straight)
     )
+    hit = hit | bent_hit
     return Contact(
-        torch.where(bent_hit, bend_ship, target),
-        hit | bent_hit,
+        _target_ship(torch.where(bent_hit, bend_ship, target), hit, near),
+        hit,
         impact,
         bent,
         turn_cos,
@@ -1881,9 +1935,26 @@ def _hit_test(
         rest * (move_x * (turn_cos - 1.0) - move_y * turn_sin),
         rest * (move_x * turn_sin + move_y * (turn_cos - 1.0)),
         bent_hit,
-        _at(moved[:, 0, None, :], bend) / config.tick_length,
-        _at(moved[:, 1, None, :], bend) / config.tick_length,
+        _at(moved_pair[:, 0], bend) / config.tick_length,
+        _at(moved_pair[:, 1], bend) / config.tick_length,
     )
+
+
+def hit_targets(config: GameConfig, slots: int) -> int:
+    """The ships each bullet is tested against (GameConfig.near_targets): every slot when
+    near_targets is 0 or there are no more slots than that, else near_targets."""
+    if config.near_targets <= 0 or config.near_targets >= slots:
+        return slots
+    return config.near_targets
+
+
+def _target_ship(target: Tensor, hit: Tensor, near: Tensor | None) -> Tensor:
+    """The first contact's ship (E, N K) from its pair: the pair itself when every ship is
+    tested (`near` None), else the pair's ship in near (E, N K, targets), slot 0 for a miss
+    (as the full test gives)."""
+    if near is None:
+        return target
+    return torch.where(hit, near.gather(2, target[..., None]).squeeze(-1), 0)
 
 
 def _at(values: Tensor, chosen: Tensor) -> Tensor:

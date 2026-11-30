@@ -14,6 +14,9 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train ... --wandb online|offline|off    # W&B (default online; off without --out)
     TORCH_ELASTIC_SHUTDOWN_TIMEOUT=600 torchrun --standalone --nproc_per_node N -m lean.train ...
                                                            # data-parallel on N GPUs (lean/train.py: stopping)
+    python -m lean.train --team-size 16 --auto-size --out DIR     # 16v16 (64: 64v64), sized by a memory probe
+    python -m lean.learn.autosize --team-size 64           # the probe alone: its measurements and layout
+    bash lean/tool/node_setup.sh                           # a fresh GPU node: lean/tool/NOTES.md
 
 ## Modules
 
@@ -39,6 +42,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `diagnostics.py`: the logging-22 measures (below "Logging"): the policy's factors, the
   teacher's agreement, the critic's fit and calibration, the heads in game units,
   representation health, the update sizes, the training games' statistics.
+- `autosize.py`: `choose`, the memory probe behind `--auto-size` (below "Team sizes and the
+  memory probe").
 - `weights.py`: `WeightAverages` (EMA and uniform), checkpoints.
 - `pool.py`: `League` (the pool of members and tallies, every member resident: level 1
   `allocate` of the network slots, level 2 `draw` / `member_draws` / `member_routes`, closing
@@ -346,6 +351,40 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   TORCHINDUCTOR_CACHE_DIR is unset): /tmp is wiped at reboot, and a warm cache skips most of the
   cold compile.
 
+## Team sizes and the memory probe (2026-11-30)
+
+- `--team-size N` sets `team_size_minimum` and `team_size_maximum`: every deal is NvN, the
+  state has 2N slots, and the rollout, the store, the scripted teacher, the league and the
+  update take their sizes from it (nothing else is sized for 4v4; the smoke run at 16 and 64
+  and real updates at both run, below). Not changed by the team size, for the author: the
+  arena (4,200 m for 128 ships as for 8), the value supports (measured at 1v1, 4v4 and 16v16)
+  and the update's size in environment ticks (an update of 1,048,576 ticks is 16 times the
+  ship-ticks at 64v64 that it is at 4v4).
+- `--auto-size` (`lean.learn.autosize`): the logical batch stays (`--envs` x
+  `--segments-per-update` x segment_ticks environment ticks an update, the same views, the
+  same `minibatches`), so no hyperparameter moves. The probe picks E = envs / 2^k environments
+  at once with 2^k times the segments, and the largest `micro_batch_views` up to the
+  configured one, so that the predicted peak (the store on the device, plus the larger of the
+  collect's peak at E and the update's at the micro-batch) is within `--memory-fraction`
+  (0.8) of the device's free memory. Measured, not modelled: a few ticks of the real collect
+  at 16 and 32 environments, a line to the largest E within the budget, a measurement at that
+  E; one real update per micro-batch size on a segment of the real length. Eager and
+  allocated bytes, so the fraction leaves room for the compiled graphs and fragmentation.
+  The layout is kept in the checkpoint (LearnConfig and plan): a resume does not probe.
+  What differs from the unsplit update: with 2^k times the segments each game runs 2^k times
+  further inside one update on weights as old, and the league's slots hold fewer rows.
+  A store too large for the host's pinned memory, or no layout within the budget, is an
+  error naming the sizes (a smaller logical batch is the author's choice, never made here).
+- Measured (2026-11-30, a 4-core cloud CPU box with 15 GiB, eager, `--device cpu
+  --no-compile --diagnostics-every 0`, BC; no GPU there, so no GPU peak or GPU steps per
+  second yet: the trainer prints both on every update's line, `peak_allocated_gib` and
+  `steps_per_second`): 16v16, 8 environments (4,096 ticks an
+  update, 12 views, micro-batches of 2), 3 updates: 19 steps/s (collect 69-70 s, update
+  144-147 s), peak resident 7.24 GiB, BC KL 2.69 / 2.64 / 2.55. 64v64, 4 environments (2,048
+  ticks, 6 views, micro-batches of 1), 2 updates: 6 steps/s (collect 106-109 s, update
+  250-262 s), peak resident 10.64 GiB, BC KL 2.86 / 2.83. In ship-ticks a second: 608 and
+  768.
+
 ## Gradient decomposition (item 11, 2026-11-28)
 
 `lean.learn.gradients`, ported from v2 (src/bnb/learn/gradients.py), off by default:
@@ -452,6 +491,11 @@ with the pass on. Stability and cost: docs/rewrite/sections/heads-27.md.
 
 ## Tests
 
+`test_autosize.py`: the layout from probes of known cost (a layout that fits is kept; less
+memory gives fewer environments and as many more segments, nothing else changed, and no size
+the line puts beyond the budget is tried; the largest micro-batch that fits; no layout is an
+error), the real probes at smoke size, and `lean.train --auto-size --team-size` end to end.
+
 All run the real game, scripted agent and model at tiny sizes (`tests/setting.py`).
 `test_recipe.py` (the teacher's compact record, its BC loss equal to the whole joint record's
 within float16 rounding, the scripted calls without the teacher and the weight-0 update, soft cross-entropy, BC ignores the advantages, the teacher
@@ -480,6 +524,10 @@ start through loads, closings, several slots per member and a retention drop).
 
 ## Open
 
+- 16v16 and 64v64 on a GPU: peak memory, steps per second, the probe's layout and the compile
+  tripwire are not measured (the work of 2026-11-30 had no GPU): on the node,
+  `python -m lean.train --team-size 16 --auto-size --stage bc --bc-updates 3 --wandb off`
+  (and 64) prints them. `micro_batch_views` and `policy_step_chunks` are still the 4070's.
 - The seen head's coefficient (0.05) is provisional, as hit's.
 - The pair probe's settings (32,768 pairs, the plateau rule) are set from a CPU study on arm
   3's BC weights (heads-27.md); check its cost on the GPU (`probe/pair/fit_seconds`).
