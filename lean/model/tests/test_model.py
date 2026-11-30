@@ -200,6 +200,98 @@ def test_padding_and_permutation_of_ships_leave_real_ships_unchanged():
     assert torch.allclose(mix_carry[:, :, 0], pad_carry[:, :, 0], atol=1e-5)
 
 
+def test_attention_scaled_by_the_key_count_is_off_by_default():
+    """The default model has no key-scale parameter (its checkpoints load unchanged)."""
+    assert not ModelConfig().attention_scales_with_keys
+    assert not any("key_scale" in name for name, _ in make_policy().named_parameters())
+    scaled = make_policy(attention_scales_with_keys=True)
+    names = [name for name, _ in scaled.named_parameters() if "key_scale" in name]
+    config = scaled.config
+    assert len(names) == config.blocks * config.spatial_per_block
+    for name in names:
+        scale = scaled.get_parameter(name)
+        assert scale.shape == (config.heads,) and (scale == 1).all()
+
+
+def test_attention_logits_scale_with_the_log_of_each_rows_valid_keys():
+    """With the option on, an environment with n attendable keys (the game token, its live
+    ships, the fields) gives the outputs of the plain model whose query rows of head h are
+    multiplied by key_scale[h] x ln(n): the scale is per head and the count per environment,
+    masked slots not counted."""
+    envs, slots, fields = 4, 6, 3
+    scaled = make_policy(attention_scales_with_keys=True)
+    obs = make_obs((envs,), slots, fields=fields, live_fraction=2.0)
+    for environment in range(envs):  # 2, 3, 4 and 5 live ships
+        obs.key_mask[environment, 2 + environment :] = False
+    spatials = [spatial for block in scaled.blocks for spatial in block.spatial]
+    with torch.no_grad():
+        for index, spatial in enumerate(spatials):
+            spatial.key_scale.copy_(0.5 + torch.arange(scaled.config.heads) + 0.25 * index)
+        logits, values, carry = scaled.step(obs, scaled.initial_carry(envs, slots, "cpu"))
+    width, head_width = scaled.config.width, scaled.config.width // scaled.config.heads
+    weights = {
+        name: value for name, value in scaled.state_dict().items() if "key_scale" not in name
+    }
+    for environment in range(envs):
+        keys = 1 + int(obs.key_mask[environment].sum()) + fields
+        plain = make_policy()
+        plain.load_state_dict(weights)
+        with torch.no_grad():
+            for spatial, source in zip(
+                (spatial for block in plain.blocks for spatial in block.spatial),
+                spatials,
+                strict=True,
+            ):
+                factor = (source.key_scale * math.log(keys)).repeat_interleave(head_width)
+                spatial.query_key_value_gate.weight[:width] *= factor[:, None]
+            one = index_obs(obs, slice(environment, environment + 1))
+            plain_logits, plain_values, plain_carry = plain.step(
+                one, plain.initial_carry(1, slots, "cpu")
+            )
+        live = obs.key_mask[environment]
+        assert torch.allclose(logits[environment][live], plain_logits[0][live], atol=5e-5)
+        assert torch.allclose(values[environment][live], plain_values[0][live], atol=5e-5)
+        assert torch.allclose(carry[:, environment], plain_carry[:, 0], atol=1e-5)
+    # The count matters: the plain model itself gives other outputs.
+    plain = make_policy()
+    plain.load_state_dict(weights)
+    with torch.no_grad():
+        plain_logits, _, _ = plain.step(obs, plain.initial_carry(envs, slots, "cpu"))
+    assert not torch.allclose(logits[obs.key_mask], plain_logits[obs.key_mask], atol=1e-3)
+
+
+def test_the_key_scaled_model_keeps_the_sequence_and_padding_invariants_and_trains_its_scale():
+    """With the option on: `sequence` equals repeated steps, padding slots change nothing
+    (they are not counted), and the loss reaches every key scale."""
+    ticks, envs, real, padded = 4, 2, 5, 9
+    policy = make_policy(attention_scales_with_keys=True)
+    obs = make_obs((ticks, envs), padded, live_fraction=2.0)
+    obs.key_mask[..., real:] = False
+    obs.key_mask[1, 0, 0] = False
+    reset = torch.zeros(ticks, envs, dtype=torch.bool)
+    carry = policy.initial_carry(envs, padded, "cpu")
+    outputs = policy.sequence(obs, carry, reset)
+    with torch.no_grad():
+        stepped, _ = step_all(policy, obs, carry, reset)
+        small = SimpleNamespace(
+            **{
+                name: value[:, :, :real] if name in SHIP_NAMES else value
+                for name, value in vars(obs).items()
+            }
+        )
+        unpadded = policy.sequence(small, policy.initial_carry(envs, real, "cpu"), reset)
+    for tick, (step_logits, _) in enumerate(stepped):
+        live = obs.key_mask[tick]
+        assert torch.allclose(step_logits[live], outputs.logits[tick][live], atol=1e-4)
+    assert torch.allclose(
+        outputs.logits[:, :, :real][small.key_mask], unpadded.logits[small.key_mask], atol=5e-5
+    )
+    outputs.logits[obs.key_mask].square().sum().backward()
+    for name, parameter in policy.named_parameters():
+        if "key_scale" in name:
+            assert parameter.grad is not None and (parameter.grad != 0).all(), name
+
+
 def test_fields_are_an_unordered_memory_with_no_outputs():
     """Catches field slots read by index and fields that get outputs or carry: permuting fields
     changes no ship output; F = 0 runs; the carry has no field rows; the fields are read."""

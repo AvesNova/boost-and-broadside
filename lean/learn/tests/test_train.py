@@ -84,7 +84,13 @@ def without_timing(lines: list[str], numbers) -> list[str]:
 
 
 # The options off by default, all on.
-OPTIONS = ("--optimiser", "schedule_free_adamw", "--learning-rate-decay", "cosine")
+OPTIONS = (
+    "--optimiser",
+    "schedule_free_adamw",
+    "--learning-rate-decay",
+    "cosine",
+    "--attention-scales-with-keys",
+)
 
 
 @pytest.mark.parametrize("options", [(), OPTIONS], ids=["defaults", "options"])

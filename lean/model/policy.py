@@ -164,6 +164,11 @@ class ModelConfig:
     heading_harmonics: multiples of the heading angle used as rotary angles.
     rotate_values: also rotate the attention values by the key's angles and the attended sum
     back by the query's.
+    attention_scales_with_keys: every attention head's logits times key_scale x ln(n), n the
+    keys the query may attend (the live trunk tokens and the fields) and key_scale a learned
+    number per head and spatial sublayer, starting at 1 (the scalable softmax, Nakanishi
+    2025: the attention's sharpness does not fall as the keys grow in number). Off (the
+    default): the plain softmax, and no such parameter.
     next_state_columns: the next-state head's columns (NextStateColumn, next_state_target's
     names), each a categorical over `next_state_bins` bins; next_state_sigma: the HL-Gauss
     targets' standard deviation in bin widths (the geometry and damage columns' too).
@@ -218,6 +223,7 @@ class ModelConfig:
     rotary_turn: float = 90.0 * (math.sqrt(5.0) - 1.0) / 2.0
     heading_harmonics: tuple[float, ...] = (1.0, 2.0)
     rotate_values: bool = True
+    attention_scales_with_keys: bool = False
     next_state_columns: tuple[NextStateColumn, ...] = NEXT_STATE_COLUMNS
     next_state_sigma: float = 0.75
     incoming_classes: tuple[str, ...] = INCOMING_CLASSES
@@ -479,6 +485,9 @@ class Spatial(nn.Module):
         self.mlp_norm = nn.RMSNorm(width, eps=config.norm_epsilon)
         self.mlp_input = nn.Linear(width, 2 * hidden, bias=False)  # gate rows, then up rows
         self.mlp_output = nn.Linear(hidden, width, bias=False)
+        self.key_scale = (
+            nn.Parameter(torch.ones(config.heads)) if config.attention_scales_with_keys else None
+        )
 
         final_scale = 2.0 / residual_layers
         with torch.no_grad():
@@ -488,12 +497,18 @@ class Spatial(nn.Module):
             self.mlp_output.weight.normal_(0.0, math.sqrt(final_scale / hidden))
 
     def forward(
-        self, tokens: Tensor, memory: Tensor, key_mask: Tensor, rotary: tuple[Tensor, ...]
+        self,
+        tokens: Tensor,
+        memory: Tensor,
+        key_mask: Tensor,
+        rotary: tuple[Tensor, ...],
+        log_keys: Tensor | None = None,
     ) -> Tensor:
         """tokens (B, M, width); memory (B, F, map_width); key_mask (B, 1, 1, M + F) float,
         0 where a key may be attended and -inf elsewhere; rotary: cos and sin of the tokens (B, M,
         1, 1,
-        pairs) and of the memory (B, F, 1, 1, pairs). Returns (B, M, width)."""
+        pairs) and of the memory (B, F, 1, 1, pairs); log_keys (B, 1, 1, 1): ln of the keys
+        that may be attended (read with attention_scales_with_keys). Returns (B, M, width)."""
         token_cos, token_sin, memory_cos, memory_sin = rotary
         batch, count, width = tokens.shape
         head_width = width // self.heads
@@ -516,8 +531,12 @@ class Spatial(nn.Module):
         query, key, value, gate = projected.unbind(2)
         key = torch.cat([key, memory[:, :, 0]], 1).transpose(1, 2)
         value = torch.cat([value, memory[:, :, 1]], 1).transpose(1, 2)
+        query = query.transpose(1, 2)
+        if self.key_scale is not None:
+            # Scaling the query scales its logits: (heads, 1, 1) x (B, 1, 1, 1).
+            query = query * (self.key_scale[:, None, None] * log_keys)
         attended = F.scaled_dot_product_attention(
-            *autocast_inputs(query.transpose(1, 2), key, value, key_mask)
+            *autocast_inputs(query, key, value, key_mask)
         ).transpose(1, 2)
         if self.rotate_values:  # back from the keys' frames to the query's
             attended = rotate(attended, token_cos[:, :, 0], -token_sin[:, :, 0])
@@ -793,6 +812,9 @@ class Policy(nn.Module):
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
         )
+        log_keys = None
+        if self.config.attention_scales_with_keys:
+            log_keys = attendable.sum(-1, keepdim=True).float().log()
         keep = live.unsqueeze(-1).float()
         if reset is None:
             fresh = keep.new_ones((ticks, envs, 1, 1))
@@ -805,7 +827,7 @@ class Policy(nn.Module):
             new_carry.append(block_carry)
             tokens = tokens.flatten(0, 1)
             for spatial in block.spatial:
-                tokens = spatial(tokens, memory, attention_mask, rotary)
+                tokens = spatial(tokens, memory, attention_mask, rotary, log_keys)
             tokens = tokens.view(ticks, envs, 1 + slots, -1)
 
         ships = tokens[:, :, 1:]

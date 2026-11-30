@@ -735,6 +735,11 @@ def main() -> None:
         help="the learning rate after the warm-up (default: LearnConfig.learning_rate_decay)",
     )
     parser.add_argument(
+        "--attention-scales-with-keys",
+        action="store_true",
+        help="ModelConfig.attention_scales_with_keys (a fresh model's; off by default)",
+    )
+    parser.add_argument(
         "--wandb",
         choices=wandb_log.MODES,
         default="online",
@@ -801,6 +806,7 @@ def main() -> None:
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
+        model_options = dict(attention_scales_with_keys=arguments.attention_scales_with_keys)
         plan = dict(
             stage=arguments.stage,
             envs=envs,
@@ -811,16 +817,23 @@ def main() -> None:
             compiled=arguments.compile and not arguments.smoke,
             out=None if arguments.out is None else str(arguments.out),
             start=None if arguments.start is None else str(arguments.start),
+            model_options=model_options,
         )
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]
 
     torch.manual_seed(plan["seed"])
-    # The critic's levels are the learner's (LearnConfig.level_names).
-    fresh = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
-    )
-    policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
+    # A resumed run keeps its checkpoint's model; a fresh one has the learner's critic levels
+    # (LearnConfig.level_names) and the plan's model options.
+    if resumed is not None:
+        model_config = resumed["model_config"]
+    else:
+        model_config = model.ModelConfig.for_arena(
+            game_config.arena_radius,
+            value_level_names=config.level_names,
+            **plan["model_options"],
+        )
+    policy = model.Policy(model_config).to(device)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
     planned = {"bc": plan["bc_updates"], "rl": plan["updates"]}
     if resumed is not None:
