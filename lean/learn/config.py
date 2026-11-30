@@ -187,8 +187,8 @@ class LearnConfig:
     # the policy by the cross-entropy to the scripted teacher's full distribution
     # (lean.scripted.decide's joint over the 42 actions) with weight bc_coefficient, no
     # surrogate; the entropy bonus, the critics and the auxiliary heads as in RL.
-    # 48 updates at 2,048 x 1 x 512 is 50.3M environment ticks.
-    bc_updates: int = 48
+    # 96 updates at 2,048 x 1 x 512 is 100.7M environment ticks (author 2026-11-30).
+    bc_updates: int = 96
     bc_coefficient: float = 1.0
     # The averaged weights the BC stage hands to RL: "ema", "uniform" or "live".
     handoff: str = "ema"

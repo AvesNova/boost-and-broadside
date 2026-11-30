@@ -6,7 +6,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 
 ## Entry points
 
-    python -m lean.train                                   # BC (48 updates), then RL (1000)
+    python -m lean.train                                   # BC (96 updates), then RL (1000)
     python -m lean.train --stage bc --out DIR              # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
@@ -100,8 +100,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   teacher's full distribution (its joint over the 42 actions, flight x fire, `lean.scripted.Choice`) at 1.0, plus the
   entropy bonus (0.003, as RL: author 2026-11-24, "on for the whole run, teacher phase
   included"; applied since 2026-11-28, item 11), value and the auxiliary heads; no
-  surrogate. 48 updates (50.3M ticks at 2,048 x 1 x 512), the learning rate warmed up over
-  `bc_warmup_steps` (512 Adam steps, 4 updates; RL's `warmup_steps` 2,000). The hand-off is
+  surrogate. 96 updates (100.7M ticks at 2,048 x 1 x 512), the learning rate warmed up over
+  `bc_warmup_steps` (512 Adam steps, 4 of the 96 updates; RL's `warmup_steps` 2,000). The hand-off is
   the stage's EMA, with a fresh optimiser, warm-up, league and averages.
 - **Teacher term in RL** (removed 2026-11-29, restored by the author 2026-11-30 ~00:50 for
   arm 4): the same cross-entropy at 0.5 x 0.95^k at RL update k; off for good once
