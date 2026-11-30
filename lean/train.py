@@ -1062,6 +1062,21 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             if arguments.settings is None
             else read_settings(arguments.settings)
         )
+        if arguments.exploit is not None and arguments.start is None:
+            given = [
+                name
+                for name, value in (
+                    ("--recurrence", arguments.recurrence),
+                    ("--recurrent-width", arguments.recurrent_width),
+                    ("model settings", settings["model"] or None),
+                )
+                if value is not None
+            ]
+            if given:
+                parser.error(
+                    f"--exploit without --start takes the target's architecture: not with "
+                    f"{', '.join(given)}"
+                )
         if settings["model"] and arguments.start is not None:
             start_model = load_checkpoint(arguments.start, "cpu")["model_config"]
             if with_settings(start_model, settings["model"]) != start_model:
@@ -1172,7 +1187,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         target_network = exploit.target_weights(target, policy)
         del target
         if main:
-            score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
+            score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled, game_config)
     if main:
         print(
             f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
