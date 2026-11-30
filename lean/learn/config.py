@@ -327,8 +327,8 @@ class LearnConfig:
     # capacity_factor * L). Level 2 draws each game's member at its start by the PFSP shares
     # among the members with a free row; level 1 (between updates and segments) gives the
     # spares to the members most short of q L rows.
-    league_spare_slots: int = 4
-    league_capacity_factor: float = 1.25
+    league_spare_slots: int = 8
+    league_capacity_factor: float = 2.0
     # The scripted personas in the league from RL's start, each (label, ((row, value), ...)):
     # named points of the scripted agent's parameters (lean.scripted.PARAMETERS; rows not
     # named keep the yardstick's value). Placeholders (2026-11-27): four of round 1's
