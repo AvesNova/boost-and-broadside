@@ -131,7 +131,10 @@ class LearnConfig:
     # advantages, every other term a cross-entropy or entropy in nats).
     # On the joint 42-way entropy, in both stages (author 2026-11-24, "on for the whole run,
     # teacher phase included", core-decisions.md; applied in BC since 2026-11-28).
-    entropy_coefficient: float = 0.003
+    # 0.01 (author 2026-11-30, arm 6: the only change from arm 4): at 0.003 the entropy term
+    # had ~0.3% of the trunk gradient and flight entropy fell 1.25 -> 0.48 nats over arm 4's RL;
+    # 0.01 is the common PPO default for discrete actions with normalised advantages.
+    entropy_coefficient: float = 0.01
     # 0.25 (author 2026-11-28 ~18:15; 0.05 before): the MuZero family's weight for a
     # categorical critic on a shared trunk (MuZero Reanalyse, Muesli, EfficientZero;
     # docs/rewrite/literature-loss-balance.md item 2). 0.05 (author 2026-11-29, arm 3): in arm
