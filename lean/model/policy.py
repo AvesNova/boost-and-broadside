@@ -179,6 +179,9 @@ class ModelConfig:
     train (lean.learn.LearnConfig.level_names; a run sets them from its LearnConfig,
     lean.train; the names pick the value head's priors). The default is LearnConfig's default
     (the objective levels off): 3.
+    recurrence: the temporal sublayer's recurrent cell, "rg_lru" (Griffin's RG-LRU) or "gru"
+    (lean.model.gru). recurrent_width: the recurrent branch's width (its projections,
+    convolution, state and carry rows); None is `width` (state_width).
     """
 
     width: int = 128
@@ -199,6 +202,8 @@ class ModelConfig:
     # 0.0110 / 0.0025 (1.6M bullets, the egg deflector). 1v1 0.9958 / 0.0042 / 0; 16v16
     # 0.9792 / 0.0141 / 0.0067.
     hit_class_frequencies: tuple[float, ...] = (0.9863, 0.0109, 0.0028)
+    recurrence: str = "rg_lru"
+    recurrent_width: int | None = None
     recurrence_exponent: float = 8.0
     retention_low: float = 0.9
     retention_high: float = 0.999
@@ -230,6 +235,11 @@ class ModelConfig:
         """The config for a game with this arena radius (metres): rotary_reach
         ROTARY_REACH_ARENA_RADII x arena_radius; the other fields their defaults or `fields`."""
         return cls(rotary_reach=ROTARY_REACH_ARENA_RADII * arena_radius, **fields)
+
+    @property
+    def state_width(self) -> int:
+        """The recurrent branch's width: recurrent_width, or width when it is None."""
+        return self.width if self.recurrent_width is None else self.recurrent_width
 
     @property
     def rotary_periods(self) -> tuple[float, ...]:
@@ -586,9 +596,9 @@ class Policy(nn.Module):
     """The policy and critic for one team's view (lean/CONTRACT.md).
 
     Inputs are lean.contract's (SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES). The carry
-    is (blocks, E, 1 + N, 4, width) float32: token 0 is the game token, token 1 + n ship
-    slot n; per token row 0 is the RG-LRU state and rows 1..3 the convolution's last three
-    inputs, oldest first. Field slots have no carry.
+    is (blocks, E, 1 + N, 4, state_width) float32: token 0 is the game token, token 1 + n
+    ship slot n; per token row 0 is the recurrent state (RG-LRU or GRU) and rows 1..3 the
+    convolution's last three inputs, oldest first. Field slots have no carry.
     """
 
     def __init__(self, config: ModelConfig):
@@ -686,8 +696,9 @@ class Policy(nn.Module):
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
     def initial_carry(self, envs: int, slots: int, device) -> Tensor:
-        """The zero recurrent state, (blocks, envs, 1 + slots, 4, width) float32."""
-        return torch.zeros(self.config.blocks, envs, 1 + slots, 4, self.config.width, device=device)
+        """The zero recurrent state, (blocks, envs, 1 + slots, 4, state_width) float32."""
+        config = self.config
+        return torch.zeros(config.blocks, envs, 1 + slots, 4, config.state_width, device=device)
 
     def step(
         self, obs, carry: Tensor, position_offset: Tensor | None = None, reset: Tensor | None = None
@@ -832,6 +843,25 @@ class Policy(nn.Module):
             seen_logits,
             ships if with_auxiliary else None,
         )
+
+
+def parameter_counts(config: ModelConfig) -> dict[str, int]:
+    """The policy's parameter count for `config` ("total"), the temporal sublayers' recurrent
+    cells' ("recurrent_cells": the RG-LRU's gates and decay, or the GRU's input and hidden
+    projections) and the temporal sublayers' whole ("temporal"), all blocks; built on the
+    meta device."""
+    with torch.device("meta"):
+        policy = Policy(config)
+    cell_names = ("gates", "decay", "gru_input", "gru_hidden")
+    counts = {"total": 0, "temporal": 0, "recurrent_cells": 0}
+    for name, parameter in policy.named_parameters():
+        size = parameter.numel()
+        counts["total"] += size
+        if ".temporal." in name:
+            counts["temporal"] += size
+            if name.split(".")[3] in cell_names:
+                counts["recurrent_cells"] += size
+    return counts
 
 
 class Sequence(NamedTuple):

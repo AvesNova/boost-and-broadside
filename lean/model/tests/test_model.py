@@ -22,7 +22,7 @@ from lean.model.policy import (
 from lean.model.position import ColourCode, FourierCode, GridCellCode, Rotary, make_position_code
 from lean.model.priors import column_log_prior, log_prior
 from lean.model.scan import linear_scan
-from lean.model.temporal import Temporal
+from lean.model.temporal import RECURRENCES, Temporal
 from lean.model.value import symexp, symlog
 
 ARENA_RADIUS = GameConfig().arena_radius
@@ -83,12 +83,13 @@ def step_all(policy, obs, carry, reset, offset=None):
     return outputs, carry
 
 
+@pytest.mark.parametrize("recurrence", RECURRENCES)
 @pytest.mark.parametrize("rotate_values", [False, True])
-def test_sequence_equals_repeated_steps(rotate_values):
+def test_sequence_equals_repeated_steps(rotate_values, recurrence):
     """Catches a learner forward that differs from the rollout forward: the carry with its
     convolution buffer, resets inside the segment (also at tick 0), masks, fields."""
     ticks, envs, slots = 9, 3, 5
-    policy = make_policy(rotate_values=rotate_values)
+    policy = make_policy(rotate_values=rotate_values, recurrence=recurrence)
     obs = make_obs((ticks, envs), slots)
     reset = torch.zeros(ticks, envs, dtype=torch.bool)
     reset[0, 2] = reset[1, 1] = reset[3, 0] = reset[4, 2] = reset[5, 1] = True
@@ -113,12 +114,13 @@ def test_sequence_equals_repeated_steps(rotate_values):
     assert hit.shape == (ticks, envs, slots, policy.config.hit_classes)
 
 
-def test_a_reset_forgets_state_and_convolution_buffer():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_a_reset_forgets_state_and_convolution_buffer(recurrence):
     """Catches a reset that zeroes the RG-LRU state but lets the convolution reach back over
     the episode start (or the reverse): after a reset at tick k the outputs equal a fresh
     run from a zero carry starting at tick k."""
     ticks, envs, slots, start = 7, 2, 4, 3
-    policy = make_policy()
+    policy = make_policy(recurrence=recurrence)
     obs = make_obs((ticks, envs), slots, live_fraction=2.0)
     reset = torch.zeros(ticks, envs, dtype=torch.bool)
     reset[start] = True
@@ -136,12 +138,13 @@ def test_a_reset_forgets_state_and_convolution_buffer():
     assert not torch.allclose(logits[start - 1], logits[start], atol=1e-3)
 
 
-def test_a_step_with_reset_equals_a_step_from_a_zero_carry():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_a_step_with_reset_equals_a_step_from_a_zero_carry(recurrence):
     """The rollout passes `reset` to the step instead of zeroing the carry: a reset row's
     outputs and new carry equal those of a step from a zero carry, the other rows keep
     theirs."""
     envs, slots = 4, 4
-    policy = make_policy()
+    policy = make_policy(recurrence=recurrence)
     obs = make_obs((envs,), slots, live_fraction=2.0)
     carry = torch.randn(policy.initial_carry(envs, slots, "cpu").shape)
     reset = torch.tensor([True, False, True, False])
@@ -154,10 +157,11 @@ def test_a_step_with_reset_equals_a_step_from_a_zero_carry():
     assert torch.allclose(new_carry, expected_carry, atol=1e-6)
 
 
-def test_masked_rows_keep_a_zero_carry():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_masked_rows_keep_a_zero_carry(recurrence):
     """Catches state leaking through a dead or absent slot, in the RG-LRU state or the
     convolution buffer."""
-    policy = make_policy()
+    policy = make_policy(recurrence=recurrence)
     obs = make_obs((4,), 6)
     with torch.no_grad():
         _, _, carry = policy.step(obs, torch.randn(policy.initial_carry(4, 6, "cpu").shape))
@@ -575,10 +579,11 @@ def training_loss(policy, obs, reset, targets, carry=None):
     return total + seen_loss, policy_loss, final
 
 
-def test_backward_reaches_every_parameter_and_no_masked_row():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_backward_reaches_every_parameter_and_no_masked_row(recurrence):
     """Catches dead parameters, non-finite gradients, and masked ship rows leaking into the
     loss."""
-    policy = make_policy().train()
+    policy = make_policy(recurrence=recurrence).train()
     obs, reset, targets = training_batch()
     for name in ("ship", "pos", "heading", "globals", "field", "field_pos"):
         getattr(obs, name).requires_grad_(True)
@@ -657,10 +662,11 @@ def test_adam_fits_a_tiny_fixed_batch():
     assert losses[-1] < 0.5 * losses[0], (losses[0], losses[-1])
 
 
-def test_bf16_autocast_step_stays_close_to_float32():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_bf16_autocast_step_stays_close_to_float32(recurrence):
     """Catches position phases computed in bf16 (measured before they were pinned to
     float32: 0.18 to 0.26 logit drift) and a carry that leaves float32."""
-    policy = make_policy()
+    policy = make_policy(recurrence=recurrence)
     obs = make_obs((4,), 10)
     carry = torch.randn(policy.initial_carry(4, 10, "cpu").shape)
     with torch.no_grad():
@@ -678,10 +684,11 @@ def test_bf16_autocast_step_stays_close_to_float32():
     assert (new_carry - half_carry).abs().max() < 0.05
 
 
-def test_compiled_step_matches_eager():
+@pytest.mark.parametrize("recurrence", RECURRENCES)
+def test_compiled_step_matches_eager(recurrence):
     """Catches a forward that torch.compile cannot trace or traces differently (the scan is
     a custom operator)."""
-    policy = make_policy()
+    policy = make_policy(recurrence=recurrence)
     obs = make_obs((2,), 4, fields=3)
     carry = torch.randn(policy.initial_carry(2, 4, "cpu").shape)
     compiled = torch.compile(policy.step)

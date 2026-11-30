@@ -54,6 +54,10 @@ two never replay each other's draws (correctness-review-2026-11-28 finding 8). `
 (the default) compiles the rollout tick and the update's loss. An update collects
 LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs` environments
 into one RolloutStore (streamed to pinned host memory on a GPU), then learns from them.
+
+`--recurrence rg_lru|gru` and `--recurrent-width N` set a fresh model's recurrent cell and
+recurrent branch width (ModelConfig; kept in the checkpoint, so `--resume` and `--start` take
+the checkpoint's). The trainer prints the model's parameter counts at the start.
 """
 
 import argparse
@@ -86,6 +90,7 @@ from lean.learn import (
 from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.probe import Probe
+from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -725,6 +730,18 @@ def main() -> None:
         default="online",
         help="W&B logging (lean.wandb_log; offline when not logged in; off without --out)",
     )
+    parser.add_argument(
+        "--recurrence",
+        choices=RECURRENCES,
+        default=None,
+        help="a fresh model's recurrent cell (default: ModelConfig.recurrence)",
+    )
+    parser.add_argument(
+        "--recurrent-width",
+        type=int,
+        default=None,
+        help="a fresh model's recurrent branch width (default: ModelConfig.recurrent_width)",
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
@@ -798,8 +815,16 @@ def main() -> None:
 
     torch.manual_seed(plan["seed"])
     # The critic's levels are the learner's (LearnConfig.level_names).
+    architecture = {
+        name: value
+        for name, value in (
+            ("recurrence", arguments.recurrence),
+            ("recurrent_width", arguments.recurrent_width),
+        )
+        if value is not None
+    }
     fresh = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
+        game_config.arena_radius, value_level_names=config.level_names, **architecture
     )
     policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
@@ -816,6 +841,11 @@ def main() -> None:
             f"{config.level_names} (LearnConfig.objective_levels): a checkpoint from before "
             "the objective levels were optional has 5"
         )
+    print(
+        f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
+        f"width {policy.config.state_width}, parameters {model.parameter_counts(policy.config)}",
+        flush=True,
+    )
 
     stop = StopRequest()
     try:

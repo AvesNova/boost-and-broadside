@@ -25,7 +25,8 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   (capacity routing: each network on its own W rows, then one merge).
 - `temporal.py` (`Temporal`), `scan.py` (`linear_scan`: the recurrence in one pass, a custom
   operator with Triton kernels forward and backward on the GPU, a loop on the CPU, float32),
-  `position.py` (position codes, `Rotary`),
+  `gru.py` (`gru`: the GRU alternative, a custom operator with a loop over the ticks forward
+  and backward, plain operations at one tick), `position.py` (position codes, `Rotary`),
   `value.py` (`symlog`, `symexp`, `buffered_centres`, `hl_gauss_targets`, `decode_value`,
   `value_bin_centres`).
 - `next_state_target(config, state, next_state, step_out, tick_length, sighted)` makes the
@@ -39,8 +40,9 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 
 Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 64, MLPs 4 x
 width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
-keys and values only. Carry `(blocks, E, 1 + N, 4, width)` float32: per token the RG-LRU state
-and the convolution's last three inputs. **2,215,305 parameters** (queue item 27; 2,378,687
+keys and values only. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
+recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
+default `width`). **2,215,305 parameters** (queue item 27; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
 columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 `lean/learn/NOTES.md`.
@@ -66,6 +68,15 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   `linear_scan` (core-decisions "The training-path fixes"), then a gated MLP. Resets and masks are folded into decay and update. A state
   starting from zero takes its first input at scale 1 (recurrentgemma's rule), which makes
   `step` and `sequence` agree without a flag in the carry.
+- **GRU alternative** (`ModelConfig.recurrence = "gru"`, train.py `--recurrence gru`): the
+  RG-LRU's gates and decay replaced by a GRU cell (torch.nn.GRU's equations and
+  initialisation) on the convolved input; the convolution, gate branch, output projection,
+  MLP, attention and heads unchanged. The carry is zeroed before a reset tick and after a
+  masked one, as the RG-LRU's. `sequence` runs `lean.model.gru`'s operator (one opaque node
+  in a compiled graph: a Python loop over the ticks, forward and a hand-written backward);
+  `step` is plain operations (vmapped by the league, fused when compiled). Parameters
+  (`parameter_counts`): RG-LRU 2,215,305 (recurrent cells 66,304), GRU at state width 128
+  2,347,145 (198,144); GRU at `--recurrent-width 89` 2,214,779, the RG-LRU's count.
 - **Initialisation:** recurrentgemma's rule for all six residual blocks (input projections
   N(0, 1/fan_in), outputs N(0, s/fan_in) with s = 2/6, RG-LRU decay a^8 uniform in
   [0.9, 0.999]); heads' last layers orthogonal 0.01 (per column block); the policy head's
