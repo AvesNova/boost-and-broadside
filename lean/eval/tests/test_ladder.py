@@ -174,9 +174,9 @@ def test_ladder_plays_to_the_target_and_writes_its_table(tmp_path):
     assert (tmp_path / "ladder.csv").read_text().count("\n") == 4
 
 
-def test_batched_calls_split_networks_of_unequal_use():
-    """Networks played in very different numbers of seats run in separate batched calls (no
-    call pads a network to more than twice its rows); every game is played whole."""
+def test_batched_calls_take_power_of_two_widths():
+    """The batched call runs the whole stack on W rows, W a power of two (a few static
+    graphs), however unequally the networks are played; every game is played whole."""
     torch.manual_seed(0)
     policies = [model.Policy(model.ModelConfig()).eval() for _ in range(3)]
     games = 16
@@ -208,7 +208,7 @@ def test_batched_calls_split_networks_of_unequal_use():
             batched=True,
         )  # fmt: skip
     assert (outcome.result >= 0).all()
-    assert any(count < 3 for count, _ in calls)
+    assert calls and all(count == 3 and width & (width - 1) == 0 for count, width in calls)
 
 
 def test_a_member_that_never_scores_is_unbounded_and_takes_no_more_games(tmp_path):

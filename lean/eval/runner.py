@@ -310,9 +310,8 @@ def linear_weights(template_: nn.Module) -> set[str]:
 def stack_networks(networks_: list[Network], members: list[int], count: int) -> NetworkStack:
     """The call's networks `members` (indices into `networks_`, one precision) stacked; under
     bf16 on a GPU the linear weights are stacked in bf16, the values autocast would cast them
-    to. A single network is stacked twice (its second copy plays no seat), so that a stack
-    always has two rows at least: the stack's size is a dynamic dimension of one compiled
-    graph (marked so), not a new graph per size."""
+    to. A single network is stacked twice (its second copy plays no seat): a stack has two
+    rows at least."""
     first = networks_[members[0]]
     rows = members if len(members) > 1 else members * 2
     device = next(iter(first.parameters.values())).device
@@ -332,14 +331,7 @@ def stack_networks(networks_: list[Network], members: list[int], count: int) -> 
     }
     local = torch.full((count,), -1, dtype=torch.long, device=device)
     local[torch.tensor(members, device=device)] = torch.arange(len(members), device=device)
-    return dynamic_stack(NetworkStack(first.template, parameters, buffers, local, first.bf16))
-
-
-def dynamic_stack(stack: NetworkStack) -> NetworkStack:
-    """The stack with its leading (network) dimension marked dynamic for torch.compile."""
-    for value in (*stack.parameters.values(), *stack.buffers.values()):
-        torch._dynamo.maybe_mark_dynamic(value, 0)
-    return stack
+    return NetworkStack(first.template, parameters, buffers, local, first.bf16)
 
 
 def batched_moves(
@@ -509,18 +501,22 @@ def advance_decide(game_config, state, slots: Slots, decision: Decision, *rest):
 def compiled():
     """The runner's functions under torch.compile (lean.contract.compile_dynamic, as
     lean.learn.compiled): tick (no networks), and with them decide (the first tick only),
-    seat_moves (once per network and tick) or batched_moves (once per stack and tick) and
-    advance_decide."""
-    return {
+    seat_moves (once per network and tick) or batched_moves (once per stack and tick; static
+    shapes) and advance_decide."""
+    functions = {
         name: compile_dynamic(function)
         for name, function in (
             ("tick", tick),
             ("decide", decide),
             ("seat_moves", seat_moves),
-            ("batched_moves", batched_moves),
             ("advance_decide", advance_decide),
         )
     }
+    # Static shapes: under dynamic shapes the vmapped call recompiled at every new width and
+    # stack size. One graph per (stack size, power-of-two width) pair used.
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
+    functions["batched_moves"] = torch.compile(batched_moves, dynamic=False)
+    return functions
 
 
 def eager() -> dict:
@@ -695,51 +691,16 @@ class _Run:
         self.reported = torch.zeros(total, dtype=torch.bool, device=device)
 
     def segment_stacks(self, widths: list[int], active: list[int]) -> list[tuple]:
-        """The segment's batched calls: per precision, the active networks sorted by width and
-        split where a width falls below half of its call's first, so that no call pads a
-        network to more than twice its rows (a ladder plays some members far more than
-        others). Returns (NetworkStack, positions) per call; a call of the whole stack uses its
-        weights as they are, a part gathers its rows (a part of one network twice, as
-        stack_networks)."""
+        """The segment's batched calls: per precision with an active network, the whole stack
+        on W rows each, W the largest active width rounded up to a power of two (batched_moves
+        compiles with static shapes, so the widths are few graphs: one per power of two
+        used). Returns (NetworkStack, positions) per call."""
         calls = []
         for members, stack in zip(self.stack_members, self.stacks, strict=True):
-            row = {index: position for position, index in enumerate(members)}
-            playing = sorted(
-                (index for index in active if index in row), key=lambda index: -widths[index]
-            )
-            groups = []
-            for index in playing:
-                if groups and 2 * widths[index] >= widths[groups[-1][0]]:
-                    groups[-1].append(index)
-                else:
-                    groups.append([index])
-            for group in groups:
-                width = torch.arange(widths[group[0]], device=self.device)
-                if len(group) == len(members):
-                    calls.append((stack, width))
-                    continue
-                rows = [row[index] for index in group]
-                rows = torch.tensor(rows if len(rows) > 1 else rows * 2, device=self.device)
-                local = torch.full((self.count,), -1, dtype=torch.long, device=self.device)
-                local[torch.tensor(group, device=self.device)] = torch.arange(
-                    len(group), device=self.device
-                )
-                part = dynamic_stack(
-                    NetworkStack(
-                        stack.template,
-                        {
-                            name: value.index_select(0, rows)
-                            for name, value in stack.parameters.items()
-                        },
-                        {
-                            name: value.index_select(0, rows)
-                            for name, value in stack.buffers.items()
-                        },
-                        local,
-                        stack.bf16,
-                    )
-                )
-                calls.append((part, width))
+            playing = [widths[index] for index in active if index in members]
+            if playing:
+                width = 1 << (max(playing) - 1).bit_length()
+                calls.append((stack, torch.arange(width, device=self.device)))
         return calls
 
     def ceilings(self) -> list[int]:
