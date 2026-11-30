@@ -44,6 +44,7 @@ from lean.learn.returns import (
     value_support,
 )
 from lean.learn.rollout import TEACHER_WIDTH, Rollout, observed_rows, own_slots, teacher_joint
+from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
@@ -125,13 +126,29 @@ def to_device(tensor: Tensor, device) -> Tensor:
     )
 
 
+OPTIMISERS = ("adam", "schedule_free_adamw")
+
+
 def make_optimiser(config: LearnConfig, policy) -> torch.optim.Optimizer:
-    """Adam without weight decay, the configured epsilon, fused (one kernel per step on the
-    GPU; the fused path also skips a step through `found_inf` without a host read, which
-    `update` uses for non-finite gradients). `update` sets the learning rate per step."""
-    return torch.optim.Adam(
-        policy.parameters(), lr=config.learning_rate, eps=config.adam_epsilon, fused=True
-    )
+    """config.optimiser. "adam": Adam without weight decay, the configured epsilon, fused (one
+    kernel per step on the GPU; the fused path also skips a step through `found_inf` without
+    a host read, which `update` uses for non-finite gradients). "schedule_free_adamw":
+    lean.learn.schedule_free.ScheduleFreeAdamW with the same epsilon, Adam's second-moment
+    decay, config.schedule_free_momentum and config.weight_decay (it reads `found_inf` on the
+    host). `update` sets the learning rate per step."""
+    if config.optimiser == "adam":
+        return torch.optim.Adam(
+            policy.parameters(), lr=config.learning_rate, eps=config.adam_epsilon, fused=True
+        )
+    if config.optimiser == "schedule_free_adamw":
+        return ScheduleFreeAdamW(
+            policy.parameters(),
+            learning_rate=config.learning_rate,
+            momentum=config.schedule_free_momentum,
+            epsilon=config.adam_epsilon,
+            weight_decay=config.weight_decay,
+        )
+    raise ValueError(f"optimiser is {config.optimiser!r}, not one of {OPTIMISERS}")
 
 
 def accumulate(summed: list | None, gradients) -> list:
@@ -577,7 +594,10 @@ def update(
     minibatch's micro-batches (each term divided by its whole-minibatch denominator), then
     one Adam step: the global gradient norm clipped to config.gradient_clip, and the step
     skipped (counted in `skipped_steps`) when that norm is not finite, through the fused
-    optimiser's `found_inf` (no host read). The learning rate of the k-th step of the update
+    optimiser's `found_inf` (no host read). With a ScheduleFreeAdamW (LearnConfig.optimiser)
+    the policy's weights are the optimiser's average before and after the update and its
+    gradient point during it (the target pass and both diagnostics read that point; the
+    update ratios compare the averages). The learning rate of the k-th step of the update
     is learning_rate(config, step_index + k, total_steps) (`total_steps`: the stage's Adam
     steps, which the cosine and linear decays need); `adam_steps` reports the steps attempted.
 
@@ -597,9 +617,11 @@ def update(
     the start), the measures once at the end. Streaming adds a host wait per micro-batch
     only for a staging buffer's copy of two micro-batches before (RolloutStore.batches).
     """
-    if not optimiser.defaults.get("fused"):
+    schedule_free = isinstance(optimiser, ScheduleFreeAdamW)
+    if not (schedule_free or optimiser.defaults.get("fused")):
         raise ValueError(
-            "update needs a fused optimiser (it skips non-finite steps through found_inf)"
+            "update needs an optimiser that skips non-finite steps through found_inf (a "
+            "fused one, or ScheduleFreeAdamW)"
         )
     store = data if isinstance(data, RolloutStore) else RolloutStore.of(data)
     if compiled:
@@ -659,6 +681,8 @@ def update(
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
+    if schedule_free:  # the weights to the point where the gradient is taken
+        optimiser.train()
     parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
     summed = None  # the current minibatch's gradients so far (accumulate)
     for epoch in range(config.epochs):
@@ -761,6 +785,8 @@ def update(
                 totals["hit_labelled"] += denominators[2] / denominators[3].clamp(min=1.0)
                 steps += 1
     optimiser.found_inf = None
+    if schedule_free:  # the weights back to the average
+        optimiser.eval()
 
     # The update's size per module group (one copy of the weights, a few kernels).
     moved = {

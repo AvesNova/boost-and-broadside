@@ -83,9 +83,11 @@ from lean.learn import (
     start,
     update,
 )
+from lean.learn.config import LEARNING_RATE_DECAYS
 from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.probe import Probe
+from lean.learn.training import OPTIMISERS
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -721,6 +723,18 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--optimiser",
+        choices=OPTIMISERS,
+        default=None,
+        help="default: LearnConfig.optimiser",
+    )
+    parser.add_argument(
+        "--learning-rate-decay",
+        choices=LEARNING_RATE_DECAYS,
+        default=None,
+        help="the learning rate after the warm-up (default: LearnConfig.learning_rate_decay)",
+    )
+    parser.add_argument(
         "--wandb",
         choices=wandb_log.MODES,
         default="online",
@@ -780,6 +794,10 @@ def main() -> None:
             config = dataclasses.replace(config, segments_per_update=arguments.segments_per_update)
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
+        if arguments.optimiser is not None:
+            config = dataclasses.replace(config, optimiser=arguments.optimiser)
+        if arguments.learning_rate_decay is not None:
+            config = dataclasses.replace(config, learning_rate_decay=arguments.learning_rate_decay)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates

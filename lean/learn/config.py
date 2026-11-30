@@ -129,6 +129,14 @@ class LearnConfig:
     learning_rate_decay: str = "constant"
     learning_rate_floor: float = 0.0
     adam_epsilon: float = 1e-5
+    # The optimiser: "adam" (the default: the fused Adam above) or "schedule_free_adamw"
+    # (lean.learn.schedule_free; Defazio et al. 2024): AdamW whose gradient is taken at an
+    # interpolation (schedule_free_momentum) between the stepped weights and their running
+    # average, the policy's weights outside an update being that average. It takes the same
+    # learning rate, warm-up, epsilon and clip, with weight_decay (decoupled; Adam has none).
+    optimiser: str = "adam"
+    schedule_free_momentum: float = 0.9
+    weight_decay: float = 0.0
     # 2.0 (author 2026-11-29, after arm 3; 3.0 in arm 3, 1.0 before): at 1.0 the clip bound on
     # 97-99% of RL steps (norms 1.4-2.7), acting as a normaliser; at 3.0 it never bound (arm 3's
     # BC peaked at a norm of 2.6); 2.0 catches the rare spikes.
