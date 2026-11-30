@@ -356,9 +356,13 @@ training run, and the compile tripwire has not been run on them.
   t + h - 1, and no episode of the seat ended on ticks t to t + h - 1; a horizon that passes
   the segment's end has no target (the last h - 1 ticks of a 512-tick segment: 6% of the rows
   at h = 32). The loss: each horizon is nats per column over its own valid rows (its own
-  count, `RolloutStore.counts` columns 4 on), and the `next_state` term is the mean over the
-  horizons, so `next_state_coefficient` is split evenly (0.025 each at four horizons).
-  Measures: `heads/next_state/<column>` for one tick as before, `<column>_<h>` for the
+  count, `RolloutStore.counts` columns 4 on); the one-tick horizon keeps the full
+  `next_state_coefficient` and the longer horizons' mean weighs
+  `next_state_horizon_coefficient` (0.02, provisional; review 2026-11-30, C9: the earlier mean
+  over all horizons gave the one-tick loss 1/H of the coefficient), so horizons (1,) is the
+  single-horizon term (`training.next_state_loss_weights`). The `next_state` measure is the
+  one-tick horizon's nats per column (without a one-tick horizon, the horizons' mean). Measures: `heads/next_state/<column>` for one tick as
+  before, `<column>_<h>` for the
   others, the same names in the gradient decomposition (`next_state_<column>_<h>`) and the
   diagnostics pass (`heads/next_state/error/<column>_<h>_<unit>`).
 - **Attention scaled by the key count** (`ModelConfig.attention_scales_with_keys`,

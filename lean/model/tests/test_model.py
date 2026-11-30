@@ -1208,7 +1208,8 @@ def test_a_column_at_a_longer_horizon_has_its_measured_range_and_the_same_shape(
 
 def test_the_next_state_head_has_every_column_at_every_horizon():
     """The head's size, supports and names follow next_state_horizons; the other heads and
-    the trunk keep their sizes; a head column without a recorded prior starts uniform."""
+    the trunk keep their sizes; a longer horizon's column without a recorded prior starts at
+    its one-tick column's prior."""
     horizons = (1, 4, 16, 32)
     policy, plain = make_policy(next_state_horizons=horizons), make_policy()
     config = policy.config
@@ -1245,7 +1246,8 @@ def test_the_next_state_head_has_every_column_at_every_horizon():
     assert torch.equal(
         bias[:size], Policy(ModelConfig()).auxiliary_heads.lasts[0].bias.view(-1, bins)
     )
-    assert (bias[size:] == 0).all()
+    for horizon in range(1, len(horizons)):
+        assert torch.equal(bias[horizon * size : (horizon + 1) * size], bias[:size])
 
 
 @pytest.mark.parametrize("horizons", [(), (0, 1), (4, 1), (1, 1, 4)])

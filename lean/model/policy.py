@@ -482,10 +482,12 @@ def next_state_change(config: ModelConfig, before: Tensor, after: Tensor, second
     drift_x = next_x - x - velocity_x * seconds
     drift_y = next_y - y - velocity_y * seconds
     turned = torch.atan2(cos * next_sin - sin * next_cos, cos * next_cos + sin * next_sin)
+    # The turn against constant turn, wrapped into (-pi, pi] (a long horizon's can pass +-pi).
+    heading = turned - nose_rate * seconds
     columns = {
         "along": cos * drift_x + sin * drift_y,
         "across": cos * drift_y - sin * drift_x,
-        "heading": turned - nose_rate * seconds,
+        "heading": torch.atan2(torch.sin(heading), torch.cos(heading)),
         "speed": next_speed - speed,
         "energy": next_energy - energy,
     }
@@ -871,7 +873,10 @@ class Policy(nn.Module):
         """Every categorical head's output bias at the log of its target's measured marginal
         (Lin et al. 2017's prior bias; lean.model.priors), the last weights staying small
         (orthogonal, gain 0.01): the next-state columns and the damage; the hit, incoming-hit
-        and seen heads at their measured class shares. A
+        and seen heads at their measured class shares. A next-state column of a longer
+        horizon without its own record takes its one-tick column's prior: its support is the
+        one-tick support scaled by the horizon's measured range (NextStateColumn.at), so the
+        one-tick marginal in bin space is its marginal if the change scales with its range. A
         support without a recorded marginal keeps the bias 0 (uniform). The policy head keeps
         bias 0 (the PPO practice: a near-uniform policy, Andrychowicz et al. 2021).
 
@@ -888,14 +893,19 @@ class Policy(nn.Module):
             next_bias = self.auxiliary_heads.lasts[0].bias.view(
                 len(config.next_state_head_columns), config.next_state_bins
             )
+            size = config.next_state_size
             for index, column in enumerate(config.next_state_head_columns):
-                prior = log_prior(
-                    f"next_state/{column.name}",
-                    config.next_state_bins,
-                    column.low,
-                    column.high,
-                    column.knee,
-                )
+                prior = None
+                for candidate in (column, config.next_state_columns[index % size]):
+                    prior = log_prior(
+                        f"next_state/{candidate.name}",
+                        config.next_state_bins,
+                        candidate.low,
+                        candidate.high,
+                        candidate.knee,
+                    )
+                    if prior is not None:
+                        break
                 if prior is not None:
                     next_bias[index].copy_(prior)
             shares = torch.tensor(config.hit_class_frequencies, dtype=torch.float32)

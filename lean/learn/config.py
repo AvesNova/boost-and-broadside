@@ -157,6 +157,11 @@ class LearnConfig:
     value_coefficient: float = 0.1
     # 0.02 (review 2026-11-30, C6; 0.1 before; arm 5 rates it).
     next_state_coefficient: float = 0.02
+    # The next-state horizons beyond one tick (ModelConfig.next_state_horizons): their mean
+    # nats per column at this weight, the one-tick horizon keeping next_state_coefficient, so
+    # horizons (1,) is the single-horizon term (PROVISIONAL: the one-tick weight; no
+    # measurement behind it).
+    next_state_horizon_coefficient: float = 0.02
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
     # The incoming-hit and damage heads (queue item 25, lean.model.policy INCOMING_CLASSES),
     # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;

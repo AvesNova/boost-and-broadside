@@ -214,8 +214,8 @@ has every column once per horizon (`next_state_head_columns`, horizon by horizon
 `<name>_<h>` beyond one tick), 5 x 63 outputs more per extra horizon on the same hidden
 layer. The target at horizon h is the same change against dead reckoning over h ticks
 (`next_state_change`: the move minus the world velocity x h ticks in the nose frame at the
-start, the wrapped heading change minus the nose rate x h ticks, the plain change of speed and
-store). The horizons must rise from at least 1; 1 need not be among them. How the learner
+start, the heading change minus the nose rate x h ticks wrapped into (-pi, pi], the plain
+change of speed and store). The horizons must rise from at least 1; 1 need not be among them. How the learner
 makes the targets and splits the loss: lean/learn/NOTES.md "Options".
 
 Supports: each column's range and knee at horizon h are its one-tick ones times
@@ -236,11 +236,14 @@ three sizes, rounded out):
 
 The same run at one tick gives 0.56 / 0.58 / 0.037 / 3.5 / 470, so the small sample agrees
 with queue item 15's ranges. Position grows about as h^2 to 8 ticks, speed and energy a
-little under h. Not done: the knees are scaled, not re-fitted per horizon; the longer
-horizons have no recorded prior (`priors.json`), so their biases start at 0 (uniform, ln 63
-nats) while the one-tick columns keep theirs; the heading column beyond about 16 ticks passes
-pi (the wrapped change minus an unwrapped constant turn), which a circular support would
-suit better.
+little under h. The longer horizons have no recorded prior (`priors.json`): each column
+starts at its one-tick column's prior (review 2026-11-30, C9), since its support is the
+one-tick support scaled by range(h) / range(1), so the one-tick marginal in bin space is its
+marginal when the change scales with its range (not measured; a recorded `next_state/<name>_<h>`
+record takes precedence). The heading target is wrapped into (-pi, pi] (review 2026-11-30;
+the table's 32- and 64-tick heading ranges were measured unwrapped, so at 64 ticks part of the
+support lies beyond pi and stays unused). Not done: the knees are scaled, not re-fitted per
+horizon.
 
 ## Attention scaled by the key count (llm-options-46, off by default)
 

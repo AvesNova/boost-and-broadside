@@ -281,6 +281,18 @@ def minibatch_values(
     return value * observation.own[..., None], support.centres
 
 
+def next_state_loss_weights(config: LearnConfig, horizons: tuple[int, ...]) -> list[float]:
+    """Each next-state horizon's weight on its nats per column: next_state_coefficient for
+    the one-tick horizon, next_state_horizon_coefficient split evenly over the longer ones."""
+    longer = sum(1 for horizon in horizons if horizon != 1)
+    return [
+        config.next_state_coefficient
+        if horizon == 1
+        else config.next_state_horizon_coefficient / longer
+        for horizon in horizons
+    ]
+
+
 def minibatch_loss(
     config: LearnConfig,
     policy,
@@ -382,9 +394,12 @@ def minibatch_loss(
     next_cross_entropy = next_state_cross_entropy(
         model, next_state, next_target, policy.next_state_centres, policy.next_state_knees
     )
-    # Each horizon: nats per column over its own rows; the term is their mean, so the
-    # next-state coefficient is split evenly over the horizons.
-    size, horizons = model.next_state_size, len(model.next_state_horizons)
+    # Each horizon: nats per column over its own rows. The term is the one-tick horizon's at
+    # the full next-state coefficient plus the longer horizons' mean at
+    # next_state_horizon_coefficient (next_state_loss_weights), so one horizon (the default)
+    # is the single-horizon term.
+    size = model.next_state_size
+    horizon_weights = next_state_loss_weights(config, model.next_state_horizons)
     longer_counts = list(denominators[4:].clamp(min=1.0).unbind())
     horizon_parts = []  # per horizon: its columns' cross-entropy, its rows, their count
     for index, horizon in enumerate(model.next_state_horizons):
@@ -395,10 +410,17 @@ def minibatch_loss(
                 next_count if horizon == 1 else longer_counts.pop(0),
             )
         )
-    next_state_loss = (
-        sum(masked_sum(cross, rows) / (count * size) for cross, rows, count in horizon_parts)
-        / horizons
+    horizon_nats = [
+        masked_sum(cross, rows) / (count * size) for cross, rows, count in horizon_parts
+    ]
+    next_state_loss = sum(
+        weight * nats for weight, nats in zip(horizon_weights, horizon_nats, strict=True)
     )
+    # The one-tick horizon's nats per column, else (no one-tick horizon) the horizons' mean.
+    if model.next_state_horizons[0] == 1:
+        next_state_measure = horizon_nats[0]
+    else:
+        next_state_measure = sum(horizon_nats) / len(horizon_nats)
     extra["heads/next_state"] = torch.cat(
         [masked_mean_vector(cross.detach(), rows, count) for cross, rows, count in horizon_parts]
     )
@@ -449,7 +471,7 @@ def minibatch_loss(
         surrogate_weight * surrogate
         + config.value_coefficient * value_loss
         - entropy_weight * entropy
-        + config.next_state_coefficient * next_state_loss
+        + next_state_loss
         + config.hit_coefficient * hit
         + config.incoming_coefficient * incoming
         + config.damage_coefficient * damage
@@ -462,7 +484,7 @@ def minibatch_loss(
             "surrogate": surrogate,
             "value": value_loss,
             "entropy": entropy,
-            "next_state": next_state_loss,
+            "next_state": next_state_measure,
             "hit": hit,
             "incoming": incoming,
             "damage": damage,
@@ -487,7 +509,7 @@ def minibatch_loss(
         terms[f"value_{name}"] = value_scale * masked_sum(cross_entropy[..., level], own)
     names = [column.name for column in model.next_state_head_columns]
     for index, (cross, rows, count) in enumerate(horizon_parts):
-        next_scale = config.next_state_coefficient / (count * size * horizons)
+        next_scale = horizon_weights[index] / (count * size)
         for column in range(size):
             terms[f"next_state_{names[index * size + column]}"] = next_scale * masked_sum(
                 cross[..., column], rows
@@ -639,6 +661,7 @@ def update(
     RL (`cloning` False):
         loss = surrogate - entropy_coefficient * entropy + teacher_weight * bc
                + value_coefficient * value + next_state_coefficient * next_state
+               + next_state_horizon_coefficient * (the longer horizons' mean next state)
                + hit_coefficient * hit
     The BC stage (`cloning` True): no surrogate, the teacher's cross-entropy with weight
     bc_coefficient, the other terms as in RL, the entropy bonus included (author
@@ -665,7 +688,8 @@ def update(
     next-state head's HL-Gauss cross-entropy (nats per column,
     lean.model.policy.next_state_cross_entropy; a head whose columns differ from the recorded
     target's raises ValueError; with several ModelConfig.next_state_horizons each horizon is
-    a mean over its own valid rows and the term is the horizons' mean); the hit head's
+    a mean over its own valid rows, the one-tick horizon reported and weighted at the full
+    coefficient, the longer ones weighted by next_state_loss_weights); the hit head's
     cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
     the rows whose bullet could not report a miss, store.unresolved_rows). With
     policy.config.privileged_critic the store's privileged record is read with every

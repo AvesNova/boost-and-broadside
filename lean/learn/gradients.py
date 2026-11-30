@@ -164,7 +164,7 @@ def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float
         "teacher": teacher,
         "entropy": entropy,
         "value": config.value_coefficient,
-        "next_state": config.next_state_coefficient,
+        "next_state": config.next_state_coefficient + config.next_state_horizon_coefficient,
         "hit": config.hit_coefficient,
         "incoming": config.incoming_coefficient,
         "damage": config.damage_coefficient,

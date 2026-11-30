@@ -3,16 +3,24 @@ targets and rows against the recorded game, the store's counts, and the loss spl
 over the horizons."""
 
 import dataclasses
+import math
 
 import pytest
 import torch
 
 from lean import game, model
 from lean.learn import RolloutStore, collect, make_optimiser, update
+from lean.learn.config import LearnConfig
 from lean.learn.returns import value_support
 from lean.learn.rollout import next_state_targets
 from lean.learn.tests.setting import small
-from lean.learn.training import LOSS_NAMES, loss_inputs, minibatch_loss, target_pass
+from lean.learn.training import (
+    LOSS_NAMES,
+    loss_inputs,
+    minibatch_loss,
+    next_state_loss_weights,
+    target_pass,
+)
 from lean.model.policy import motion_after, motion_before, next_state_change
 
 HORIZONS = (1, 2, 5)
@@ -128,9 +136,11 @@ def test_the_store_counts_each_horizons_rows_per_view():
     assert counts[:, 1].sum() > counts[:, 4].sum() > counts[:, 5].sum() > 0
 
 
-def test_the_loss_weight_is_split_evenly_over_the_horizons():
-    """minibatch_loss's weighted next-state parts: each horizon's sum to coefficient /
-    horizons x that horizon's mean nats per column, and the term is the horizons' mean."""
+def test_the_one_tick_horizon_keeps_the_full_coefficient():
+    """minibatch_loss's weighted next-state parts: the one-tick horizon's sum to
+    next_state_coefficient x its mean nats per column, each longer horizon's to
+    next_state_horizon_coefficient / (longer horizons) x its own; the measure is the
+    one-tick horizon's nats."""
     config, _, policy, rollout, _, _ = collected()
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), store.views)
@@ -155,10 +165,14 @@ def test_the_loss_weight_is_split_evenly_over_the_horizons():
         mine = names[index * size : (index + 1) * size]
         weighted = sum(terms[f"next_state_{name}"] for name in mine)
         nats = per_column[index * size : (index + 1) * size].mean()
-        assert weighted.item() == pytest.approx(
-            config.next_state_coefficient / len(HORIZONS) * nats.item(), rel=1e-5
+        weight = (
+            config.next_state_coefficient
+            if HORIZONS[index] == 1
+            else config.next_state_horizon_coefficient / (len(HORIZONS) - 1)
         )
-    assert measures["next_state"].item() == pytest.approx(per_column.mean().item(), rel=1e-5)
+        assert weighted.item() == pytest.approx(weight * nats.item(), rel=1e-5)
+    one_tick = per_column[:size].mean().item()
+    assert measures["next_state"].item() == pytest.approx(one_tick, rel=1e-5)
 
 
 def test_an_update_trains_and_measures_every_horizon():
@@ -202,7 +216,7 @@ def test_an_update_trains_and_measures_every_horizon():
 
 def test_a_horizon_longer_than_the_segment_has_no_rows_and_adds_nothing():
     """A horizon past the segment's length never has a target: its loss is 0, the update
-    stays finite, and the other horizon weighs half the coefficient."""
+    stays finite, and the one-tick horizon's measure is unchanged."""
     config, _, policy, rollout, generator, _ = collected(horizons=(1, 64), ticks=6)
     assert not rollout.horizon_valid.any()
     metrics = update(config, policy, make_optimiser(config, policy), rollout, generator=generator)
@@ -210,7 +224,7 @@ def test_a_horizon_longer_than_the_segment_has_no_rows_and_adds_nothing():
     size = policy.config.next_state_size
     assert all(metrics[f"heads/next_state/{name}"] == 0 for name in names[size:])
     one_tick = sum(metrics[f"heads/next_state/{name}"] for name in names[:size]) / size
-    assert metrics["next_state"] == pytest.approx(one_tick / 2, rel=1e-5)
+    assert metrics["next_state"] == pytest.approx(one_tick, rel=1e-5)
     assert torch.isfinite(torch.tensor(list(metrics.values()))).all()
 
 
@@ -247,3 +261,33 @@ def test_a_streamed_store_gives_the_same_update_as_the_rollout():
 def test_the_config_fields_stay_plain_data():
     config = model.ModelConfig(next_state_horizons=HORIZONS)
     assert dataclasses.asdict(config)["next_state_horizons"] == HORIZONS
+
+
+def test_one_horizon_is_the_single_horizon_term():
+    """With horizons (1,) the next-state loss is next_state_coefficient x the one-tick nats,
+    whatever next_state_horizon_coefficient is."""
+    config = LearnConfig()
+    assert next_state_loss_weights(config, (1,)) == [config.next_state_coefficient]
+    other = dataclasses.replace(config, next_state_horizon_coefficient=7.0)
+    assert next_state_loss_weights(other, (1,)) == [config.next_state_coefficient]
+    assert next_state_loss_weights(other, (1, 4, 16)) == [config.next_state_coefficient, 3.5, 3.5]
+
+
+def test_the_heading_change_wraps_at_long_horizons():
+    """A ship turning at a constant rate the turn against constant turn is 0 even when the
+    turn passes pi; a turn of pi + 0.1 against none reads as -(pi - 0.1)."""
+    config = model.ModelConfig()
+    names = [column.name for column in config.next_state_columns]
+    heading = names.index("heading")
+    seconds, rate = 2.0, 2.0  # 4 rad turned: past pi
+    before = torch.tensor([[0.0, 0.0, 1.0, 0.0, 100.0, 1.0, 100.0, 0.0, rate]])
+    after = torch.tensor(
+        [[200.0, 0.0, math.cos(rate * seconds), math.sin(rate * seconds), 100.0, 1.0]]
+    )
+    change = next_state_change(config, before, after, seconds)
+    assert abs(float(change[0, heading])) < 1e-5
+    before[0, -1] = 0.0
+    turned = math.pi + 0.1
+    after[0, 2], after[0, 3] = math.cos(turned), math.sin(turned)
+    change = next_state_change(config, before, after, seconds)
+    assert float(change[0, heading]) == pytest.approx(turned - 2 * math.pi, abs=1e-5)
