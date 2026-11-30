@@ -31,9 +31,6 @@ ENEMY = PRIVILEGED_COLUMNS.index("enemy")
 # both through symlog.
 RANGE_SCALE = 1000.0
 SPEED_SCALE = 200.0
-# A finite fill below GELU's least value (about -0.17) for the rows the maximum leaves out:
-# with -inf the compiled backward gives a non-finite gradient norm on every step.
-BELOW_GELU = -1.0
 # The encoder's inputs per (ship, enemy) pair (PrivilegedEncoder.pair_features).
 PAIR_FEATURES = 11
 
@@ -121,6 +118,8 @@ class PrivilegedEncoder(nn.Module):
         enemy = (record[..., ENEMY] > 0.5)[..., None, :, None]
         count = enemy.sum(-2)
         mean = (hidden * enemy).sum(-2) / count.clamp_min(1)
-        highest = hidden.masked_fill(~enemy, BELOW_GELU).amax(-2)
+        # The maximum in float32: under bf16 autocast the compiled backward of the masked
+        # maximum gives non-finite gradients.
+        highest = hidden.float().masked_fill(~enemy, -torch.inf).amax(-2)
         highest = torch.where(count > 0, highest, torch.zeros_like(highest))
         return self.output(torch.cat([mean.to(highest.dtype), highest], -1))
