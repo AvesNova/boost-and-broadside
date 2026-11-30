@@ -243,3 +243,20 @@ def test_ladder_rates_networks_of_different_architectures(tmp_path):
     rows = ladder.run(budget=48)
     assert {row.agent for row in rows} == {ScriptedAgent.of(), *nets}
     assert ladder.played > 0 and store.total_games() == ladder.played
+
+
+def test_evaluator_round_scores_a_draw_as_half_a_win():
+    """Review C11: the crossover's evaluator round scores wins plus half the draws, so an
+    all-drawn match at parity reaches one half and the walk counts it as beaten."""
+    from lean.eval.matches import evaluator_round
+
+    class Drawing:
+        def ensure(self, requests):
+            return [{"wins": 0, "draws": games, "losses": 0, "games": games}
+                    for _, _, _, games in requests]  # fmt: skip
+
+    play_round = evaluator_round(Drawing(), object(), ScriptedAgent.of())
+    assert play_round([(4, 4, 8), (4, 5, 6)]) == [(4.0, 8), (3.0, 6)]
+    report = crossover(play_round, [4], 8, spread=1)
+    assert report["sizes"][4]["beats_up_to"] >= 4
+    assert all(match["score_rate"] == 0.5 for match in report["sizes"][4]["matches"].values())
