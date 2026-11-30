@@ -12,7 +12,6 @@ lean.learn.pool). Importing this module changes nothing.
 """
 
 import functools
-import os
 from types import SimpleNamespace
 
 from lean.contract import compile_graph
@@ -38,14 +37,15 @@ class PerEnvironments:
 @functools.cache
 def graphs(shapes: str = "static") -> SimpleNamespace:
     """The compiled functions: act, advance, scripted_actions, league_networks
-    (lean.learn.rollout), minibatch_values and minibatch_loss (lean.learn.training)."""
+    (lean.learn.rollout), minibatch_values and minibatch_loss (lean.learn.training), and
+    minibatch_loss_cuda_graphs, the loss replayed as CUDA graphs under static shapes
+    (LearnConfig.loss_cuda_graphs). Each compiles on its first call."""
     return SimpleNamespace(
         act=compile_graph(rollout.act, shapes),
         advance=compile_graph(rollout.advance, shapes),
         scripted_actions=PerEnvironments(rollout.scripted_actions, shapes),
         league_networks=compile_graph(rollout.league_networks, shapes),
         minibatch_values=compile_graph(training.minibatch_values, shapes),
-        minibatch_loss=compile_graph(
-            training.minibatch_loss, shapes, os.environ.get("BNB_LOSS_GRAPHS") == "1"
-        ),
+        minibatch_loss=compile_graph(training.minibatch_loss, shapes),
+        minibatch_loss_cuda_graphs=compile_graph(training.minibatch_loss, shapes, cuda_graphs=True),
     )
