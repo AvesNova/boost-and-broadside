@@ -24,16 +24,25 @@ SMALL = dict(
 )
 
 
-def small(envs: int = 4, *, game_config=None, league: bool = False, seed: int = 0, **overrides):
+def small(
+    envs: int = 4,
+    *,
+    game_config=None,
+    model_config=None,
+    league: bool = False,
+    seed: int = 0,
+    **overrides,
+):
     """(config, game_config, policy, opponent, state, carry, generator): the real game (the
-    core game with the training spawn unless `game_config`), the default model, the scripted
+    core game with the training spawn unless `game_config`), the default model (unless
+    `model_config`), the scripted
     agent, `envs` environments of 2v2 by default; a League (the scripted agent only) when
     `league`. `overrides` replace LearnConfig fields."""
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
     config = dataclasses.replace(LearnConfig(), **{**SMALL, **overrides})
     game_config = game.GameConfig(training_spawn=True) if game_config is None else game_config
-    policy = model.Policy(model.ModelConfig())
+    policy = model.Policy(model.ModelConfig() if model_config is None else model_config)
     opponent = Opponent(scripted.ScriptedConfig(), League(config) if league else None)
     state, carry = start(config, game_config, policy, opponent, envs, generator)
     return config, game_config, policy, opponent, state, carry, generator

@@ -43,7 +43,15 @@ from lean.learn.returns import (
     usage_metrics,
     value_support,
 )
-from lean.learn.rollout import TEACHER_WIDTH, Rollout, observed_rows, own_slots, teacher_joint
+from lean.learn.rollout import (
+    TEACHER_WIDTH,
+    Rollout,
+    next_state_targets,
+    observed_rows,
+    own_slots,
+    teacher_joint,
+)
+from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
@@ -62,6 +70,7 @@ LOSS_NAMES = OBSERVED + (
     "next_state",
     "next_valid",
     "hit_label",
+    "horizon_valid",
 )
 MEASURES = (
     "loss",
@@ -107,7 +116,7 @@ def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | N
     if name == "critic/value_loss":
         return tuple(config.level_names)
     if name == "heads/next_state":
-        return tuple(column.name for column in policy.config.next_state_columns)
+        return tuple(column.name for column in policy.config.next_state_head_columns)
     if name == "heads/incoming":
         return incoming_labels(policy.config.incoming_classes)
     if name == "policy/usage/stick":
@@ -128,13 +137,29 @@ def to_device(tensor: Tensor, device) -> Tensor:
     )
 
 
+OPTIMISERS = ("adam", "schedule_free_adamw")
+
+
 def make_optimiser(config: LearnConfig, policy) -> torch.optim.Optimizer:
-    """Adam without weight decay, the configured epsilon, fused (one kernel per step on the
-    GPU; the fused path also skips a step through `found_inf` without a host read, which
-    `update` uses for non-finite gradients). `update` sets the learning rate per step."""
-    return torch.optim.Adam(
-        policy.parameters(), lr=config.learning_rate, eps=config.adam_epsilon, fused=True
-    )
+    """config.optimiser. "adam": Adam without weight decay, the configured epsilon, fused (one
+    kernel per step on the GPU; the fused path also skips a step through `found_inf` without
+    a host read, which `update` uses for non-finite gradients). "schedule_free_adamw":
+    lean.learn.schedule_free.ScheduleFreeAdamW with the same epsilon, Adam's second-moment
+    decay, config.schedule_free_momentum and config.weight_decay (it reads `found_inf` on the
+    host). `update` sets the learning rate per step."""
+    if config.optimiser == "adam":
+        return torch.optim.Adam(
+            policy.parameters(), lr=config.learning_rate, eps=config.adam_epsilon, fused=True
+        )
+    if config.optimiser == "schedule_free_adamw":
+        return ScheduleFreeAdamW(
+            policy.parameters(),
+            learning_rate=config.learning_rate,
+            momentum=config.schedule_free_momentum,
+            epsilon=config.adam_epsilon,
+            weight_decay=config.weight_decay,
+        )
+    raise ValueError(f"optimiser is {config.optimiser!r}, not one of {OPTIMISERS}")
 
 
 def accumulate(summed: list | None, gradients) -> list:
@@ -272,6 +297,7 @@ def minibatch_loss(
     next_target: Tensor,
     next_valid: Tensor,
     hit_label: Tensor,
+    horizon_valid: Tensor | None,
     weights: Tensor,
     denominators: Tensor,
     support: ValueSupport | None = None,
@@ -282,8 +308,10 @@ def minibatch_loss(
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
     the whole minibatch's count, `denominators` = (own tokens, next_valid tokens, labelled
-    observed tokens, observed tokens; RolloutStore.counts), so the micro-batches' losses and
-    gradients add up to the minibatch's.
+    observed tokens, observed tokens, then each longer next-state horizon's horizon_valid
+    tokens; RolloutStore.counts), so the micro-batches' losses and gradients add up to the
+    minibatch's. next_target, next_valid and horizon_valid (None without a longer horizon)
+    are the store's records of whole segments (lean.learn.rollout.next_state_targets).
     teacher (T, B, M, TEACHER_WIDTH) the teacher's record on each view's own rows
     (Rollout.teacher; zeros when its weight is 0 and nothing was copied, `update`).
     weights = (surrogate, entropy bonus, teacher cross-entropy) coefficients. weights and
@@ -302,8 +330,8 @@ def minibatch_loss(
     the policy's per factor (diagnostics.factor_measures), the teacher's
     (diagnostics.teacher_measures: meaningful only when the teacher's record is read), the
     hit, incoming-hit and seen heads' predicted against realised shares, and two vectors:
-    `critic/value_loss` (LEVELS,) and `heads/next_state` (NEXT_STATE,), each in nats as their
-    term."""
+    `critic/value_loss` (LEVELS,) and `heads/next_state` (HORIZONS x NEXT_STATE,), each in
+    nats as their term."""
     own = observation.own
     observed = observed_rows(observation)
     own_count, next_count, labelled_count, observed_count = denominators[:4].clamp(min=1.0).unbind()
@@ -342,6 +370,7 @@ def minibatch_loss(
     model = policy.config
     if (
         next_state.shape[:-2] != next_target.shape[:-1]
+        or next_state.shape[-2] != len(model.next_state_head_columns)
         or next_target.shape[-1] != model.next_state_record_size
     ):
         raise ValueError(
@@ -350,15 +379,30 @@ def minibatch_loss(
         )
     incoming_label, damage_target = incoming_targets(model, next_target)
     seen_label = seen_targets(model, next_target)
-    next_target = next_target[..., : model.next_state_size].float()
+    next_target, horizon_rows = next_state_targets(model, next_target, next_valid, horizon_valid)
+    next_target = next_target.float()
     next_cross_entropy = next_state_cross_entropy(
         model, next_state, next_target, policy.next_state_centres, policy.next_state_knees
     )
-    next_state_loss = masked_sum(next_cross_entropy, next_valid) / (
-        next_count * next_cross_entropy.shape[-1]
+    # Each horizon: nats per column over its own rows; the term is their mean, so the
+    # next-state coefficient is split evenly over the horizons.
+    size, horizons = model.next_state_size, len(model.next_state_horizons)
+    longer_counts = list(denominators[4:].clamp(min=1.0).unbind())
+    horizon_parts = []  # per horizon: its columns' cross-entropy, its rows, their count
+    for index, horizon in enumerate(model.next_state_horizons):
+        horizon_parts.append(
+            (
+                next_cross_entropy[..., index * size : (index + 1) * size],
+                horizon_rows[..., index],
+                next_count if horizon == 1 else longer_counts.pop(0),
+            )
+        )
+    next_state_loss = (
+        sum(masked_sum(cross, rows) / (count * size) for cross, rows, count in horizon_parts)
+        / horizons
     )
-    extra["heads/next_state"] = masked_mean_vector(
-        next_cross_entropy.detach(), next_valid, next_count
+    extra["heads/next_state"] = torch.cat(
+        [masked_mean_vector(cross.detach(), rows, count) for cross, rows, count in horizon_parts]
     )
 
     hit, labelled = hit_loss(hit_logits, hit_label, observed, labelled_count)
@@ -399,7 +443,8 @@ def minibatch_loss(
         )
         extra.update(seen_measures(seen_logits, seen_label, own, own_count, policy.seen_log_prior))
     if errors:
-        extra.update(next_state_errors(policy, next_state, next_target, next_valid, next_count))
+        for index, (_, rows, count) in enumerate(horizon_parts):
+            extra.update(next_state_errors(policy, next_state, next_target, rows, count, index))
         extra.update(damage_errors(policy, damage_logits, damage_target, struck))
         extra["trunk"] = outputs.ships  # the ships' trunk tokens, for the pair probe
 
@@ -443,11 +488,13 @@ def minibatch_loss(
     value_scale = config.value_coefficient / (own_count * cross_entropy.shape[-1])
     for level, name in enumerate(config.level_names):
         terms[f"value_{name}"] = value_scale * masked_sum(cross_entropy[..., level], own)
-    next_scale = config.next_state_coefficient / (next_count * next_cross_entropy.shape[-1])
-    for index, column in enumerate(policy.config.next_state_columns):
-        terms[f"next_state_{column.name}"] = next_scale * masked_sum(
-            next_cross_entropy[..., index], next_valid
-        )
+    names = [column.name for column in model.next_state_head_columns]
+    for index, (cross, rows, count) in enumerate(horizon_parts):
+        next_scale = config.next_state_coefficient / (count * size * horizons)
+        for column in range(size):
+            terms[f"next_state_{names[index * size + column]}"] = next_scale * masked_sum(
+                cross[..., column], rows
+            )
     terms["hit"] = config.hit_coefficient * hit
     terms["incoming"] = config.incoming_coefficient * incoming
     terms["damage"] = config.damage_coefficient * damage
@@ -551,7 +598,7 @@ def target_pass(
 
 
 def loss_inputs(store: RolloutStore, batch: dict, blank_teacher) -> tuple:
-    """minibatch_loss's arguments from `observation` to `hit_label` for one micro-batch of
+    """minibatch_loss's arguments from `observation` to `horizon_valid` for one micro-batch of
     store.batches (the advantages and targets from the store's current ones): the teacher's
     record or `blank_teacher` when not None."""
     views = batch["views"]
@@ -569,6 +616,7 @@ def loss_inputs(store: RolloutStore, batch: dict, blank_teacher) -> tuple:
         batch["next_state"],
         batch["next_valid"],
         batch["hit_label"],
+        batch.get("horizon_valid"),
     )
 
 
@@ -581,6 +629,7 @@ def update(
     teacher_weight: float = 0.0,
     cloning: bool = False,
     step_index: int = 0,
+    total_steps: int | None = None,
     generator=None,
     compiled: bool = False,
     gradients: bool = False,
@@ -620,11 +669,13 @@ def update(
     record of the same shape goes into the same graph); `next_valid` rows and their columns for the
     next-state head's HL-Gauss cross-entropy (nats per column,
     lean.model.policy.next_state_cross_entropy; a head whose columns differ from the recorded
-    target's raises ValueError); the hit head's cross-entropy (nats) over the `observed` rows that
-    have a hit label (the store unlabels the rows whose bullet could not report a miss,
-    store.unresolved_rows). With policy.config.privileged_critic the store's privileged record
-    is read with every micro-batch and the value term includes the privileged encoder's
-    (privileged_names; a store without the record raises ValueError).
+    target's raises ValueError; with several ModelConfig.next_state_horizons each horizon is
+    a mean over its own valid rows and the term is the horizons' mean); the hit head's
+    cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
+    the rows whose bullet could not report a miss, store.unresolved_rows). With
+    policy.config.privileged_critic the store's privileged record is read with every
+    micro-batch and the value term includes the privileged encoder's (privileged_names; a
+    store without the record raises ValueError).
 
     A minibatch is a random set of views (one seat's whole segment each), run as
     micro-batches of config.micro_batch_views views through Policy.sequence from the stored
@@ -632,8 +683,12 @@ def update(
     minibatch's micro-batches (each term divided by its whole-minibatch denominator), then
     one Adam step: the global gradient norm clipped to config.gradient_clip, and the step
     skipped (counted in `skipped_steps`) when that norm is not finite, through the fused
-    optimiser's `found_inf` (no host read). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k); `adam_steps` reports the steps attempted.
+    optimiser's `found_inf` (no host read). With a ScheduleFreeAdamW (LearnConfig.optimiser)
+    the policy's weights are the optimiser's average before and after the update and its
+    gradient point during it (the target pass and both diagnostics read that point; the
+    update ratios compare the averages). The learning rate of the k-th step of the update
+    is learning_rate(config, step_index + k, total_steps) (`total_steps`: the stage's Adam
+    steps, which the cosine and linear decays need); `adam_steps` reports the steps attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
     at collection; with config.targets_every_epoch they are recomputed from the current
@@ -660,9 +715,11 @@ def update(
     they are read: the update is the one of the whole batch. The gradient decomposition and
     the diagnostics pass read this process's views only.
     """
-    if not optimiser.defaults.get("fused"):
+    schedule_free = isinstance(optimiser, ScheduleFreeAdamW)
+    if not (schedule_free or optimiser.defaults.get("fused")):
         raise ValueError(
-            "update needs a fused optimiser (it skips non-finite steps through found_inf)"
+            "update needs an optimiser that skips non-finite steps through found_inf (a "
+            "fused one, or ScheduleFreeAdamW)"
         )
     store = data if isinstance(data, RolloutStore) else RolloutStore.of(data)
     if compiled:
@@ -718,10 +775,12 @@ def update(
     epoch_steps = []
     usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index)
+    rate = learning_rate(config, step_index, total_steps)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
+    if schedule_free:  # the weights to the point where the gradient is taken
+        optimiser.train()
     parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
     summed = None  # the current minibatch's gradients so far (accumulate)
     for epoch in range(config.epochs):
@@ -812,7 +871,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps)
+                rate = learning_rate(config, step_index + steps, total_steps)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 if parallel is not None:
@@ -834,6 +893,8 @@ def update(
                 totals["hit_labelled"] += denominators[2] / denominators[3].clamp(min=1.0)
                 steps += 1
     optimiser.found_inf = None
+    if schedule_free:  # the weights back to the average
+        optimiser.eval()
 
     # The update's size per module group (one copy of the weights, a few kernels).
     moved = {

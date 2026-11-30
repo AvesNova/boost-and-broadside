@@ -194,6 +194,54 @@ the value logits are the trunk's alone (the league's networks and the evaluation
 that way). With the option off the policy has no encoder and its state dict is unchanged, so
 earlier checkpoints load.
 
+## Next-state horizons (llm-options-46, off by default)
+
+`ModelConfig.next_state_horizons` (default `(1,)`; e.g. `(1, 4, 16, 32)`): the next-state head
+has every column once per horizon (`next_state_head_columns`, horizon by horizon; a column
+`<name>_<h>` beyond one tick), 5 x 63 outputs more per extra horizon on the same hidden
+layer. The target at horizon h is the same change against dead reckoning over h ticks
+(`next_state_change`: the move minus the world velocity x h ticks in the nose frame at the
+start, the wrapped heading change minus the nose rate x h ticks, the plain change of speed and
+store). The horizons must rise from at least 1; 1 need not be among them. How the learner
+makes the targets and splits the loss: lean/learn/NOTES.md "Options".
+
+Supports: each column's range and knee at horizon h are its one-tick ones times
+range(h) / range(1) (`NextStateColumn.at`), range(h) interpolated on log-log axes between the
+measured horizons (`NextStateColumn.spread`); a horizon beyond 64 ticks is refused. Measured
+2026-11-30 on the CPU (`docs/rewrite/sections/horizons-46/measure.py`, the default scripted
+agent against itself, the training game; ships alive at both ends in one episode; 4v4 1.1M
+rows per horizon, 1v1 1.0M, 16v16 0.55M; the largest |0.1st| or |99.9th| percentile over the
+three sizes, rounded out):
+
+| Column | 1 tick (in use) | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|---|---|
+| along (m) | 0.53 | 2.3 | 9.1 | 35 | 120 | 310 | 900 |
+| across (m) | 0.60 | 2.3 | 9.1 | 34 | 110 | 310 | 720 |
+| heading (rad) | 0.039 | 0.12 | 0.31 | 0.77 | 1.7 | 3.3 | 6.9 |
+| speed (m/s) | 3.6 | 6.9 | 14 | 26 | 45 | 70 | 100 |
+| energy (store) | 460 | 920 | 1,800 | 3,500 | 6,300 | 12,000 | 18,000 |
+
+The same run at one tick gives 0.56 / 0.58 / 0.037 / 3.5 / 470, so the small sample agrees
+with queue item 15's ranges. Position grows about as h^2 to 8 ticks, speed and energy a
+little under h. Not done: the knees are scaled, not re-fitted per horizon; the longer
+horizons have no recorded prior (`priors.json`), so their biases start at 0 (uniform, ln 63
+nats) while the one-tick columns keep theirs; the heading column beyond about 16 ticks passes
+pi (the wrapped change minus an unwrapped constant turn), which a circular support would
+suit better.
+
+## Attention scaled by the key count (llm-options-46, off by default)
+
+`ModelConfig.attention_scales_with_keys`: each spatial sublayer's attention logits are
+multiplied by `key_scale[head]` x ln(n), n the keys the query may attend in its environment
+(the game token, the live ships, the fields; masked slots are not counted) and `key_scale` a
+learned number per head starting at 1 (the scalable softmax of Nakanishi 2025; the start at 1
+is this code's choice). The plain softmax flattens as keys are added; this keeps the
+largest logit's share from falling with n, the motive being the 16v16 generalisation. It is
+applied by scaling the query, so the fused attention call is unchanged. At 4v4 (9 tokens,
+ln 9 = 2.2, more with the fields) a fresh model's logits start that many times the
+default's. Off, the model has no such parameter and core's checkpoints load; on, 2
+numbers per spatial sublayer (8 in all).
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the

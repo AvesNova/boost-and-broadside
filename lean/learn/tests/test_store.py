@@ -71,10 +71,11 @@ def test_streamed_segments_equal_the_unstreamed_rollouts():
     seats = reference[0].done.shape[1]
     names = (
         store.observation_names
+        # The fields this rollout holds (a field it was collected without is None: the
+        # privileged record, horizon_valid without a longer next-state horizon).
         + tuple(
             name
             for name in reference[0].TICK_FIELDS
-            # (A field the rollout was collected without is None: the privileged record.)
             if name != "position_offset" and getattr(reference[0], name) is not None
         )
         + ("hit_label",)

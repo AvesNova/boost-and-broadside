@@ -83,15 +83,30 @@ def without_timing(lines: list[str], numbers) -> list[str]:
     ]
 
 
+# The options off by default, all on.
+OPTIONS = (
+    "--optimiser",
+    "schedule_free_adamw",
+    "--learning-rate-decay",
+    "cosine",
+    "--attention-scales-with-keys",
+    "--next-state-horizons",
+    "1",
+    "2",
+    "4",
+)
+
+
+@pytest.mark.parametrize("options", [(), OPTIONS], ids=["defaults", "options"])
 def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, options
 ):
     """RL at smoke size (lean.train.smoke_config: a checkpoint every checkpoint_every steps,
     none deleted): resuming from the first checkpoint gives the same later updates as the run
     that never stopped: the same metrics, live weights, averages, league tallies and games
-    (eagerly on the CPU, to rounding)."""
+    (eagerly on the CPU, to rounding); with the default settings and with OPTIONS."""
     straight, resumed = tmp_path / "straight", tmp_path / "resumed"
-    run(monkeypatch, "--stage", "rl", "--updates", str(UPDATES), "--out", str(straight))
+    run(monkeypatch, "--stage", "rl", "--updates", str(UPDATES), "--out", str(straight), *options)
     first = capsys.readouterr().out.splitlines()
     names = sorted(path.name for path in (straight / "checkpoints").iterdir())
     assert names == [checkpoint_name(steps) for steps in CHECKPOINT_STEPS]

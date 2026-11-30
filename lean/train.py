@@ -144,10 +144,12 @@ from lean.learn import (
     update,
 )
 from lean.learn import parallel as data_parallel
+from lean.learn.config import LEARNING_RATE_DECAYS
 from lean.learn.diagnostics import game_metrics
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.probe import Probe
+from lean.learn.training import OPTIMISERS
 from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -547,6 +549,7 @@ def run_stage(
             stage.optimiser,
             store,
             step_index=stage.adam_steps,
+            total_steps=stage.updates * config.epochs * config.minibatches,
             generator=generator,
             compiled=compiled,
             gradients=main and every > 0 and index % every == 0,
@@ -890,8 +893,13 @@ def with_settings(config, changes: dict):
 
 def model_flags(arguments) -> dict:
     """The ModelConfig fields the model flags set (--privileged-critic,
-    --privileged-stop-gradient), applied after the model settings; none when not given."""
+    --privileged-stop-gradient, --next-state-horizons, --attention-scales-with-keys), applied
+    after the model settings; none when not given."""
     flags = {}
+    if arguments.next_state_horizons is not None:
+        flags["next_state_horizons"] = tuple(arguments.next_state_horizons)
+    if arguments.attention_scales_with_keys:
+        flags["attention_scales_with_keys"] = True
     if arguments.privileged_critic:
         flags["privileged_critic"] = True
     if arguments.privileged_stop_gradient:
@@ -924,7 +932,10 @@ def start_model_config(start_config, arguments, model_settings: dict):
     """The model of a run from --start: the checkpoint's `start_config` with the model
     settings' START_MODEL_FIELDS and then the model flags (model_flags)."""
     changes = {name: value for name, value in model_settings.items() if name in START_MODEL_FIELDS}
-    return dataclasses.replace(with_settings(start_config, changes), **model_flags(arguments))
+    flags = {
+        name: value for name, value in model_flags(arguments).items() if name in START_MODEL_FIELDS
+    }
+    return dataclasses.replace(with_settings(start_config, changes), **flags)
 
 
 def auto_layout(
@@ -1091,6 +1102,31 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--optimiser",
+        choices=OPTIMISERS,
+        default=None,
+        help="default: LearnConfig.optimiser",
+    )
+    parser.add_argument(
+        "--learning-rate-decay",
+        choices=LEARNING_RATE_DECAYS,
+        default=None,
+        help="the learning rate after the warm-up (default: LearnConfig.learning_rate_decay)",
+    )
+    parser.add_argument(
+        "--next-state-horizons",
+        type=int,
+        nargs="+",
+        default=None,
+        help="ticks ahead the next-state head predicts, e.g. 1 4 16 32 (a fresh model's; "
+        "default: ModelConfig.next_state_horizons)",
+    )
+    parser.add_argument(
+        "--attention-scales-with-keys",
+        action="store_true",
+        help="ModelConfig.attention_scales_with_keys (a fresh model's; off by default)",
+    )
+    parser.add_argument(
         "--wandb",
         choices=wandb_log.MODES,
         default="online",
@@ -1184,6 +1220,20 @@ def main() -> None:
         parser.error("--privileged-stop-gradient needs --privileged-critic")
     if arguments.privileged_critic and arguments.resume is not None:
         parser.error("--privileged-critic: a resume keeps its checkpoint's model")
+    fresh_only = [
+        name
+        for name, given in (
+            ("--next-state-horizons", arguments.next_state_horizons is not None),
+            ("--attention-scales-with-keys", arguments.attention_scales_with_keys),
+            ("--recurrence", arguments.recurrence is not None),
+            ("--recurrent-width", arguments.recurrent_width is not None),
+        )
+        if given
+    ]
+    if fresh_only and (arguments.start is not None or arguments.resume is not None):
+        parser.error(
+            f"{', '.join(fresh_only)}: a fresh model's; --start and --resume take the checkpoint's"
+        )
 
     parallel, device = data_parallel.start(arguments.device)
     try:
@@ -1241,6 +1291,8 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     ("--recurrence", arguments.recurrence),
                     ("--recurrent-width", arguments.recurrent_width),
                     ("--privileged-critic", arguments.privileged_critic or None),
+                    ("--next-state-horizons", arguments.next_state_horizons),
+                    ("--attention-scales-with-keys", arguments.attention_scales_with_keys or None),
                     ("model settings", settings["model"] or None),
                 )
                 if value is not None
@@ -1290,6 +1342,10 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             config = dataclasses.replace(config, checkpoint_every=arguments.checkpoint_every)
         if arguments.exploit is not None:
             config = exploit.exploit_config(config)
+        if arguments.optimiser is not None:
+            config = dataclasses.replace(config, optimiser=arguments.optimiser)
+        if arguments.learning_rate_decay is not None:
+            config = dataclasses.replace(config, learning_rate_decay=arguments.learning_rate_decay)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         if envs % processes:
             parser.error(f"--envs {envs} does not split evenly over {processes} processes")

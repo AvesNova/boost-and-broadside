@@ -115,6 +115,7 @@ def test_compiled_loss_matches_eager():
         batch["next_state"],
         batch["next_valid"],
         batch["hit_label"],
+        None,
         torch.tensor([1.0, 0.003, 0.5]),
         store.counts().index_select(0, views).sum(0),
     )

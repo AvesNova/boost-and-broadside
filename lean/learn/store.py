@@ -11,8 +11,8 @@ Where. The large records (the observation's per-tick fields, actions, old
 log-probabilities, stored values, rewards, next-state targets, the geometry record, the
 privileged critic's record when the rollout has one) and the
 initial carries are in pinned host memory on a GPU. The masks and labels the update counts
-and indexes on the device (`RESIDENT`: own, observed, done, reset, next_valid, fallen,
-hit_label, deal_row), the per-view bootstrap values (only the last segment's are read), and
+and indexes on the device (`RESIDENT`: own, observed, done, reset, next_valid, horizon_valid,
+fallen, hit_label, deal_row), the per-view bootstrap values (only the last segment's are read), and
 the update's advantages and value targets stay on the device. The
 observation fields constant within an episode (`EPISODE_CONSTANT`: the fields, their
 positions) and the position offset are stored once per deal in a table on the
@@ -69,7 +69,17 @@ from torch import Tensor
 from lean.contract import BULLET_SLOTS, EPISODE_CONSTANT, SEAT_AXIS, Obs
 
 # Per-tick records kept on the device: one byte per token, counted and indexed there.
-RESIDENT = ("own", "observed", "done", "reset", "next_valid", "fallen", "hit_label", "deal_row")
+RESIDENT = (
+    "own",
+    "observed",
+    "done",
+    "reset",
+    "next_valid",
+    "horizon_valid",
+    "fallen",
+    "hit_label",
+    "deal_row",
+)
 # Floats kept in float32: positions and headings (the position code and the rotary angles
 # read them), the geometry record (the geometry heads' exact targets), the privileged critic's
 # record (it holds positions) and the PPO numbers.
@@ -354,11 +364,12 @@ class RolloutStore:
         return seconds
 
     def counts(self) -> Tensor:
-        """(V + 1, 4) float per view: own tokens, next_valid tokens, labelled observed tokens
-        and observed tokens (lean.learn.rollout.observed_rows)."""
+        """(V + 1, 4 + longer horizons) float per view: own tokens, next_valid tokens, labelled
+        observed tokens and observed tokens (lean.learn.rollout.observed_rows), then each
+        longer next-state horizon's horizon_valid tokens (none without such a record)."""
         own, observed = self.resident["own"], self.resident["observed"]
         labelled = observed & (self.resident["hit_label"] >= 0)
-        return torch.stack(
+        counts = torch.stack(
             [
                 own.sum((0, 2)).float(),
                 self.resident["next_valid"].sum((0, 2)).float(),
@@ -367,6 +378,9 @@ class RolloutStore:
             ],
             1,
         )
+        if "horizon_valid" in self.resident:
+            counts = torch.cat([counts, self.resident["horizon_valid"].sum((0, 2)).float()], 1)
+        return counts
 
     def batch_index(
         self, order: Tensor, size: int, minibatches: int = 1
