@@ -4,6 +4,7 @@ micro-batches.
 
     WANDB_MODE=disabled PYTHONPATH=. uv run --no-sync python docs/rewrite/sections/perf-29/bench.py \\
         --stage bc|rl [--updates 3] [--fill] [--profile] [--label TEXT] [--out rows.jsonl]
+        [--recurrence rg_lru|gru] [--recurrent-width N] [--micro N]
 
 `--fill` (RL): the league's snapshot members at their cap (LearnConfig.snapshot_members), copies
 of the fresh policy, and the uniform average, before the first collect (League.after_update
@@ -75,6 +76,12 @@ def main() -> None:
     parser.add_argument(
         "--capacity-factor", type=float, default=None, help="LearnConfig.league_capacity_factor"
     )
+    parser.add_argument(
+        "--recurrence", choices=("rg_lru", "gru"), default="rg_lru", help="ModelConfig.recurrence"
+    )
+    parser.add_argument(
+        "--recurrent-width", type=int, default=None, help="ModelConfig.recurrent_width"
+    )
     arguments = parser.parse_args()
     os.makedirs(DATA, exist_ok=True)
 
@@ -91,7 +98,10 @@ def main() -> None:
     generator = torch.Generator(device=device).manual_seed(train.GENERATOR_SEED_OFFSET)
     torch.manual_seed(0)
     model_config = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
+        game_config.arena_radius,
+        value_level_names=config.level_names,
+        recurrence=arguments.recurrence,
+        recurrent_width=arguments.recurrent_width,
     )
     policy = model.Policy(model_config).to(device)
     stage = train.new_stage(
@@ -108,6 +118,9 @@ def main() -> None:
         "micro_batch_views": config.micro_batch_views,
         "league_spare_slots": config.league_spare_slots,
         "league_capacity_factor": config.league_capacity_factor,
+        "recurrence": model_config.recurrence,
+        "state_width": model_config.state_width,
+        "parameters": model.parameter_counts(model_config),
         **machine(),
     }
     print(json.dumps(setting), flush=True)

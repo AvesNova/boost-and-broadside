@@ -84,6 +84,10 @@ league slots and random states to DIR/checkpoints/rank<k>/<name>.pt before rank 
 DIR/checkpoints/<name>.pt. `--resume` needs the same N. The random streams differ per rank
 (seeded from `--seed` + rank x lean.learn.parallel.RANK_SEED_STRIDE, the deals' likewise;
 rank 0's are a single process's). Without torchrun (or with N = 1) nothing changes.
+
+`--recurrence rg_lru|gru` and `--recurrent-width N` set a fresh model's recurrent cell and
+recurrent branch width (ModelConfig; kept in the checkpoint, so `--resume` and `--start` take
+the checkpoint's). The trainer prints the model's parameter counts at the start.
 """
 
 import argparse
@@ -119,6 +123,7 @@ from lean.learn.diagnostics import game_metrics
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.probe import Probe
+from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -922,6 +927,18 @@ def main() -> None:
         default="online",
         help="W&B logging (lean.wandb_log; offline when not logged in; off without --out)",
     )
+    parser.add_argument(
+        "--recurrence",
+        choices=RECURRENCES,
+        default=None,
+        help="a fresh model's recurrent cell (default: ModelConfig.recurrence)",
+    )
+    parser.add_argument(
+        "--recurrent-width",
+        type=int,
+        default=None,
+        help="a fresh model's recurrent branch width (default: ModelConfig.recurrent_width)",
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
@@ -1087,8 +1104,18 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
 
     torch.manual_seed(plan["seed"])
     # The critic's levels are the learner's (LearnConfig.level_names).
+    architecture = {
+        name: value
+        for name, value in (
+            ("recurrence", arguments.recurrence),
+            ("recurrent_width", arguments.recurrent_width),
+        )
+        if value is not None
+    }
     fresh = with_settings(
-        model.ModelConfig.for_arena(game_config.arena_radius, value_level_names=config.level_names),
+        model.ModelConfig.for_arena(
+            game_config.arena_radius, value_level_names=config.level_names, **architecture
+        ),
         plan["settings"]["model"],
     )
     exploiting = plan.get("exploit")
@@ -1124,6 +1151,11 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         target_network = exploit.target_weights(target, policy)
         del target
         score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
+    print(
+        f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
+        f"width {policy.config.state_width}, parameters {model.parameter_counts(policy.config)}",
+        flush=True,
+    )
 
     stop = StopRequest()
     try:
