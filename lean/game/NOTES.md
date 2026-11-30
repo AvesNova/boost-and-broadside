@@ -12,7 +12,9 @@ other packages: `lean/contract.py`.
 
 - `GameConfig()` is the core game: arena (the zone at the deal) 4,200 m shrinking at 35 m/s,
   boundary ramp 300 m, no clock (a game ends by elimination, at the latest
-  `longest_game_ticks`, 3,934 ticks), "mixed" spawn, lineup `("p51d",)`, ten fields drawn per environment at each deal,
+  `longest_game_ticks`, 3,934 ticks), "mixed" spawn, lineup `("p51d",)`, 0 to 12 fields drawn per environment at each deal (the
+  count uniform; `field_count` the most, `field_count_minimum` the least; 13 slots, the unused
+  ones parked and masked),
   ghost-only bullets, fog (the sight egg) with the tracking circle, the "circle" deflector, the
   nose armour, the post-stall regime,
   a store of two loops at corner speed with 5% edge bands, firing cuts thrust to
@@ -171,8 +173,11 @@ other packages: `lean/contract.py`.
   same field-core test); once no observer holds it (and nothing reveals it) it is hidden and
   needs the egg or a reveal again. "Visible the tick before" is read from the state, no new
   field: `tracked_by_enemy` = ticks since seen 0 and known (the deal starts every row at ticks
-  since seen 0 but unknown, so a never-seen ship is not tracked; the deal's own perception sees
-  by the egg alone). A GameConfig rule like `fog`, not a card column (the radius comes from the
+  since seen 0 but unknown; the deal's own perception then reveals every ship to the enemy
+  team, so the first observation shows every enemy and from the first tick a ship is held only
+  by the tracking circle or seen by the egg or a reveal). A ship killed by the zone out of its
+  enemies' sight stays alive to them (attended, counted) until its wreck is seen (no reveal on
+  boundary damage). A GameConfig rule like `fog`, not a card column (the radius comes from the
   card's reaches). With equal reaches the egg is a circle and tracking changes nothing (tested).
 - **Observation:** `Obs.pending` holds own living ships' joint action, `NO_PENDING` (42)
   elsewhere. The ship row has no position scalars; `Obs.pos` carries position for the model's
@@ -186,12 +191,18 @@ other packages: `lean/contract.py`.
   without attending to the field rows. A field row is its radius over 1,000 m and its level
   as ln n (`FIELD_FEATURES` 2; until item 27 also the band width over 40 m, 160 m on every
   field, a constant 4.0, and the level in half-octaves over 2): the ship's ln n and the
-  field's share units. The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
+  field's share units. A field slot not in use (radius 0, parked at `PARKED_FIELD` 10,000 km:
+  no medium, no sight block) is a zero row with `Obs.field_mask` False. The ship row's four
+  scalars after the medium are the local counts (`local_counts`): ln(1 + n) of the row's
+  allies and enemies within 697 m (the P-51D's gun range), then within 2,000 m, itself left
+  out, counting only the rows the team sees now and holds alive (`LOCAL_RADII`). The game token's row (`contract.GLOBAL_COLUMNS`, author 2026-11-28, laid out for
   staged zones): the current circle (centre x, y, radius) and the next (centre x, y, radius;
   here the zone at the stage's end: the map centre, -300 m), each over `ZONE_SCALE` 1,000 m,
   the time to the stage's end over `ZONE_TIME_SCALE` 60 s (2.14 at the deal, 0 from 128.6 s),
-  then the own and enemy alive fractions (9 columns; was the clock's fraction and the two
-  fractions).
+  then ln of the own alive count, ln of the enemy alive count (enemies not seen dead) and
+  ln(own / enemy) (10 columns; a count of 0, only at a game's end, reads as 1). Log counts and
+  their ratio stay in range from 1v1 to 64v64, and a 3v4 start reads as outnumbered (the
+  alive fractions of each team's starting size they replace read 1 and 1).
 - **Bullets: the ring is the clock** (core-decisions "Ghost-only bullets"): every ship, alive,
   dead or not existing, writes one bullet a tick into slot `tick mod BULLET_SLOTS` of its ring
   (`_fire`), overwriting the bullet written 12 ticks before, so every bullet lives exactly

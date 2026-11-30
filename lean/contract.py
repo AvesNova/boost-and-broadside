@@ -21,14 +21,14 @@ JOINT = STICKS * POWERS * FIRES
 BULLET_SLOTS = 12
 SHIP_TYPES = 1  # len(lean.game.card.TYPE_NAMES)
 
-# Per-ship observation row: 21 scaled scalars, 4 flags, then the ship-type one-hot (queue item
-# 27, author 2026-11-29: the medium at the ship, ln n and its gradient, added; 18 before).
-SHIP_SCALARS = 21
+# Per-ship observation row: 25 scaled scalars (the last four the local counts:
+# lean.game.core.local_counts), 4 flags, then the ship-type one-hot.
+SHIP_SCALARS = 25
 SHIP_FLAGS = 4
 SHIP_FEATURES = SHIP_SCALARS + SHIP_FLAGS + SHIP_TYPES
-# The game token's row (lean.game.core.observe; author 2026-11-28, laid out for staged zones):
-# the current zone circle and the next (centre, radius, over 1,000 m), the time to the zone
-# stage's end (over 60 s), then the alive fractions.
+# The game token's row (lean.game.core.observe): the current zone circle and the next
+# (centre, radius, over 1,000 m), the time to the zone stage's end (over 60 s), then ln of the
+# own and the enemy alive counts (enemies not seen dead) and ln of their ratio.
 GLOBAL_COLUMNS = (
     "zone_x",
     "zone_y",
@@ -37,8 +37,9 @@ GLOBAL_COLUMNS = (
     "next_zone_y",
     "next_zone_radius",
     "stage_time_left",
-    "own_alive",
-    "enemy_alive",
+    "own_alive_log",
+    "enemy_alive_log",
+    "alive_log_ratio",
 )
 GLOBAL_FEATURES = len(GLOBAL_COLUMNS)
 # Per-field observation row: radius over 1000 m and the level as ln n (queue item 27, author
@@ -86,7 +87,7 @@ def join_action(action: Tensor) -> Tensor:
 SEAT_AXIS = 1
 # The observation fields constant within an episode (the fields drawn at the deal): a rollout
 # store keeps them once per deal, not per tick (lean.learn.store).
-EPISODE_CONSTANT = ("field", "field_pos")
+EPISODE_CONSTANT = ("field", "field_pos", "field_mask")
 
 
 def symlog(x: Tensor) -> Tensor:
@@ -334,7 +335,8 @@ class State:
     bullet_state: Tensor  # (E, N, K) uint8: GHOST, REAL or CONTACTED
     tick: Tensor  # (E,) long
     # The environment's refractive fields, (E, 5, F) float32 rows [x, y, radius, band width,
-    # target ln n]; F may be 0 (no medium).
+    # target ln n]; F may be 0 (no medium). A slot not in use is parked (radius 0, far off the
+    # map: lean.game.core.draw_fields).
     fields: Tensor
     # Each ship's pending action, (E, N, 3) long [stick, power, fire]: the action chosen on the
     # last tick, which the next tick applies (the one-tick action delay). Neutral at a deal.
@@ -449,10 +451,12 @@ class Obs:
     key_mask: Tensor  # (E, N) bool: row may be attended (exists and alive)
     own: Tensor  # (E, N) bool: rows this view controls (own team, alive)
     globals: Tensor  # (E, GLOBAL_FEATURES) float32
-    field: Tensor  # (E, F, FIELD_FEATURES) float32; F may be 0
-    field_pos: Tensor  # (E, F, 2) float32 metres, the field's centre
+    field: Tensor  # (E, F, FIELD_FEATURES) float32; F may be 0; zero where not field_mask
+    field_pos: Tensor  # (E, F, 2) float32 metres, the field's centre; zero where not field_mask
     visible: Tensor  # (E, N) bool: the row is seen this tick (own rows always; all with fog off)
     since_seen: Tensor  # (E, N) float32: symlog of the seconds since the row was seen (0 visible)
     # (E, N) long: the joint pending action (the one the next tick applies) of the view's own
     # living ships; NO_PENDING for every other row (enemies' pending actions are not observable).
     pending: Tensor
+    # (E, F) bool: the field slot is in use this episode (the model attends only these).
+    field_mask: Tensor

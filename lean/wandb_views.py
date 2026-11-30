@@ -67,7 +67,7 @@ SECTIONS = (
     Section(
         "Is it winning?",
         (
-            panel("win rate vs the scripted agent", "scripted_win_rate"),
+            panel("win rate vs the yardstick (decided games)", "scripted_win_rate"),
             rl("win rate per league member", "league/win_rate/*"),
             panel(
                 "hits per shot (live, opponents)",

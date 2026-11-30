@@ -784,9 +784,9 @@ class Policy(nn.Module):
             )
         )
 
+        # The game token is always a key, so every query has one even with no field in use.
         live = torch.cat([torch.ones_like(obs["key_mask"][..., :1]), obs["key_mask"]], -1)
-        every_field = live.new_ones(live.shape[:-1] + (field_pos.shape[-2],))  # always present
-        attendable = torch.cat([live, every_field], -1).flatten(0, 1)[:, None, None, :]
+        attendable = torch.cat([live, obs["field_mask"]], -1).flatten(0, 1)[:, None, None, :]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
@@ -861,5 +861,6 @@ OBS_FIELDS = (
     "visible",
     "since_seen",
     "pending",
+    "field_mask",
 )
 FOG_FEATURES = 2  # visible, since_seen

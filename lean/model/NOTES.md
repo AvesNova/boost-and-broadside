@@ -46,20 +46,22 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 ## The pieces
 
 - **Encoder:** per kind (ship, game, field) `gelu(norm(Linear))`, then a shared Linear and norm.
-  The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 9 since 2026-11-28: the zone now
-  and at its stage's end, the time to the stage's end, the alive fractions) + the position code
+  The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 10: the zone now and at its
+  stage's end, the time to the stage's end, ln of the own and enemy alive counts and ln of
+  their ratio) + the position code
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
-  the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 21 scalars
-  since queue item 27 (author 2026-11-29): the medium at the ship (ln n and its world-frame
-  gradient) added, so the model sees the field it is in directly (until then only through
+  the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 25 scalars:
+  the last four the local counts of allies and enemies near the ship (lean.game.core
+  `local_counts`); the medium at the ship (ln n and its world-frame gradient) added in item 27, so the model sees the field it is in directly (until then only through
   attention to the field rows and its own speed), and the zone distance unclipped (symlog);
   a field row is its radius and ln n (the band width, the same on every field, dropped).
   lean/game/NOTES.md "Feature scales" has the scales.
 - **Spatial:** pre-norm attention of the trunk tokens over trunk tokens and fields in one
   softmax, an element-wise sigmoid gate after the values are rotated back, a gated MLP. No
-  biases, no null key.
+  biases, no null key. A field slot with `Obs.field_mask` False and a ship row with key_mask
+  False are -inf keys; the game token is always a key, so a query has one with no field in use.
 - **Temporal:** Griffin's recurrent block (4-tap causal convolution, RG-LRU) by
   `linear_scan` (core-decisions "The training-path fixes"), then a gated MLP. Resets and masks are folded into decay and update. A state
   starting from zero takes its first input at scale 1 (recurrentgemma's rule), which makes

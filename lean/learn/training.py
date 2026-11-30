@@ -155,22 +155,21 @@ def accumulate(summed: list | None, gradients) -> list:
 @dataclass
 class TeacherTerm:
     """RL's teacher term: weight teacher_coefficient * teacher_decay ** k at RL update k (a
-    reverse warm-up), off for good once the win rate against the scripted agent reaches
-    teacher_gate (with at least teacher_gate_games games against it ended: a few short early
-    games are no evidence) or the weight falls below teacher_cutoff. The win rate reads 0 until
-    a game against the scripted agent has been played (the policy is assumed to lose them
-    all)."""
+    reverse warm-up), off for good once the win rate in the decided games against the
+    yardstick reaches teacher_gate with at least teacher_gate_games decided games against it
+    ended, or once the weight falls below teacher_cutoff. The win rate reads 0 until a decided
+    game against the yardstick has ended."""
 
     updates: int = 0
     off: bool = False
 
-    def weight(self, config: LearnConfig, scripted_win_rate: float, scripted_games: float) -> float:
-        """The term's weight for this update; advances the schedule by one update.
-        `scripted_games`: the games ended against the scripted agent so far
-        (League.scripted_games)."""
+    def weight(self, config: LearnConfig, win_rate: float, decided_games: float) -> float:
+        """The term's weight for this update; advances the schedule by one update. `win_rate`
+        (League.yardstick_win_rate) and `decided_games` (League.yardstick_decided_games): the
+        decided games against the yardstick, draws left out."""
         weight = config.teacher_coefficient * config.teacher_decay**self.updates
-        gate = scripted_win_rate >= config.teacher_gate
-        if (gate and scripted_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
+        gate = win_rate >= config.teacher_gate
+        if (gate and decided_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
             self.off = True
         self.updates += 1
         return 0.0 if self.off else weight
@@ -573,7 +572,7 @@ def update(
     one Adam step: the global gradient norm clipped to config.gradient_clip, and the step
     skipped (counted in `skipped_steps`) when that norm is not finite, through the fused
     optimiser's `found_inf` (no host read). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k); `adam_steps` reports the steps attempted.
+    is learning_rate(config, step_index + k, cloning); `adam_steps` reports the steps attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
     at collection; with config.targets_every_epoch they are recomputed from the current
@@ -649,7 +648,7 @@ def update(
     epoch_steps = []
     usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index)
+    rate = learning_rate(config, step_index, cloning)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
@@ -734,7 +733,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps)
+                rate = learning_rate(config, step_index + steps, cloning)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 for parameter, gradient in zip(parameters, summed, strict=True):

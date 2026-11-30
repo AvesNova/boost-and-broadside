@@ -244,7 +244,7 @@ def new_stage(
     opens the league (its personas and the EMA join before the first deal)."""
     device = next(policy.parameters()).device
     league = League(config, device)
-    averages = WeightAverages(policy, config)
+    averages = WeightAverages(policy, config, cloning=name == "bc")
     scripted_config = scripted.ScriptedConfig()
     if name == "rl":
         league.open(policy, averages, scripted_config)
@@ -281,7 +281,7 @@ def restored_stage(
     policy.load_state_dict(checkpoint["live"])
     optimiser = make_optimiser(config, policy)
     optimiser.load_state_dict(checkpoint["optimiser"])
-    averages = WeightAverages(policy, config)
+    averages = WeightAverages(policy, config, cloning=checkpoint["stage"] == "bc")
     averages.load({key: value for key, value in checkpoint["averages"].items()})
     league = League(config, device)
     if out is not None:
@@ -362,12 +362,14 @@ def run_stage(
         update_steps = envs * ticks * config.segments_per_update
         before = stage.steps
         stage.steps += update_steps
-        win_rate = league.scripted_win_rate()
+        win_rate = league.yardstick_win_rate()
         if stage.name == "bc":
             options = dict(cloning=True)
         else:
             options = dict(
-                teacher_weight=stage.teacher.weight(config, win_rate, league.scripted_games())
+                teacher_weight=stage.teacher.weight(
+                    config, win_rate, league.yardstick_decided_games()
+                )
             )
         every = config.gradient_diagnostics_every
         metrics = update(

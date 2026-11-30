@@ -57,11 +57,12 @@ def make_obs(
         pending=torch.where(
             key_mask, torch.randint(0, JOINT, (*lead, slots), generator=generator), JOINT
         ),
+        field_mask=torch.ones(*lead, fields, dtype=torch.bool),
     )
 
 
 SHIP_NAMES = ("ship", "pos", "heading", "key_mask", "own", "visible", "since_seen", "pending")
-FIELD_NAMES = ("field", "field_pos")
+FIELD_NAMES = ("field", "field_pos", "field_mask")
 
 
 def index_obs(obs, index):
@@ -221,6 +222,35 @@ def test_fields_are_an_unordered_memory_with_no_outputs():
     assert base[2].shape == empty[2].shape == carry.shape
     assert torch.isfinite(empty[0]).all() and torch.isfinite(empty[1]).all()
     assert not torch.allclose(base[0][live], empty[0][live], atol=1e-4)
+
+
+def test_masked_fields_are_absent_fields():
+    """Catches a masked field slot that is still attended: masking slots gives the outputs of
+    the observation without them, whatever their contents, and masking every slot gives the
+    outputs with no field slots (the game token keeps every query's softmax defined)."""
+    envs, slots, count = 3, 6, 5
+    policy = make_policy()
+    obs = make_obs((envs,), slots, fields=count)
+    kept = torch.tensor([0, 2, 3])
+    masked = SimpleNamespace(**vars(obs))
+    masked.field_mask = torch.zeros(envs, count, dtype=torch.bool)
+    masked.field_mask[:, kept] = True
+    masked.field = obs.field.clone()
+    masked.field[:, [1, 4]] = 1e3  # contents of masked slots are never read
+    without = select(obs, FIELD_NAMES, kept)
+    every_masked = SimpleNamespace(**vars(obs))
+    every_masked.field_mask = torch.zeros(envs, count, dtype=torch.bool)
+    none = select(obs, FIELD_NAMES, torch.arange(0))
+    carry = torch.randn(policy.initial_carry(envs, slots, "cpu").shape)
+    with torch.no_grad():
+        first, second = policy.step(masked, carry), policy.step(without, carry)
+        third, fourth = policy.step(every_masked, carry), policy.step(none, carry)
+    live = obs.key_mask
+    for a, b in ((first, second), (third, fourth)):
+        assert torch.isfinite(a[0]).all()
+        assert torch.allclose(a[0][live], b[0][live], atol=1e-5)
+        assert torch.allclose(a[1][live], b[1][live], atol=1e-5)
+        assert torch.allclose(a[2], b[2], atol=1e-5)
 
 
 def test_attention_reads_only_relative_positions():
@@ -603,7 +633,7 @@ def test_backward_reaches_every_parameter_and_no_masked_row():
         assert torch.isfinite(grad).all()
         assert grad[~obs.key_mask].abs().max() == 0, f"a masked row's {name} has a gradient"
         assert grad[obs.key_mask].abs().sum() > 0
-    for name in FIELD_NAMES:
+    for name in ("field", "field_pos"):
         grad = getattr(obs, name).grad
         assert torch.isfinite(grad).all() and grad.abs().sum() > 0
     # The carry (state and buffer) of a row masked at tick 0 is cut by keep = 0.

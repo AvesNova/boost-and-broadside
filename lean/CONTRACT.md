@@ -23,7 +23,7 @@ LEVEL_NAMES = ("damage", "kill_death", "objective_progress", "objective", "outco
 OWN_LEVEL_NAMES = ("damage", "kill_death")  # each ship's own; the rest are team-wide
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
 level_names(objective_levels)  # -> the levels that train: all five, or without the objectives
-SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 21 scalars + 4 flags + type one-hot; 9; 2
+SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 25 scalars + 4 flags + type one-hot; 10; 2
 GLOBAL_COLUMNS  # the game token's row: zone x, y, radius; next zone x, y, radius; stage time left; own, enemy alive
 BULLET_SLOTS = 12  # also every bullet's life in ticks: the ring (slot tick mod 12) is its clock
 GHOST, REAL, CONTACTED = 0, 1, 2  # State.bullet_state
@@ -77,10 +77,11 @@ the pair), `boundary_damage (E, N)`, `shield_restored (E, N)`.
 | `ship` | `(E, N, SHIP_FEATURES)` | scaled scalars and flags (no position) |
 | `pos`, `heading` | `(E, N, 2)`, `(E, N)` | metres, arena centre at 0; radians |
 | `key_mask`, `own` | `(E, N)` bool | row may be attended (exists, alive); rows this view controls |
-| `globals` | `(E, GLOBAL_FEATURES)` | `GLOBAL_COLUMNS` (2026-11-28): the zone now and at its stage's end (centre x, y, radius over 1,000 m), seconds to the stage's end over 60 s, the alive fractions |
-| `field`, `field_pos` | `(E, F, FIELD_FEATURES)`, `(E, F, 2)` | F may be 0 |
+| `globals` | `(E, GLOBAL_FEATURES)` | `GLOBAL_COLUMNS` (2026-11-28): the zone now and at its stage's end (centre x, y, radius over 1,000 m), seconds to the stage's end over 60 s, ln of the own and enemy alive counts (enemies not seen dead) and ln of their ratio |
+| `field`, `field_pos` | `(E, F, FIELD_FEATURES)`, `(E, F, 2)` | F may be 0; zero on a slot not in use |
 | `visible`, `since_seen` | `(E, N)` | seen this tick; symlog seconds since seen |
 | `pending` | `(E, N)` long | own living ships' joint pending action, else `NO_PENDING` |
+| `field_mask` | `(E, F)` bool | the field slot is in use this episode (the model attends only these) |
 
 ## `lean/game`
 
