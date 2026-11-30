@@ -47,6 +47,13 @@ the config (LearnConfig, ModelConfig, GameConfig, seed, commit, stage, plan). Wi
 credentials or network it falls back to offline; a W&B failure never stops training. Without
 `--out` W&B is off.
 
+Sizes: `--team-size N` plays every game NvN (16 is 16v16, 64 is 64v64; the default is
+LearnConfig's 4). `--auto-size` lays the update out for the machine's memory from a probe
+(lean.learn.autosize): fewer environments at once with more segments an update (the same
+environment ticks and views), and the micro-batch; the update, and every hyperparameter
+defined on it, is unchanged. Each update's line has `steps_per_second` and the peak memory
+(`peak_allocated_gib` on a GPU, `peak_resident_gib` on the CPU).
+
 `--seed` fixes the initial weights, the scenario draws and the data order. The explicit
 generator (scenario draws, sampling, data order) is seeded `--seed` + GENERATOR_SEED_OFFSET and
 torch's default generators (initial weights; compiled, the rollout's draws) `--seed`, so the
@@ -75,6 +82,7 @@ from lean.learn import (
     RolloutStore,
     TeacherTerm,
     WeightAverages,
+    autosize,
     collect,
     load_checkpoint,
     make_optimiser,
@@ -332,6 +340,7 @@ def run_stage(
     envs = stage.state.exists.shape[0]
     previous_dealt = league.dealt.tolist()
     peak_so_far = 0.0
+    host_memory = autosize.Memory(device)
     while stage.index < stage.updates:
         index = stage.index
         began = time.perf_counter()
@@ -419,6 +428,9 @@ def run_stage(
             peak = peak_so_far  # the run's peak so far (as before), the update's below
             metrics["perf/peak_allocated_update_gib"] = update_peak
             memory = f" peak_allocated_gib {peak:.2f}"
+        else:  # the process's peak resident set so far (the whole run's: never reset)
+            metrics["perf/peak_resident_gib"] = host_memory.peak() / 2**30
+            memory = f" peak_resident_gib {metrics['perf/peak_resident_gib']:.2f}"
         print(
             f"{stage.name} update {index} steps {stage.steps} scripted_win_rate {win_rate:.3f} "
             f"league_members {league.present_count()} snapshots {league.snapshots} "
@@ -687,6 +699,26 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--micro-batch-views",
+        type=int,
+        default=None,
+        help="views a micro-batch (LearnConfig.micro_batch_views; with --auto-size the largest)",
+    )
+    parser.add_argument(
+        "--auto-size",
+        action="store_true",
+        help=(
+            "choose the environments run at once (--envs x --segments-per-update stays the "
+            "update) and the micro-batch from a memory probe (lean.learn.autosize)"
+        ),
+    )
+    parser.add_argument(
+        "--memory-fraction",
+        type=float,
+        default=0.8,
+        help="--auto-size: the share of the device's free memory a layout may be predicted to use",
+    )
+    parser.add_argument(
         "--league-spare-slots",
         type=int,
         default=None,
@@ -792,9 +824,26 @@ def main() -> None:
                 team_size_minimum=arguments.team_size,
                 team_size_maximum=arguments.team_size,
             )
+        if arguments.micro_batch_views is not None:
+            config = dataclasses.replace(config, micro_batch_views=arguments.micro_batch_views)
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
+        if arguments.auto_size:
+            # The same update (envs x segments x ticks, the same views) laid out for this
+            # machine's memory; kept in the checkpoint's LearnConfig and plan, so a resume
+            # does not probe again. Before the run's seeding: the probe's draws are its own.
+            if arguments.start is not None:
+                probed = load_checkpoint(arguments.start, device)["model_config"]
+            else:
+                probed = model.ModelConfig.for_arena(
+                    game_config.arena_radius, value_level_names=config.level_names
+                )
+            layout = autosize.choose(
+                config, game_config, probed, envs, device, arguments.memory_fraction
+            )
+            print("\n".join(layout.lines()), flush=True)
+            config, envs = layout.apply(config), layout.environments
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
         plan = dict(
