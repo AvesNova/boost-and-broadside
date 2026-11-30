@@ -51,10 +51,9 @@ credentials or network it falls back to offline; a W&B failure never stops train
 
 Sizes: `--team-size N` plays every game NvN (16 is 16v16, 64 is 64v64; the default is
 LearnConfig's 4). Above 4 it prints a warning: the value supports, the reward scales and the
-heads' priors were measured at 4v4 and are not rescaled with the team size (not a simple
-function of it: the returns' spread follows the fights, not the count). `--auto-size` lays
-the update out for the machine's memory from a probe
-(lean.learn.autosize): fewer environments at once with more segments an update (the same
+heads' priors were measured at 4v4 and are not rescaled with the team size (no measured
+rule ties them to it). `--auto-size` lays the update out for the machine's memory from a
+probe (lean.learn.autosize): fewer environments at once with more segments an update (the same
 environment ticks and views), and the micro-batch; the update, and every hyperparameter
 defined on it, is unchanged. It probes the model the run trains (fresh with `--settings` and
 `--recurrence`, `--start`'s or the `--exploit` target's); data-parallel, the main process
