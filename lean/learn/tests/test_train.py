@@ -398,14 +398,19 @@ def test_a_settings_file_changes_the_configs_and_the_plan_keeps_it(monkeypatch, 
     plan a resume reads; an unknown field is refused."""
     settings = tmp_path / "settings.json"
     settings.write_text(
-        json.dumps({"learn": {"entropy_coefficient": 0.01}, "game": {"field_count": 4}})
+        json.dumps(
+            {
+                "learn": {"entropy_coefficient": 0.01},
+                "game": {"field_count": 4, "field_count_minimum": 4},
+            }
+        )
     )
     out = tmp_path / "run"
     run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(out))
     final = load_checkpoint(out / "bc.pt", "cpu")
     assert final["learn_config"]["entropy_coefficient"] == 0.01
     checkpoint = load_checkpoint(train.latest_checkpoint(out), "cpu")
-    assert checkpoint["plan"]["settings"]["game"] == {"field_count": 4}
+    assert checkpoint["plan"]["settings"]["game"] == {"field_count": 4, "field_count_minimum": 4}
     assert checkpoint["game_state"].fields.shape[2] == 4
     with pytest.raises(SystemExit):
         run(monkeypatch, "--resume", str(out), "--settings", str(settings))

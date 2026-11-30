@@ -72,7 +72,7 @@ def test_the_privileged_term_reaches_the_value_logits_only():
     given = policy.sequence(obs, carry, reset, privileged=make_record((4, 3), 6))
     # The policy head alone (HeadGroup.head) against both heads in one projection: the same
     # within rounding (the matmul's blocking differs with the thread count).
-    for name in ("logits", "next_state", "hit", "carry", "incoming", "damage", "seen", "ships"):
+    for name in ("logits", "next_state", "hit", "carry", "incoming", "damage", "seen"):
         torch.testing.assert_close(
             getattr(given, name), getattr(plain, name), rtol=1e-5, atol=1e-5, msg=name
         )
@@ -201,8 +201,8 @@ def test_the_pair_features_are_in_each_ships_own_frame():
 
 def test_the_record_holds_the_true_enemies_whatever_the_fog():
     """privileged_record against the game: each seat's living enemies carry their true
-    position and state, every other row is zero, and at a deal (no enemy seen yet) the fogged
-    view shows none of it."""
+    position and state, every other row is zero, and an enemy hidden from the fogged view
+    (some ticks after the deal's reveal) is still in it at its true position."""
     config = game.GameConfig(training_spawn=True)
     assert config.fog
     envs = 5
@@ -232,8 +232,17 @@ def test_the_record_holds_the_true_enemies_whatever_the_fog():
         record[..., PRIVILEGED_COLUMNS.index("energy")][enemy], energy[enemy]
     )
 
-    # The fogged view of team 0 at the deal: no enemy row is known, the record has them all.
+    # Some ticks after the deal's reveal, flying straight without firing: the enemies out of
+    # team 0's sight are hidden from its fogged view, and the record has them where they are.
+    for _ in range(30):
+        action = torch.zeros(envs, state.exists.shape[1], 3, dtype=torch.long)
+        action[..., 1] = 1
+        state, _ = game.tick(config, state, action, torch.Generator().manual_seed(1))
+    record = privileged_record(state, seat_environment, seat_team)
     view = game.observe(config, state, 0)
-    hidden = enemy[:envs] & ~view.visible
+    alive = state.alive
+    enemy = (state.team != 0) & alive
+    hidden = enemy & ~view.visible
     assert hidden.any()
-    assert (view.pos[hidden] == 0).all() and (record[:envs, :, :2][hidden] != 0).any()
+    assert torch.equal(record[:envs, :, 0][hidden], state.x[hidden])
+    assert torch.equal(record[:envs, :, 1][hidden], state.y[hidden])

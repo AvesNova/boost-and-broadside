@@ -31,7 +31,8 @@ def setting(privileged: bool = True, envs: int = 4, **model_fields):
     )
     if privileged:
         with torch.no_grad():
-            policy.privileged_encoder.output.weight.normal_(std=0.1)
+            policy.privileged_encoder.output.weight.normal_(std=0.3)
+            policy.privileged_encoder.output.bias.normal_(std=0.3)
     return config, game_config, policy, opponent, state, carry, generator
 
 
