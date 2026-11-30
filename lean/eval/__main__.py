@@ -21,8 +21,9 @@ against the first. Games are the core game (`GameConfig()`, the standard spawn),
 changed by the game options on top; the stored games of the same conditions are reused. `styles`
 prints each agent's style over its stored games (lean.eval.style; the store's `styles` view).
 `ladder` rates the agents on one ladder per team size (n against n for each of --sizes;
-lean.eval.ladder): the yardstick at 1000, games chosen by expected information until every
-standard error is within --target-elo Elo; prints each table and writes DIR/ladder-NvN.csv.
+lean.eval.ladder): the anchor (--anchor; default the yardstick) at 1000, games chosen by
+expected information until every standard error is within --target-elo Elo; prints each table
+and writes DIR/ladder-NvN.csv.
 `ratio` fits A's score against ln(B's ships / A's ships) over every stored size pairing of
 A against B (the crossover's matches among them) and prints the break-even ratio (B's ships
 per ship of A) with its 95% interval.
@@ -223,10 +224,11 @@ def main() -> None:
         def log(line):
             print(f"  {line}", file=sys.stderr, flush=True)
 
+        anchor = parse_agent(arguments.anchor, store) if arguments.anchor else None
         for size in arguments.sizes or [4]:
             ladder = Ladder(
-                evaluator, members, size, target_elo=arguments.target_elo, lot=arguments.lot,
-                log=log,
+                evaluator, members, size, anchor=anchor, target_elo=arguments.target_elo,
+                lot=arguments.lot, log=log,
             )  # fmt: skip
             size_started = time.perf_counter()
             rows = ladder.run(budget=arguments.budget, seconds=arguments.seconds)

@@ -33,7 +33,7 @@ seed bookkeeping between the screen and confirm stages.
     [rating]
     weights = "ema"
     anchor = "yardstick"
-    target_error = 0.02
+    target_elo = 30.0                 # the ladder's target standard error per run, Elo
     sizes = [{ size = 4, budget = 6000 }, { size = 16, budget = 2500 }, { size = 64, budget = 600 }]
 
 An arm's settings are the base's with its own sections' fields on top. A shared-BC arm's BC
@@ -79,7 +79,7 @@ TOP_LEVEL = {
 }
 ARM_KEYS = {"name", "bc", *SECTIONS}
 BUDGET_KEYS = {"bc_updates", "rl_updates", "envs"}
-RATING_KEYS = {"weights", "anchor", "target_error", "sizes", "store", "csv", "include_bc"}
+RATING_KEYS = {"weights", "anchor", "target_elo", "sizes", "store", "csv", "include_bc"}
 LEDGER_NAME = "seed-ledger.json"
 REQUIRED_SIZES = (4, 16, 64)
 DEFAULT_SIZES = (
@@ -114,7 +114,7 @@ class RatingSize:
 class Rating:
     weights: str
     anchor: str
-    target_error: float
+    target_elo: float
     sizes: tuple[RatingSize, ...]
     store: Path
     csv: Path
@@ -328,13 +328,13 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
             f"rating.sizes: must include {list(REQUIRED_SIZES)} a side (the sizes every "
             f"experiment is rated at); missing {missing_sizes}"
         )
-    target_error = rating_table.get("target_error", 0.02)
-    if not isinstance(target_error, (int, float)) or target_error <= 0:
-        raise SpecError("rating.target_error: a positive number")
+    target_elo = rating_table.get("target_elo", 30.0)
+    if not isinstance(target_elo, (int, float)) or isinstance(target_elo, bool) or target_elo <= 0:
+        raise SpecError("rating.target_elo: a positive number (Elo)")
     rating = Rating(
         weights=weights,
         anchor=rating_table.get("anchor", "yardstick"),
-        target_error=float(target_error),
+        target_elo=float(target_elo),
         sizes=tuple(sizes),
         store=resolve(root, rating_table.get("store", "ratings/games.sqlite")),
         csv=resolve(root, rating_table.get("csv", "ratings/ratings.csv")),

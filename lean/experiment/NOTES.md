@@ -16,7 +16,7 @@ screen and a confirmation on fresh seeds (only confirmation data is reported).
 
 Launch the runner itself in the slice: `systemd-run --user --scope --slice=bnb.slice uv run
 --no-sync python -m lean.experiment run SPEC`. Each GPU job (a lean.train run, a lean.eval
-round robin) takes the GPU lock (flock on data/gpu.lock, the lock `flock data/gpu.lock CMD`
+ladder) takes the GPU lock (flock on data/gpu.lock, the lock `flock data/gpu.lock CMD`
 takes; the job inherits it) and runs in its own scope in bnb.slice. SIGTERM to the runner is
 passed on to the job (lean.train stops after its update with a checkpoint); `run` again
 resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-confirm.toml`.
@@ -42,8 +42,9 @@ resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-co
   started confirm takes no added seeds), and a commit other than the experiment's earlier
   runs' (`--allow-mixed-commits` overrides). The manifest also records the seeds, baseline,
   primary comparison and (a confirm) the number of arms its screen specs screened. The rating:
-  per size an adaptive round robin (lean.eval play --target-error --budget --settings) of the
-  anchor and every RL run's final weights in one store, in the spec's game (the base's game
+  per size a ladder (lean.eval ladder --target-elo --budget --anchor --settings: games chosen
+  by expected information, networks of any architectures) of the anchor and every RL run's
+  final weights in one store, in the spec's game (the base's game
   section, standard spawn; `<root>/ratings/settings.json`), then `<root>/ratings/ratings.csv` (agent, size, rating,
   se; agents by run label) from lean.eval's Bradley-Terry fit over those agents.
 - `analysis.py`: from any CSV of agent, size, rating, se (agents by run label or checkpoint;

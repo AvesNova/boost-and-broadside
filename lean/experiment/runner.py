@@ -209,24 +209,29 @@ def rating_game(spec: Spec):
 
 
 def rating_commands(spec: Spec, jobs: list[Job]) -> list[list[str]]:
-    """lean.eval's adaptive round robin per rating size, in the spec's game."""
+    """lean.eval's ladder per rating size (n against n), in the spec's game: games chosen by
+    expected information until every member's standard error is within target_elo or the
+    size's budget is spent; its tables go beside the store (ladder-NvN.csv)."""
     agents = [agent for _, agent in rating_agents(spec, jobs)]
     return [
         [
             "-m",
             "lean.eval",
-            "play",
+            "ladder",
             str(spec.rating.store),
             *agents,
             "--sizes",
             str(entry.size),
-            str(entry.size),
-            "--target-error",
-            str(spec.rating.target_error),
+            "--target-elo",
+            str(spec.rating.target_elo),
             "--budget",
             str(entry.budget),
+            "--anchor",
+            spec.rating.anchor,
             "--settings",
             str(rating_settings_path(spec)),
+            "--out",
+            str(spec.rating.store.parent),
         ]
         for entry in spec.rating.sizes
     ]
@@ -555,7 +560,7 @@ def run(
 def rate_jobs(
     spec: Spec, jobs: list[Job], manifest: Manifest, stop: Stop, launcher, traced: bool
 ) -> int:
-    """The rating's round robins (GPU jobs), then the ratings CSV from the store."""
+    """The rating's ladders (GPU jobs), then the ratings CSV from the store."""
     record = manifest.data.setdefault("rating", dict(attempts=[]))
     write_json(rating_settings_path(spec), {"game": spec.settings(None)["game"]})
     for arguments in rating_commands(spec, jobs):

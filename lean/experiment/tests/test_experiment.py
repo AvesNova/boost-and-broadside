@@ -242,7 +242,7 @@ def test_the_dry_run_prints_the_plan_and_runs_nothing(tmp_path):
         check=True,
     )
     assert "shared-bc/seed2" in result.stdout and "--resume" not in result.stdout
-    assert "lean.eval play" in result.stdout
+    assert "lean.eval ladder" in result.stdout
     assert not (tmp_path / "screen").exists()
 
 

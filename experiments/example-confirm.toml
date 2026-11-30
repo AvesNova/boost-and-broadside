@@ -37,5 +37,5 @@ learn = { gae_lambda = 0.95 }
 [rating]
 weights = "ema"
 anchor = "yardstick"
-target_error = 0.02
+target_elo = 30.0
 sizes = [{ size = 4, budget = 6000 }, { size = 16, budget = 2500 }, { size = 64, budget = 600 }]
