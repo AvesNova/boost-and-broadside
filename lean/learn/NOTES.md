@@ -30,6 +30,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `returns.py`: GAE per level, chaining across segments, advantage scaling and shares, the value
   supports' range monitoring.
 - `training.py`: `update` (both stages), `TeacherTerm`, `make_optimiser`, the losses.
+- `schedule_free.py`: `ScheduleFreeAdamW` (the `optimiser` option, below "Options").
 - `probe.py`: the detached pair probe on the diagnostics pass (`Probe`, `PairProbe`,
   `draw_rows`; below "Pair probe"). `rollout.observed_rows` gives the rows the auxiliary
   losses train.
@@ -282,6 +283,56 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   a checkpoint before the last logged update logs those updates again (a graceful stop leaves
   none).
 
+## Options (llm-options-46, each off by default)
+
+Tested on the CPU only (the quick tier); none has been run on a GPU, compiled, or in a
+training run, and the compile tripwire has not been run on them.
+
+- **Learning-rate decay** (`LearnConfig.learning_rate_decay`, `--learning-rate-decay`):
+  "constant" (the default), "cosine" or "linear". After the warm-up the rate falls from
+  `learning_rate` to `learning_rate_floor` x `learning_rate` (0) at the stage's last Adam step;
+  `update` takes the stage's Adam steps as `total_steps` (lean.train: the stage's planned
+  updates x epochs x minibatches, so `--resume --updates N` restretches the fall). Each stage
+  has its own fall, as its own warm-up.
+- **Schedule-free AdamW** (`LearnConfig.optimiser` "schedule_free_adamw", `--optimiser`;
+  `schedule_free.py`; Defazio et al. 2024, "The Road Less Scheduled"): AdamW on a base
+  sequence z, the gradient taken at y = (1 - momentum) z + momentum x, x the running average
+  of z weighted by the squared largest learning rate so far. `update` puts the policy on y
+  for its steps and back on x at its end, so the rollout, the EMA and uniform averages (now
+  averages of x), the league's snapshots and the checkpoints all hold x; z, x and Adam's
+  second moment are the optimiser's state (three copies of the weights against Adam's two),
+  saved in the checkpoint's optimiser state, and a resume is exact (`test_train.py`). The
+  first minibatch of an update is therefore scored at y, not at the collecting weights x:
+  `policy/kl_first` reads that gap. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
+  (decoupled, applied at y; this optimiser only), Adam's second-moment decay 0.999, the same
+  epsilon, clip, warm-up and learning rate (the decay above applies to it too). A non-finite
+  step is skipped through `found_inf` as with fused Adam, but read on the host (one host
+  read per Adam step; fused Adam has none).
+- **Next-state horizons** (`ModelConfig.next_state_horizons`, `--next-state-horizons 1 4 16
+  32`; lean/model/NOTES.md "Next-state horizons"): the next-state head predicts the change
+  from tick t to tick t + h for every listed h. The rollout makes the longer horizons'
+  targets as it collects (`rollout.HorizonTargets`): `advance` also returns each ship's motion
+  before and after the step and whether it is alive and visible to the seat after it; the
+  target of tick t at horizon h is known at tick t + h - 1 and is stored on that tick, 5
+  float16 columns per longer horizon appended to the `next_state` record, with its rows in a
+  new resident record `horizon_valid` (T, S, N, longer horizons). The loss moves them back to
+  tick t (`rollout.next_state_targets`, a roll over the view's ticks). A row is valid when
+  the seat observed the ship at t, the ship is alive and visible to the seat after tick
+  t + h - 1, and no episode of the seat ended on ticks t to t + h - 1; a horizon that passes
+  the segment's end has no target (the last h - 1 ticks of a 512-tick segment: 6% of the rows
+  at h = 32). The loss: each horizon is nats per column over its own valid rows (its own
+  count, `RolloutStore.counts` columns 4 on), and the `next_state` term is the mean over the
+  horizons, so `next_state_coefficient` is split evenly (0.025 each at four horizons).
+  Measures: `heads/next_state/<column>` for one tick as before, `<column>_<h>` for the
+  others, the same names in the gradient decomposition (`next_state_<column>_<h>`) and the
+  diagnostics pass (`heads/next_state/error/<column>_<h>_<unit>`).
+- **Attention scaled by the key count** (`ModelConfig.attention_scales_with_keys`,
+  `--attention-scales-with-keys`): lean/model/NOTES.md.
+
+The two model options are a fresh model's: a resumed or `--start`ed run keeps its
+checkpoint's ModelConfig. With every option off the checkpoints, the store and the metric
+names are core's; the one-tick loss is the same arithmetic.
+
 ## Numbers (laptop RTX 4070, performance profile, 2,048 x 4 x 128, compiled, bf16, core game)
 
 - Teacher 6 (2026-11-28, `docs/rewrite/sections/teacher-6-progress.md`, the real trainer, 3
@@ -455,6 +506,13 @@ support built once), `test_hit_head.py`, `test_probe.py` (the trained rows are t
 in a fogged rollout, the seen label, the probe reads only its two tokens and the order, its rows
 are the observed pairs with the game's targets and no NaN from masked rows, it fits to a plateau
 below the baseline and a warm start stops sooner, it leaves torch's default generator alone),
+`test_schedule_free.py` (the three sequences against the paper's recurrences written out,
+the weights inside and outside an update, the skipped step, the state a resume needs, a BC
+update that learns), `test_horizons.py` (each horizon's targets and rows against the recorded
+game with and without fog, across episode ends and the segment's end; the store's counts; the
+coefficient split evenly; every horizon measured and trained; a horizon longer than the
+segment; streamed equal to unstreamed), `test_recipe.py` also the two decays; `test_train.py`'s
+exact resume also with every option on,
 `test_rewards.py`, `test_store.py`, `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training

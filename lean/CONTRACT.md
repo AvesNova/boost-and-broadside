@@ -137,6 +137,8 @@ Policy.sequence(obs, carry, reset, position_offset=None) -> Sequence
     # (T, E, N, 2), the ships' trunk tokens (T, E, N, width)
 next_state_target(config, state, next_state, step_out, tick_length, sighted) -> Tensor
     # (E, N, 8): 5 next-state columns, 2 incoming damage columns, the seen label
+    # (ModelConfig.next_state_horizons beyond one tick: the head has 5 columns per horizon and
+    # the learner's record 5 more per longer horizon, lean/model/NOTES.md)
 ```
 
 How a network acts (shared by the learner and the evaluator), `lean/model/agent.py`:

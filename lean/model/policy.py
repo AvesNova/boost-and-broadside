@@ -37,12 +37,39 @@ class NextStateColumn:
     uniform in the column's bin space (lean.model.value.symlog with `knee`, target units; 0
     linear) from `low` to `high`, the measured range, plus the buffer columns beyond each end
     (next_state_centres; lean/model/NOTES.md has the table and the measurements behind the
-    ranges and knees)."""
+    ranges and knees).
+
+    `spread`: ((horizon, range), ...) by rising horizon, the column's measured symmetric range
+    (+-range, target units) of the change over that many ticks; `at` gives the column of any
+    horizon from 1 to the last of them."""
 
     name: str
     knee: float
     low: float
     high: float
+    spread: tuple[tuple[int, float], ...] = ()
+
+    def at(self, horizon: int) -> NextStateColumn:
+        """The column `horizon` ticks ahead, named `<name>_<horizon>` (this column at 1): the
+        range and the knee times range(horizon) / high, range(horizon) interpolated between
+        the two nearest measured horizons on log-log axes (1 tick: `high`)."""
+        if horizon == 1:
+            return self
+        points = ((1, self.high),) + self.spread
+        for (near, near_range), (far, far_range) in zip(points, points[1:], strict=False):
+            if near <= horizon <= far:
+                share = math.log(horizon / near) / math.log(far / near)
+                factor = near_range * (far_range / near_range) ** share / self.high
+                return NextStateColumn(
+                    f"{self.name}_{horizon}",
+                    self.knee * factor,
+                    self.low * factor,
+                    self.high * factor,
+                )
+        raise ValueError(
+            f"{self.name} has no measured range {horizon} ticks ahead (measured: "
+            f"{[point[0] for point in points]})"
+        )
 
 
 # The next-state columns (next_state_target). Measured 2026-11-28 (queue item 15, the core
@@ -63,12 +90,26 @@ class NextStateColumn:
 # 0.0385 (+-0.26), speed -3.37 / 1.83 (-10.1, 3.2), energy -380 / 439 (-672, 686); 1v1's
 # along +-0.52 and across +-0.59 and 16v16's speed -3.58 and energy 455 set four ranges. The
 # buffer columns lie beyond both ends.
+# Each next-state column's symmetric range over SPREAD_HORIZONS ticks (NextStateColumn.spread).
+# PROVISIONAL: the largest |0.1st| or |99.9th| percentile of a 16-environment, 200-tick 4v4
+# trial of docs/rewrite/sections/horizons-46/measure.py (about 12,000 rows per horizon).
+SPREAD_HORIZONS = (2, 4, 8, 16, 32, 64)
+SPREAD = {
+    name: tuple(zip(SPREAD_HORIZONS, ranges, strict=True))
+    for name, ranges in (
+        ("along", (1.46, 5.7, 22.0, 79.0, 259.0, 1091.0)),
+        ("across", (2.25, 9.4, 33.0, 111.0, 392.0, 992.0)),
+        ("heading", (0.093, 0.27, 0.64, 1.47, 2.68, 5.9)),
+        ("speed", (5.5, 10.8, 21.5, 38.0, 61.0, 91.0)),
+        ("energy", (1065.0, 2109.0, 4128.0, 7013.0, 9772.0, 17880.0)),
+    )
+}
 NEXT_STATE_COLUMNS = (
-    NextStateColumn("along", 2.4e-3, -0.53, 0.53),  # metres (until 2026-11-28 +-1.89)
-    NextStateColumn("across", 0.0244, -0.60, 0.60),  # metres (+-1.82)
-    NextStateColumn("heading", 7.7e-5, -0.039, 0.039),  # radians (+-0.100)
-    NextStateColumn("speed", 0.156, -3.6, 3.6),  # metres per second (+-5.39)
-    NextStateColumn("energy", 0.18, -460.0, 460.0),  # store units (+-976, knee 21.8)
+    NextStateColumn("along", 2.4e-3, -0.53, 0.53, SPREAD["along"]),  # metres
+    NextStateColumn("across", 0.0244, -0.60, 0.60, SPREAD["across"]),  # metres
+    NextStateColumn("heading", 7.7e-5, -0.039, 0.039, SPREAD["heading"]),  # radians
+    NextStateColumn("speed", 0.156, -3.6, 3.6, SPREAD["speed"]),  # metres per second
+    NextStateColumn("energy", 0.18, -460.0, 460.0, SPREAD["energy"]),  # store units
 )
 # The bin count of every next-state column (queue item 25: one count per head, 2^n - 1;
 # docs/rewrite/sections/heads-25.md): 63 puts 4 to 5 bins across each column's median |change|
@@ -172,6 +213,10 @@ class ModelConfig:
     next_state_columns: the next-state head's columns (NextStateColumn, next_state_target's
     names), each a categorical over `next_state_bins` bins; next_state_sigma: the HL-Gauss
     targets' standard deviation in bin widths (the geometry and damage columns' too).
+    next_state_horizons: how many ticks ahead the next-state head predicts, rising; the head
+    has every column once per horizon (`next_state_head_columns`: NextStateColumn.at), the
+    change from the tick's state to the state that many ticks later. (1,) (the default): the
+    step's own change only.
     incoming_classes: the incoming-hit head's classes (INCOMING_CLASSES: what hits the ship on
     the step); incoming_class_frequencies: their measured shares, its initial biases (log);
     damage_column: the damage head's support (shield points, on the steps with a hit).
@@ -226,6 +271,7 @@ class ModelConfig:
     attention_scales_with_keys: bool = False
     next_state_columns: tuple[NextStateColumn, ...] = NEXT_STATE_COLUMNS
     next_state_sigma: float = 0.75
+    next_state_horizons: tuple[int, ...] = (1,)
     incoming_classes: tuple[str, ...] = INCOMING_CLASSES
     incoming_class_frequencies: tuple[float, ...] = INCOMING_CLASS_FREQUENCIES
     damage_column: GeometryColumn = DAMAGE_COLUMN
@@ -268,10 +314,33 @@ class ModelConfig:
         return len(self.next_state_columns)
 
     @property
-    def next_state_record_size(self) -> int:
-        """next_state_target's columns: the next-state head's, INCOMING_COLUMNS, then the
-        seen head's label."""
+    def longer_horizons(self) -> tuple[int, ...]:
+        """The next-state horizons beyond one tick."""
+        return tuple(horizon for horizon in self.next_state_horizons if horizon != 1)
+
+    @property
+    def next_state_head_columns(self) -> tuple[NextStateColumn, ...]:
+        """The next-state head's columns: next_state_columns at each horizon, horizon by
+        horizon."""
+        return tuple(
+            column.at(horizon)
+            for horizon in self.next_state_horizons
+            for column in self.next_state_columns
+        )
+
+    @property
+    def next_state_step_record_size(self) -> int:
+        """next_state_target's columns: the next-state columns one tick ahead,
+        INCOMING_COLUMNS, then the seen head's label."""
         return len(self.next_state_columns) + len(INCOMING_COLUMNS) + 1
+
+    @property
+    def next_state_record_size(self) -> int:
+        """The learner's next-state record: next_state_target's columns, then the next-state
+        columns of each longer horizon (lean.learn.rollout.HorizonTargets)."""
+        return self.next_state_step_record_size + len(self.next_state_columns) * len(
+            self.longer_horizons
+        )
 
 
 def draw_position_offset(
@@ -291,11 +360,12 @@ def draw_position_offset(
 def next_state_target(
     config: ModelConfig, state, next_state, step_out, tick_length: float, sighted: Tensor
 ) -> Tensor:
-    """The next-state record, (E, N, next_state_record_size) float32: the next-state head's
-    targets in the columns' units, then INCOMING_COLUMNS (the incoming-hit and damage heads'
-    source: the damage the ship took on the step from real bullets and from collisions, shield
-    points before the shield's clamp; StepOut.bullet_damage and collision_damage summed over
-    the attackers), then the seen head's label (`sighted` (E, N) bool: in a living enemy's
+    """The next-state record of one step, (E, N, next_state_step_record_size) float32: the
+    next-state head's one-tick targets in the columns' units, then INCOMING_COLUMNS (the
+    incoming-hit and damage heads' source: the damage the ship took on the step from real
+    bullets and from collisions, shield points before the shield's clamp;
+    StepOut.bullet_damage and collision_damage summed over the attackers), then the seen
+    head's label (`sighted` (E, N) bool: in a living enemy's
     sight after the step, lean.game.sighted_by_enemy; 1 or 0).
 
     `state` and `next_state` are consecutive lean.contract.State objects, `step_out` the
@@ -310,52 +380,99 @@ def next_state_target(
     for every row alive at the step's start (the step that kills a ship is a hit), and so is
     the seen label.
     """
-    h = tick_length
-    cos, sin = state.heading_cos, state.heading_sin
-    inverse_index = torch.exp(-state.log_index)  # the world velocity is the stored one over n
-    drift_x = next_state.x - state.x - state.velocity_x * inverse_index * h
-    drift_y = next_state.y - state.y - state.velocity_y * inverse_index * h
-    turned = torch.atan2(
-        cos * next_state.heading_sin - sin * next_state.heading_cos,
-        cos * next_state.heading_cos + sin * next_state.heading_sin,
-    )
-    columns = {
-        "along": cos * drift_x + sin * drift_y,
-        "across": cos * drift_y - sin * drift_x,
-        "heading": turned - state.nose_rate * h,
-        "speed": next_state.speed - state.speed,
-        "energy": next_state.energy - state.energy,
-    }
+    change = next_state_change(config, motion_before(state), motion_after(next_state), tick_length)
     incoming = (step_out.bullet_damage.sum(1), step_out.collision_damage.sum(1))
-    return torch.stack(
-        [columns[column.name] for column in config.next_state_columns]
-        + list(incoming)
-        + [sighted.to(state.x.dtype)],
-        -1,
+    return torch.cat(
+        [change, torch.stack(list(incoming) + [sighted.to(state.x.dtype)], -1)], -1
     ).float()
 
 
+# A ship's motion at a tick's start (motion_before) and after a step (motion_after): what
+# next_state_change reads. The velocity is the world velocity.
+MOTION_BEFORE = (
+    "x",
+    "y",
+    "heading_cos",
+    "heading_sin",
+    "speed",
+    "energy",
+    "velocity_x",
+    "velocity_y",
+    "nose_rate",
+)
+MOTION_AFTER = MOTION_BEFORE[:6]
+
+
+def motion_before(state) -> Tensor:
+    """(E, N, len(MOTION_BEFORE)) float32 of a lean.contract.State."""
+    inverse_index = torch.exp(-state.log_index)  # the world velocity is the stored one over n
+    return torch.stack(
+        [
+            state.x,
+            state.y,
+            state.heading_cos,
+            state.heading_sin,
+            state.speed,
+            state.energy,
+            state.velocity_x * inverse_index,
+            state.velocity_y * inverse_index,
+            state.nose_rate,
+        ],
+        -1,
+    )
+
+
+def motion_after(state) -> Tensor:
+    """(E, N, len(MOTION_AFTER)) float32 of a lean.contract.State."""
+    return torch.stack([getattr(state, name) for name in MOTION_AFTER], -1)
+
+
+def next_state_change(config: ModelConfig, before: Tensor, after: Tensor, seconds: float) -> Tensor:
+    """The next-state columns, (..., NEXT_STATE) in the columns' units, of ships whose motion
+    was `before` (..., len(MOTION_BEFORE)) and is `after` (..., len(MOTION_AFTER)) `seconds`
+    later (next_state_target's columns: one tick apart there, a horizon's ticks apart for the
+    longer horizons)."""
+    x, y, cos, sin, speed, energy, velocity_x, velocity_y, nose_rate = before.unbind(-1)
+    next_x, next_y, next_cos, next_sin, next_speed, next_energy = after.unbind(-1)
+    drift_x = next_x - x - velocity_x * seconds
+    drift_y = next_y - y - velocity_y * seconds
+    turned = torch.atan2(cos * next_sin - sin * next_cos, cos * next_cos + sin * next_sin)
+    columns = {
+        "along": cos * drift_x + sin * drift_y,
+        "across": cos * drift_y - sin * drift_x,
+        "heading": turned - nose_rate * seconds,
+        "speed": next_speed - speed,
+        "energy": next_energy - energy,
+    }
+    return torch.stack([columns[column.name] for column in config.next_state_columns], -1)
+
+
 def next_state_knees(config: ModelConfig, device=None) -> Tensor:
-    """The next-state columns' knees, (NEXT_STATE,) float32 in target units (0 linear)."""
+    """The next-state head columns' knees, (HORIZONS x NEXT_STATE,) float32 in target units
+    (0 linear)."""
     return torch.tensor(
-        [column.knee for column in config.next_state_columns], dtype=torch.float32, device=device
+        [column.knee for column in config.next_state_head_columns],
+        dtype=torch.float32,
+        device=device,
     )
 
 
 def next_state_centres(config: ModelConfig, device=None) -> Tensor:
-    """The next-state bins' centres, (NEXT_STATE, BINS) float32, in each column's bin space:
-    the column's measured range plus the buffer columns at each end
+    """The next-state bins' centres, (HORIZONS x NEXT_STATE, BINS) float32, in each head
+    column's bin space: the column's measured range plus the buffer columns at each end
     (lean.model.value.buffered_centres)."""
-    low = torch.tensor([column.low for column in config.next_state_columns], dtype=torch.float32)
-    high = torch.tensor([column.high for column in config.next_state_columns], dtype=torch.float32)
+    columns = config.next_state_head_columns
+    low = torch.tensor([column.low for column in columns], dtype=torch.float32)
+    high = torch.tensor([column.high for column in columns], dtype=torch.float32)
     return buffered_centres(low, high, next_state_knees(config), config.next_state_bins).to(device)
 
 
 def next_state_distribution(
     config: ModelConfig, target: Tensor, centres: Tensor | None = None, knees: Tensor | None = None
 ) -> Tensor:
-    """HL-Gauss target probabilities of next_state_target's columns: target (..., NEXT_STATE)
-    in target units to (..., NEXT_STATE, BINS), each column in its own bin space. `centres`
+    """HL-Gauss target probabilities of the next-state head's columns: target (..., HORIZONS
+    x NEXT_STATE) in target units to (..., HORIZONS x NEXT_STATE, BINS), each column in its
+    own bin space. `centres`
     and `knees` the support already on the device (Policy's buffers), else built here."""
     return hl_gauss_targets(
         target,
@@ -372,8 +489,9 @@ def next_state_cross_entropy(
     centres: Tensor | None = None,
     knees: Tensor | None = None,
 ) -> Tensor:
-    """The next-state head's cross-entropy in nats per column, (..., NEXT_STATE): logits
-    (..., NEXT_STATE, BINS) against the HL-Gauss distribution of target (..., NEXT_STATE)."""
+    """The next-state head's cross-entropy in nats per column, (..., HORIZONS x NEXT_STATE):
+    logits (..., HORIZONS x NEXT_STATE, BINS) against the HL-Gauss distribution of target
+    (..., HORIZONS x NEXT_STATE)."""
     distribution = next_state_distribution(config, target, centres, knees)
     return -(distribution * torch.log_softmax(logits.float(), -1)).sum(-1)
 
@@ -616,6 +734,9 @@ class Policy(nn.Module):
             raise ValueError("width must be a multiple of heads")
         if 2 * config.rotary_pairs > config.width // config.heads:
             raise ValueError("the rotary pairs do not fit in one attention head")
+        horizons = config.next_state_horizons
+        if not horizons or horizons[0] < 1 or list(horizons) != sorted(set(horizons)):
+            raise ValueError(f"next_state_horizons {horizons} are not rising ticks from 1 up")
         self.config = config
         self.position_code = make_position_code(config)
         self.rotary = Rotary(config)
@@ -636,7 +757,7 @@ class Policy(nn.Module):
         # The learner's auxiliary heads, one group: next state (a categorical per column), hit
         # (the shooter's), incoming hit and damage (the target's), seen (in an enemy's sight).
         auxiliary = (
-            config.next_state_size * config.next_state_bins,
+            len(config.next_state_head_columns) * config.next_state_bins,
             config.hit_classes,
             len(config.incoming_classes),
             config.damage_column.bins,
@@ -680,9 +801,9 @@ class Policy(nn.Module):
         config = self.config
         with torch.no_grad():
             next_bias = self.auxiliary_heads.lasts[0].bias.view(
-                config.next_state_size, config.next_state_bins
+                len(config.next_state_head_columns), config.next_state_bins
             )
-            for index, column in enumerate(config.next_state_columns):
+            for index, column in enumerate(config.next_state_head_columns):
                 prior = log_prior(
                     f"next_state/{column.name}",
                     config.next_state_bins,
@@ -742,8 +863,9 @@ class Policy(nn.Module):
         0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
         (E, 2) or (T, E, 2) metres.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
-        BINS), next-state logits (T, E, N, NEXT_STATE, BINS) (a categorical per column of
-        next_state_target, over the bins of next_state_centres), hit logits (T, E, N,
+        BINS), next-state logits (T, E, N, HORIZONS x NEXT_STATE, BINS) (a categorical per
+        column of ModelConfig.next_state_head_columns, over the bins of next_state_centres),
+        hit logits (T, E, N,
         HIT_CLASSES) (the outcome of the bullet each ship emits on that tick), the carry
         after the last tick; the incoming-hit logits (T, E, N, incoming classes) and the damage
         logits (T, E, N, damage bins) (what hits the ship on this tick's step, and its
@@ -841,7 +963,11 @@ class Policy(nn.Module):
                 self.auxiliary_heads(ships)
             )
             next_state = next_state.view(
-                ticks, envs, slots, self.config.next_state_size, self.config.next_state_bins
+                ticks,
+                envs,
+                slots,
+                len(self.config.next_state_head_columns),
+                self.config.next_state_bins,
             )
         return Sequence(
             logits,

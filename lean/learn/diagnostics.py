@@ -409,17 +409,31 @@ def damage_errors(policy, logits: Tensor, target: Tensor, hit: Tensor) -> dict:
     return out
 
 
-def next_state_errors(policy, logits: Tensor, target: Tensor, valid: Tensor, count) -> dict:
-    """The next-state head's mean |decoded - target| per column over `valid` rows (sums over
-    the minibatch's `count`), and the zero-change baseline (mean |target|: the target is a
-    change against dead reckoning, so 0 is the do-nothing predictor)."""
-    decoded = decode_value(logits.float(), policy.next_state_centres, policy.next_state_knees)
+def next_state_errors(
+    policy, logits: Tensor, target: Tensor, valid: Tensor, count, horizon_index: int = 0
+) -> dict:
+    """The next-state head's mean |decoded - target| per column of one horizon (the
+    `horizon_index`-th of ModelConfig.next_state_horizons; logits and target hold every
+    horizon's columns) over `valid` rows (sums over the minibatch's `count`), and the
+    zero-change baseline (mean |target|: the target is a change against dead reckoning, so 0
+    is the do-nothing predictor). The names are the head columns' (`<column>_<horizon>`
+    beyond one tick) with the column's unit."""
+    config = policy.config
+    size = config.next_state_size
+    columns = slice(horizon_index * size, (horizon_index + 1) * size)
+    decoded = decode_value(
+        logits[..., columns, :].float(),
+        policy.next_state_centres[columns],
+        policy.next_state_knees[columns],
+    )
+    target = target[..., columns]
     error = masked_mean_vector((decoded - target).abs(), valid, count)
     baseline = masked_mean_vector(target.abs(), valid, count)
     out = {}
-    for index, column in enumerate(policy.config.next_state_columns):
+    names = config.next_state_head_columns[columns]
+    for index, column in enumerate(config.next_state_columns):
         unit, scale = NEXT_STATE_UNITS.get(column.name, ("", 1.0))
-        suffix = f"{column.name}_{unit}" if unit else column.name
+        suffix = f"{names[index].name}_{unit}" if unit else names[index].name
         out[f"heads/next_state/error/{suffix}"] = error[index] * scale
         out[f"heads/next_state/baseline/{suffix}"] = baseline[index] * scale
     return out

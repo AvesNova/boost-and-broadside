@@ -33,6 +33,7 @@ from lean.model.agent import (
     seat_view,
     select_environments,
 )
+from lean.model.policy import MOTION_BEFORE, motion_after, motion_before, next_state_change
 from lean.model.value import decode_value
 from lean.scripted import ScriptedConfig
 
@@ -175,9 +176,12 @@ class Rollout:
     reset: (T, S) the seat's environment was re-dealt just before this tick.
     position_offset: (T, S, 2).
     next_state: (T, S, N, record size) lean.model.next_state_target of the game step (the
-    next-state columns, the incoming damage by kind and the seen label);
+    next-state columns, the incoming damage by kind and the seen label), then the next-state
+    columns of each longer horizon (HorizonTargets: on the tick the horizon ends);
     next_valid: (T, S, N) that row is a target (observed now, alive and visible to the seat
     after the step, and the episode did not end on the tick).
+    horizon_valid: (T, S, N, longer horizons) the same for each longer horizon's columns, on
+    the tick the horizon ends (HorizonTargets); None when the model has no longer horizon.
     observed: (T, S, N) bool, the rows the seat sees (its living ships and the visible living
     enemies, observed_rows): the rows the next-state, hit, incoming-hit and damage
     losses train (author 2026-11-28; hidden enemies masked).
@@ -216,6 +220,7 @@ class Rollout:
     position_offset: Tensor | None
     next_state: Tensor | None
     next_valid: Tensor | None
+    horizon_valid: Tensor | None
     observed: Tensor | None
     geometry: Tensor | None
     fallen: Tensor | None
@@ -245,11 +250,77 @@ class Rollout:
         "position_offset",
         "next_state",
         "next_valid",
+        "horizon_valid",
         "observed",
         "geometry",
         "fallen",
         "deal_row",
     )
+
+
+class HorizonTargets:
+    """The next-state targets of the horizons beyond one tick (ModelConfig.longer_horizons),
+    made while a segment is collected. A target of tick t at horizon h is the change from
+    the state at t to the state h ticks later (lean.model.policy.next_state_change), known
+    once tick t + h - 1 has stepped; it is recorded on that tick, and next_state_targets
+    moves it back to t. A row is valid when the seat observed the ship at t, the ship is
+    alive and visible to the seat after tick t + h - 1, no episode of the seat ended on ticks
+    t to t + h - 1 and t is in the segment: a horizon passing the segment's end has no target.
+    """
+
+    def __init__(self, model, tick_length: float, seats: int, device):
+        self.model, self.tick_length = model, tick_length
+        self.before, self.observed = [], []  # the last ticks' records, the newest last
+        # Each seat's ticks since the segment's start or its last episode end.
+        self.quiet = torch.zeros(seats, dtype=torch.long, device=device)
+
+    def extend(self, records: dict) -> None:
+        """One tick's records (advance's): takes "motion" and "present_after" out, appends the
+        longer horizons' columns to "next_state" and adds "horizon_valid"."""
+        motion, present = records.pop("motion"), records.pop("present_after")
+        horizons = self.model.longer_horizons
+        split = len(MOTION_BEFORE)
+        self.before = (self.before + [motion[..., :split]])[-horizons[-1] :]
+        self.observed = (self.observed + [records["observed"]])[-horizons[-1] :]
+        self.quiet = torch.where(records["done"], 0, self.quiet + 1)
+        changes, valids = [], []
+        for horizon in horizons:
+            if horizon > len(self.before):
+                changes.append(motion.new_zeros(motion.shape[:-1] + (self.model.next_state_size,)))
+                valids.append(torch.zeros_like(present))
+                continue
+            valid = self.observed[-horizon] & present & (self.quiet >= horizon)[:, None]
+            change = next_state_change(
+                self.model, self.before[-horizon], motion[..., split:], horizon * self.tick_length
+            )
+            changes.append(torch.where(valid[..., None], change, 0.0))
+            valids.append(valid)
+        records["next_state"] = torch.cat([records["next_state"], *changes], -1)
+        records["horizon_valid"] = torch.stack(valids, -1)
+
+
+def next_state_targets(
+    model, record: Tensor, next_valid: Tensor, horizon_valid: Tensor | None
+) -> tuple[Tensor, Tensor]:
+    """The next-state head's targets (T, ..., N, HORIZONS x NEXT_STATE), in the order of
+    ModelConfig.next_state_head_columns, and their rows (T, ..., N, HORIZONS) bool, from whole
+    segments of the record (T, ..., N, record size), next_valid (T, ..., N) and horizon_valid
+    (T, ..., N, longer horizons; None without one): the one-tick columns as recorded, each
+    longer horizon's moved back from the tick its horizon ended (HorizonTargets) to its own."""
+    size = model.next_state_size
+    start = model.next_state_step_record_size
+    targets, valids = [], []
+    for horizon in model.next_state_horizons:
+        if horizon == 1:
+            targets.append(record[..., :size])
+            valids.append(next_valid)
+            continue
+        position = len(valids) - (model.next_state_horizons[0] == 1)
+        columns = record[..., start + position * size : start + (position + 1) * size]
+        # Rolled rows that wrap around are a segment's first horizon - 1 ticks: never valid.
+        targets.append(torch.roll(columns, 1 - horizon, 0))
+        valids.append(torch.roll(horizon_valid[..., position], 1 - horizon, 0))
+    return torch.cat(targets, -1), torch.stack(valids, -1)
 
 
 def observed_rows(observation) -> Tensor:
@@ -797,7 +868,9 @@ def advance(
     every ship's action, the game step, rewards, the tick's bullet outcomes for the hit labels
     (hit_outcomes_by_age), the league tallies, then the re-deal of finished environments.
     Returns (state, carry, this tick's records by Rollout field name, "hit_outcome" and
-    "game": lean.learn.diagnostics.tick_game_sums)."""
+    "game": lean.learn.diagnostics.tick_game_sums; with a longer next-state horizon also
+    HorizonTargets' inputs: "motion", each ship's motion before and after the step, and
+    "present_after", alive and visible to the seat after it)."""
     envs, slots = state.exists.shape
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
@@ -848,6 +921,13 @@ def advance(
             torch.arange(envs, device=learner_ship.device) < self_play,
         ),
     }
+    if policy.config.longer_horizons:
+        records["motion"] = torch.cat(
+            [motion_before(state), motion_after(next_state)], -1
+        ).index_select(0, seat_environment)
+        records["present_after"] = (
+            next_state.alive.index_select(0, seat_environment) & visible_after
+        )
     if opponent.league is not None:
         result = step_out.result[self_play:]
         opponent.league.record(
@@ -952,6 +1032,11 @@ def collect(
     hit_outcomes = []  # each tick's hit_outcomes_by_age, assembled at the segment's end
     game_sums = []  # each tick's tick_game_sums, summed at the segment's end
     seat_environment, _ = seats(carry.learner_team, self_play)
+    horizon_targets = None
+    if policy.config.longer_horizons:
+        horizon_targets = HorizonTargets(
+            policy.config, game_config.tick_length, seat_environment.shape[0], device
+        )
 
     for index in range(ticks):
         decision = act_part(config, game_config, policy, opponent, state, carry, generator, support)
@@ -981,6 +1066,8 @@ def collect(
         )
         hit_outcomes.append(tick_records.pop("hit_outcome"))
         game_sums.append(tick_records.pop("game"))
+        if horizon_targets is not None:
+            horizon_targets.extend(tick_records)
         tick_records = {
             "observation": decision.observation,
             "action": decision.joint,

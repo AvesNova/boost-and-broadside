@@ -14,6 +14,7 @@ from lean.model.policy import (
     Spatial,
     field_heading,
     next_state_centres,
+    next_state_change,
     next_state_cross_entropy,
     next_state_distribution,
     next_state_knees,
@@ -23,7 +24,7 @@ from lean.model.position import ColourCode, FourierCode, GridCellCode, Rotary, m
 from lean.model.priors import column_log_prior, log_prior
 from lean.model.scan import linear_scan
 from lean.model.temporal import Temporal
-from lean.model.value import symexp, symlog
+from lean.model.value import BUFFER_COLUMNS, symexp, symlog
 
 ARENA_RADIUS = GameConfig().arena_radius
 
@@ -1034,6 +1035,122 @@ def test_incoming_targets_class_and_damage_from_the_record():
     assert label.tolist() == [[0, 1, 2, 2]]
     assert damage.tolist() == [[0.0, 8.0, 40.0, 12.0]]
     assert seen_targets(config, record).tolist() == [[0, 1, 1, 0]]
+
+
+def test_one_tick_is_the_default_horizon_and_its_columns_are_the_heads():
+    config = ModelConfig()
+    assert config.next_state_horizons == (1,) and config.longer_horizons == ()
+    assert config.next_state_head_columns == config.next_state_columns
+    assert config.next_state_record_size == config.next_state_step_record_size
+    assert all(column.at(1) is column for column in config.next_state_columns)
+
+
+def test_a_column_at_a_longer_horizon_has_its_measured_range_and_the_same_shape():
+    """At a measured horizon the range is the measured one and the knee grows by the same
+    factor (the bins keep their layout relative to the range); between two measured horizons
+    the range is their log-log interpolation; the ranges rise with the horizon; a horizon
+    past the last measured one is refused."""
+    for column in ModelConfig().next_state_columns:
+        assert column.spread and column.spread[0][0] > 1
+        horizons = [horizon for horizon, _ in column.spread]
+        assert horizons == sorted(horizons)
+        previous = column
+        for horizon, measured in column.spread:
+            ahead = column.at(horizon)
+            assert ahead.name == f"{column.name}_{horizon}"
+            assert ahead.high == pytest.approx(measured) and ahead.low == pytest.approx(-measured)
+            assert ahead.knee / column.knee == pytest.approx(measured / column.high)
+            assert ahead.high > previous.high
+            previous = ahead
+        (near, near_range), (far, far_range) = column.spread[-2:]
+        middle = column.at(round(math.sqrt(near * far)))
+        share = math.log(round(math.sqrt(near * far)) / near) / math.log(far / near)
+        assert middle.high == pytest.approx(near_range * (far_range / near_range) ** share)
+        assert near_range < middle.high < far_range
+        with pytest.raises(ValueError):
+            column.at(horizons[-1] + 1)
+
+
+def test_the_next_state_head_has_every_column_at_every_horizon():
+    """The head's size, supports and names follow next_state_horizons; the other heads and
+    the trunk keep their sizes; a head column without a recorded prior starts uniform."""
+    horizons = (1, 4, 16, 32)
+    policy, plain = make_policy(next_state_horizons=horizons), make_policy()
+    config = policy.config
+    size, bins = config.next_state_size, config.next_state_bins
+    columns = config.next_state_head_columns
+    assert len(columns) == len(horizons) * size
+    assert [column.name for column in columns[:size]] == [
+        column.name for column in config.next_state_columns
+    ]
+    assert columns[size].name == f"{columns[0].name}_{horizons[1]}"
+    assert config.longer_horizons == horizons[1:]
+    assert config.next_state_record_size == config.next_state_step_record_size + 3 * size
+    assert policy.next_state_centres.shape == (len(columns), bins)
+    assert torch.equal(policy.next_state_centres[:size], plain.next_state_centres)
+    assert torch.equal(policy.next_state_knees[:size], plain.next_state_knees)
+    for index, column in enumerate(columns):
+        centres = symexp(policy.next_state_centres[index], policy.next_state_knees[index])
+        outermost = centres[BUFFER_COLUMNS], centres[-1 - BUFFER_COLUMNS]
+        assert outermost[0].item() == pytest.approx(column.low, rel=1e-4)
+        assert outermost[1].item() == pytest.approx(column.high, rel=1e-4)
+    sizes = {name: value.shape for name, value in policy.state_dict().items()}
+    for name, value in plain.state_dict().items():
+        if name.startswith("auxiliary_heads.lasts.0"):
+            assert sizes[name][0] == len(horizons) * value.shape[0]
+        else:
+            assert sizes[name] == value.shape, name
+    obs = make_obs((3, 2), 5)
+    outputs = policy.sequence(
+        obs, policy.initial_carry(2, 5, "cpu"), torch.zeros(3, 2, dtype=torch.bool)
+    )
+    assert outputs.next_state.shape == (3, 2, 5, len(columns), bins)
+    fresh = Policy(config)
+    bias = fresh.auxiliary_heads.lasts[0].bias.view(len(columns), bins)
+    assert torch.equal(
+        bias[:size], Policy(ModelConfig()).auxiliary_heads.lasts[0].bias.view(-1, bins)
+    )
+    assert (bias[size:] == 0).all()
+
+
+@pytest.mark.parametrize("horizons", [(), (0, 1), (4, 1), (1, 1, 4)])
+def test_horizons_that_are_not_rising_ticks_are_refused(horizons):
+    with pytest.raises(ValueError):
+        Policy(ModelConfig(next_state_horizons=horizons))
+
+
+def test_the_change_over_a_horizon_is_against_dead_reckoning_over_its_seconds():
+    """A ship that keeps its velocity and turn rate for `seconds` has no change in any
+    column; a displacement beyond that reads in the ship's frame at the start."""
+    config = ModelConfig()
+    names = [column.name for column in config.next_state_columns]
+    seconds, heading, rate = 0.8, 0.6, 0.25
+    velocity = torch.tensor([120.0, -40.0])
+    start = torch.tensor([500.0, -300.0])
+    before = torch.tensor(
+        [*start, math.cos(heading), math.sin(heading), 130.0, 900.0, *velocity, rate]
+    )
+    turned = heading + rate * seconds
+    coasted = torch.tensor(
+        [*(start + velocity * seconds), math.cos(turned), math.sin(turned), 130.0, 900.0]
+    )
+    assert next_state_change(config, before, coasted, seconds).abs().max() < 1e-3
+    ahead, left = 7.0, -3.0
+    nose = torch.tensor([math.cos(heading), math.sin(heading)])
+    side = torch.tensor([-math.sin(heading), math.cos(heading)])
+    moved = coasted.clone()
+    moved[:2] += ahead * nose + left * side
+    moved[2:4] = torch.tensor([math.cos(turned + 0.1), math.sin(turned + 0.1)])
+    moved[4:] += torch.tensor([-12.0, 250.0])
+    change = dict(zip(names, next_state_change(config, before, moved, seconds), strict=True))
+    for name, expected in (
+        ("along", ahead),
+        ("across", left),
+        ("heading", 0.1),
+        ("speed", -12.0),
+        ("energy", 250.0),
+    ):
+        assert change[name].item() == pytest.approx(expected, abs=1e-3), name
 
 
 def test_next_state_loss_is_in_nats_per_column():

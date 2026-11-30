@@ -735,6 +735,14 @@ def main() -> None:
         help="the learning rate after the warm-up (default: LearnConfig.learning_rate_decay)",
     )
     parser.add_argument(
+        "--next-state-horizons",
+        type=int,
+        nargs="+",
+        default=None,
+        help="ticks ahead the next-state head predicts, e.g. 1 4 16 32 (a fresh model's; "
+        "default: ModelConfig.next_state_horizons)",
+    )
+    parser.add_argument(
         "--attention-scales-with-keys",
         action="store_true",
         help="ModelConfig.attention_scales_with_keys (a fresh model's; off by default)",
@@ -807,6 +815,8 @@ def main() -> None:
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         bc_updates = config.bc_updates if arguments.bc_updates is None else arguments.bc_updates
         model_options = dict(attention_scales_with_keys=arguments.attention_scales_with_keys)
+        if arguments.next_state_horizons is not None:
+            model_options["next_state_horizons"] = tuple(arguments.next_state_horizons)
         plan = dict(
             stage=arguments.stage,
             envs=envs,

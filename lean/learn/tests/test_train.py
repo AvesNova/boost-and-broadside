@@ -90,6 +90,10 @@ OPTIONS = (
     "--learning-rate-decay",
     "cosine",
     "--attention-scales-with-keys",
+    "--next-state-horizons",
+    "1",
+    "2",
+    "4",
 )
 
 
