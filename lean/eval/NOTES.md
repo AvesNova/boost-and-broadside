@@ -13,9 +13,13 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval report STORE yardstick net:DIR/rl.pt
     python -m lean.eval elo STORE --sizes 4 4
     python -m lean.eval crossover STORE DIR/rl.pt --sizes 4 8 --games 64
+    python -m lean.eval ladder STORE random yardstick net:DIR/rl.pt:live,ema \
+        net:DIR/checkpoints/rl_*.pt --sizes 1 4 16 64 --target-elo 30 --out DIR/ladder
+    python -m lean.eval ratio STORE net:DIR/rl.pt yardstick
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
-`net:CHECKPOINT[:live|ema|uniform]` (ema by default), or an agent id in the store. Game options
+`net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
+joint action per ship and tick), or an agent id in the store. Game options
 (`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions;
 evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
 then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`, `report`, `elo`.
@@ -64,7 +68,31 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   about the anchor). `evaluator.py`: `Evaluator` (`ensure` plays only the missing games with
   sides balanced; `adaptive` rounds to a target error or a budget; `sobol_candidates`).
 - `matches.py`: v1's crossover walk (`walk`, `crossover`, `evaluator_round`), every network size
-  at once in rounds; a tie is a non-win.
+  at once in rounds; a draw is half a win (the walk compares the score, wins plus half the
+  draws, with one half).
+- `ladder.py`: `Ladder(evaluator, members, size)`, one Bradley-Terry ladder per team size (n
+  against n). The anchor (the yardstick) is 1000 Elo, 400 Elo per factor 10 in the odds, a
+  draw half a win; ratings of different sizes are not compared. `run` plays one size in one
+  runner call that grows as results come in (the runner's `refill`): after every segment the
+  finished games go to the store (and the in-memory counts), and when fewer than
+  `refill_below` scheduled games wait to start, the next E / 2 games are planned
+  (`rating.plan_pairings`): lot by lot (8 games, sides alternating) to the pairing whose
+  expected Fisher information (lot x p (1 - p) at the fitted ratings) most reduces the
+  members' variances above the target, the covariance updated after each lot (rank one) and
+  the scheduled-but-unfinished games counted as expected information. A game near p = 1/2
+  carries about 0.25 nats^-2, one at 0.99 about 0.01, so the plan links near-rated members to
+  each other rather than everything to the anchor. It stops scheduling when every standard
+  error is within `target_elo` or the budget is spent, then drains. Stored games of the
+  members under the same conditions count from the start. `write_table` writes the CSV
+  (size, agent, name, rating, error, games).
+- `rating.py` also: `bradley_terry_fit` (ratings and covariance in nats), `rank_one`,
+  `plan_pairings`, `break_even` (a logistic fit of the score against ln(B's ships / A's
+  ships); the break-even ratio exp(-a / b) with a delta-method 95% interval; the `ratio`
+  command reads every stored size pairing of two agents).
+- Margins: every game stores `margin`, seat A's surviving-ship fraction minus seat B's at the
+  end (NULL for games stored before it), for a margin model later; the ladder does not use it.
+- The random agent (`RandomAgent`, `random`; runner seat code `RANDOM`): a uniform joint action
+  per ship and tick, a low rung of the ladder.
 
 ## Identity and reuse
 

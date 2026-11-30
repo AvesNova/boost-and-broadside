@@ -21,7 +21,7 @@ import torch
 from lean import model
 from lean.eval import runner, style
 from lean.eval.rating import allocate, bradley_terry, standard_error
-from lean.eval.store import NetworkAgent, ScriptedAgent, SobolStream, Store
+from lean.eval.store import NetworkAgent, RandomAgent, ScriptedAgent, SobolStream, Store
 from lean.learn import load_checkpoint, policy_weights
 from lean.scripted import ScriptedConfig
 from lean.scripted.parameters import SAMPLED, box_point
@@ -82,6 +82,23 @@ class Evaluator:
             self.policies[agent.id] = (policy.eval(), checkpoint["learn_config"]["bf16"])
         return self.policies[agent.id]
 
+    @staticmethod
+    def seat(agent, index: dict, nets: dict) -> tuple[int, int]:
+        """(the scripted table row, the network index or runner.SCRIPTED / runner.RANDOM) of a
+        seat the agent plays."""
+        if isinstance(agent, RandomAgent):
+            return 0, runner.RANDOM
+        return index.get(agent, 0), nets.get(agent, runner.SCRIPTED)
+
+    def scripted_table(self, index: dict) -> torch.Tensor:
+        """The scripted agents' vectors in the order of `index` (the yardstick's alone when
+        empty)."""
+        return torch.tensor(
+            [agent.values for agent in index] or [ScriptedAgent.of().values],
+            dtype=torch.float32,
+            device=self.device,
+        )
+
     def conditions(self, sizes) -> tuple[str, str]:
         """(the conditions of `sizes`, the mirrored ones: the seats' team sizes swapped)."""
         return (
@@ -126,20 +143,15 @@ class Evaluator:
         nets = {}  # each network's index in the call, likewise
         for agent_a, agent_b, _, _ in entries:
             for agent in (agent_a, agent_b):
+                if isinstance(agent, RandomAgent):
+                    continue
                 table = nets if isinstance(agent, NetworkAgent) else index
                 if agent not in table:
                     table[agent] = len(table)
-        table = torch.tensor(
-            [agent.values for agent in index] or [ScriptedAgent.of().values],
-            dtype=torch.float32,
-            device=self.device,
-        )
+        table = self.scripted_table(index)
         games = []  # (entry, a, b, side, size_a, size_b, net_a, net_b)
         for number, (agent_a, agent_b, sizes, sides) in enumerate(entries):
-            seats = [
-                (index.get(agent, 0), nets.get(agent, runner.SCRIPTED))
-                for agent in (agent_a, agent_b)
-            ]
+            seats = [self.seat(agent, index, nets) for agent in (agent_a, agent_b)]
             for side in sides:
                 games.append(
                     (
@@ -178,6 +190,7 @@ class Evaluator:
         counts = torch.bincount(columns[played, 0], minlength=len(entries)).tolist()
         sides, results = columns[played, 3].tolist(), outcome.result[played].tolist()
         lengths = outcome.length[played].tolist()
+        margins = outcome.margin[played].tolist()
         styles = style.measures(outcome.style[played], self.game_config.tick_length)
         start = 0
         for (agent_a, agent_b, sizes, _), count in zip(entries, counts, strict=True):
@@ -193,6 +206,7 @@ class Evaluator:
                 results[start:end],
                 lengths[start:end],
                 styles[start:end],
+                margins[start:end],
             )
             start = end
 

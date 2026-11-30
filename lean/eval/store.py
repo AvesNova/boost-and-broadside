@@ -12,12 +12,14 @@ streams of the scripted search.
   defaults are there), lean/scripted and lean/contract.py. A change in either
   version starts new agents or conditions, so old games are kept but not mixed in.
 - games: agent A, agent B, the team A played, conditions, result (0 A won, 1 B won, 2 a
-  draw), length in ticks, and each seat's style (lean.eval.style.MEASURES, columns `a_...`
-  and `b_...`; NULL for games stored before the style counters or where undefined). Counts
-  are a view (`counts`); a pairing is read in both orientations. `styles` is a view of each
-  agent's style per conditions over all its games (either seat): means weighted by
-  ship-minutes, two_circle by turning-fight time, hit_range by hits; the hit counts
-  (hits, bullet_hits, collision_hits, tail_hits) are sums, tail_share = tail_hits / bullet_hits.
+  draw), length in ticks, the margin (seat A's surviving-ship fraction minus seat B's at the
+  end; NULL for games stored before it), and each seat's style (lean.eval.style.MEASURES,
+  columns `a_...` and `b_...`; NULL for games stored before the style counters or where
+  undefined). Counts are a view (`counts`); a pairing is read in both orientations.
+  `styles` is a view of each agent's style per conditions over all its games (either
+  seat): means weighted by ship-minutes, two_circle by turning-fight time, hit_range by
+  hits; the hit counts (hits, bullet_hits, collision_hits, tail_hits) are sums, tail_share =
+  tail_hits / bullet_hits.
 - sobol: a scrambled Sobol sequence per name: dimension, seed, points used.
 """
 
@@ -43,7 +45,7 @@ CREATE TABLE IF NOT EXISTS conditions (id TEXT PRIMARY KEY, version TEXT NOT NUL
 NOT NULL);
 CREATE TABLE IF NOT EXISTS games (
     agent_a TEXT NOT NULL, agent_b TEXT NOT NULL, side INTEGER NOT NULL, conditions TEXT NOT NULL,
-    result INTEGER NOT NULL, length INTEGER NOT NULL, {style_columns}
+    result INTEGER NOT NULL, length INTEGER NOT NULL, margin REAL, {style_columns}
 );
 CREATE INDEX IF NOT EXISTS games_by_pairing ON games (conditions, agent_a, agent_b);
 CREATE VIEW IF NOT EXISTS counts AS
@@ -167,6 +169,18 @@ class ScriptedAgent:
 
 
 @dataclass(frozen=True)
+class RandomAgent:
+    """The random agent: a uniform joint action per ship and tick (lean.eval.runner.RANDOM)."""
+
+    @property
+    def id(self) -> str:
+        return short_hash("random")
+
+    def description(self) -> dict:
+        return {"random": True}
+
+
+@dataclass(frozen=True)
 class NetworkAgent:
     """A network: a checkpoint (lean.learn.save_checkpoint) and which weights ("live", "ema",
     "uniform")."""
@@ -216,6 +230,8 @@ class Store:
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(games)")}
         if columns:
             with self.connection:
+                if "margin" not in columns:
+                    self.connection.execute("ALTER TABLE games ADD COLUMN margin REAL")
                 for column in STYLE_COLUMNS:
                     if column not in columns:
                         self.connection.execute(f"ALTER TABLE games ADD COLUMN {column} REAL")
@@ -223,7 +239,7 @@ class Store:
         self.connection.executescript(SCHEMA)
 
     def add_agent(self, agent) -> str:
-        kind = "scripted" if isinstance(agent, ScriptedAgent) else "network"
+        kind = {ScriptedAgent: "scripted", RandomAgent: "random"}.get(type(agent), "network")
         with self.connection:
             self.connection.execute(
                 "INSERT OR IGNORE INTO agents VALUES (?, ?, ?)",
@@ -241,6 +257,8 @@ class Store:
         description = json.loads(row[1])
         if row[0] == "scripted":
             return ScriptedAgent(tuple(description[name] for name in PARAMETERS))
+        if row[0] == "random":
+            return RandomAgent()
         return NetworkAgent(description["checkpoint"], description["weights"])
 
     def add_conditions(self, game_config, sizes) -> str:
@@ -253,16 +271,45 @@ class Store:
         return identity
 
     def add_games(
-        self, agent_a: str, agent_b: str, conditions: str, sides, results, lengths, styles=None
+        self,
+        agent_a: str,
+        agent_b: str,
+        conditions: str,
+        sides,
+        results,
+        lengths,
+        styles=None,
+        margins=None,
     ) -> None:
         """`styles`: per game a tuple of STYLE_COLUMNS' values (lean.eval.style.measures), or
-        None (NULL style)."""
+        None (NULL style); `margins` per game seat A's margin, or None (NULL)."""
         styles = styles if styles is not None else [(None,) * len(STYLE_COLUMNS)] * len(sides)
+        margins = margins if margins is not None else [None] * len(sides)
         rows = [
-            (agent_a, agent_b, int(side), conditions, int(result), int(length), *style)
-            for side, result, length, style in zip(sides, results, lengths, styles, strict=True)
+            (
+                agent_a,
+                agent_b,
+                int(side),
+                conditions,
+                int(result),
+                int(length),
+                None if margin is None else float(margin),
+                *style,
+            )
+            for side, result, length, style, margin in zip(
+                sides, results, lengths, styles, margins, strict=True
+            )
         ]
-        names = ("agent_a", "agent_b", "side", "conditions", "result", "length", *STYLE_COLUMNS)
+        names = (
+            "agent_a",
+            "agent_b",
+            "side",
+            "conditions",
+            "result",
+            "length",
+            "margin",
+            *STYLE_COLUMNS,
+        )
         with self.connection:
             self.connection.executemany(
                 f"INSERT INTO games ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
@@ -330,6 +377,19 @@ class Store:
                 for a, b, games, score in self.connection.execute(query, (mirrored,)).fetchall()
             ]
         return rows
+
+    def sizes_played(self, game_config) -> list[tuple[int, int]]:
+        """The seats' team sizes of every stored conditions of the game config under the
+        current game version."""
+        game_description = json.loads(json.dumps(dataclasses.asdict(game_config)))
+        sizes = []
+        for (description,) in self.connection.execute(
+            "SELECT description FROM conditions WHERE version = ?", (game_version(),)
+        ):
+            description = json.loads(description)
+            if description["game"] == game_description:
+                sizes.append(tuple(description["sizes"]))
+        return sorted(set(sizes))
 
     def total_games(self) -> int:
         return self.connection.execute("SELECT COUNT(*) FROM games").fetchone()[0]

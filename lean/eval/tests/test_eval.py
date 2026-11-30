@@ -37,7 +37,7 @@ def test_crossover_returns_the_known_break_even_of_a_stand_in():
     assert [report[size]["beats_up_to"] for size in (2, 4, 8)] == [3, 6, 12]
     assert [report[size]["crossover"] for size in (2, 4, 8)] == [4, 7, 13]
     assert report[4]["ratio"] == 1.5
-    assert report[4]["matches"][7] == {"wins": 0, "games": 10, "win_rate": 0.0}
+    assert report[4]["matches"][7] == {"score": 0, "games": 10, "score_rate": 0.0}
 
 
 def test_crossover_walks_down_and_counts_exact_half_as_beaten():
