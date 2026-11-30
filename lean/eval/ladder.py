@@ -10,9 +10,11 @@ refill): after every segment the finished games are written to the store, and wh
 games wait to start the next lot is planned from the fit so far (rating.plan_pairings: each
 lot of games to the pairing whose expected information most reduces the members' variances
 in excess of the target, the games scheduled but not finished counted as expected
-information). Near-rated pairings carry the most information per game, so the plan links
-members through each other, not only through the anchor. The call stops scheduling once
-every member's standard error is within the target (or the budget is spent) and drains.
+information; when the expected information already reaches the target, the free slots take
+games by the largest reduction of the total variance, as idle slots cost the same time).
+Near-rated pairings carry the most information per game, so the plan links members through
+each other, not only through the anchor. The call stops scheduling once the finished games
+put every member's standard error within the target (or the budget is spent), and drains.
 Stored games of the members under the same conditions count from the start.
 """
 
@@ -124,14 +126,22 @@ class Ladder:
         return bool((covariance.diagonal() <= self.target_variance * (1.0 + 1e-9)).all())
 
     def plan(self, games: int, pending: torch.Tensor) -> list[tuple[int, int, int]]:
-        """Up to `games` new games as (member A, member B, side) by expected information
+        """`games` new games as (member A, member B, side) by expected information
         (rating.plan_pairings), `pending` (members, members) the games scheduled but not
-        finished. Each lot alternates the sides."""
-        rating, covariance = self.fit(pending)
-        added = plan_pairings(rating, covariance, self.pairs, self.target_variance, games, self.lot)
+        finished: first to the target, then (the expected information may already reach it
+        while the slots would stand idle) the rest by the largest reduction of the total
+        variance. Each lot alternates the sides."""
         planned = []
-        for (a, b), count in zip(self.pairs, added, strict=True):
-            planned += [(a, b, number % 2) for number in range(count)]
+        extra = pending.clone()
+        for target in (self.target_variance, 0.0):
+            wanted = games - len(planned)
+            if wanted < self.lot:
+                break
+            rating, covariance = self.fit(extra)
+            added = plan_pairings(rating, covariance, self.pairs, target, wanted, self.lot)
+            for (a, b), count in zip(self.pairs, added, strict=True):
+                planned += [(a, b, number % 2) for number in range(count)]
+                extra[a, b] += count
         return planned
 
     def queue_of(self, planned, index: dict, nets: dict) -> runner.Queue:
@@ -209,14 +219,12 @@ class Ladder:
                 records.style, records.margin.tolist(),
             )  # fmt: skip
             waiting = int(pending.sum())
-            if self.within_target() and waiting == 0:
-                return None
-            if remaining() <= 0:
-                return None
+            if self.within_target() or remaining() <= 0:
+                return None  # no game starts from here; the started ones finish
             if waiting - self.envs >= self.refill_below:
                 return runner.Queue(*[torch.zeros(0, dtype=torch.long)] * 5)
-            lot = int(min(self.envs // 2, remaining()))
-            planned = self.plan(lot, pending)
+            wanted = int(min(self.envs + 2 * self.refill_below - waiting, remaining()))
+            planned = self.plan(wanted, pending)
             if self.log is not None:
                 rows = self.table()
                 worst = max(row.error for row in rows)
