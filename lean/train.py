@@ -63,7 +63,8 @@ count, the segment's length and the team-size range match.
 `--settings FILE` (a fresh run): a JSON object {"learn": {...}, "game": {...}, "model": {...}}
 of LearnConfig, GameConfig and ModelConfig fields that replace the defaults (lists become
 tuples where the default is a tuple). The run's plan keeps it, so `--resume` plays the same
-game; model changes need a fresh model (not `--start`, whose checkpoint has its own).
+game; with `--start` the model fields must equal the checkpoint's model (a different model
+needs a fresh run).
 
 `--compile` (the default) compiles the rollout tick and the update's loss. An update
 collects LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs`
