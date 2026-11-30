@@ -1216,8 +1216,6 @@ def main() -> None:
         parser.error("--settings is for a fresh run: a resumed run keeps its own")
     if arguments.auto_size and arguments.resume is not None:
         parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
-    if arguments.privileged_stop_gradient and not arguments.privileged_critic:
-        parser.error("--privileged-stop-gradient needs --privileged-critic")
     if arguments.privileged_critic and arguments.resume is not None:
         parser.error("--privileged-critic: a resume keeps its checkpoint's model")
     fresh_only = [
@@ -1422,6 +1420,10 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 if name.startswith("privileged_encoder.")
             )
         policy.load_state_dict(weights)
+    if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:
+        parser.error(
+            "privileged_stop_gradient (--privileged-stop-gradient) needs the privileged critic"
+        )
     if parallel is not None:
         # Every process starts from rank 0's weights; the other ranks' default generators (the
         # compiled rollout's draws) then take their own seeds.

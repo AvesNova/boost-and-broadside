@@ -288,6 +288,7 @@ def probe_learn(
                 store,
                 teacher_weight=config.teacher_coefficient,
                 generator=generator,
+                total_steps=1,  # a one-step stage: any learning-rate decay has its length
             )
             extra = memory.peak() - held
         except torch.OutOfMemoryError:
