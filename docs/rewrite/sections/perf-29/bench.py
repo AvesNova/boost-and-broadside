@@ -4,7 +4,7 @@ micro-batches.
 
     WANDB_MODE=disabled PYTHONPATH=. uv run --no-sync python docs/rewrite/sections/perf-29/bench.py \\
         --stage bc|rl [--updates 3] [--fill] [--profile] [--label TEXT] [--out rows.jsonl]
-        [--recurrence rg_lru|gru] [--recurrent-width N] [--micro N] [--no-loss-graphs]
+        [--recurrence rg_lru|gru] [--recurrent-width N] [--micro N] [--no-loss-graphs] [--chunks N]
 
 `--fill` (RL): the league's snapshot members at their cap (LearnConfig.snapshot_members), copies
 of the fresh policy, and the uniform average, before the first collect (League.after_update
@@ -85,6 +85,7 @@ def main() -> None:
     parser.add_argument(
         "--no-loss-graphs", action="store_true", help="LearnConfig.loss_cuda_graphs False"
     )
+    parser.add_argument("--chunks", type=int, default=None, help="LearnConfig.policy_step_chunks")
     arguments = parser.parse_args()
     os.makedirs(DATA, exist_ok=True)
 
@@ -92,6 +93,8 @@ def main() -> None:
     config = LearnConfig(diagnostics_every=0)
     if arguments.micro is not None:
         config = dataclasses.replace(config, micro_batch_views=arguments.micro)
+    if arguments.chunks is not None:
+        config = dataclasses.replace(config, policy_step_chunks=arguments.chunks)
     if arguments.no_loss_graphs:
         config = dataclasses.replace(config, loss_cuda_graphs=False)
     if arguments.spares is not None:
@@ -122,6 +125,7 @@ def main() -> None:
         "envs": envs,
         "micro_batch_views": config.micro_batch_views,
         "loss_cuda_graphs": config.loss_cuda_graphs,
+        "policy_step_chunks": config.policy_step_chunks,
         "league_spare_slots": config.league_spare_slots,
         "league_capacity_factor": config.league_capacity_factor,
         "recurrence": model_config.recurrence,
