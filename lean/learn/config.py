@@ -207,8 +207,9 @@ class LearnConfig:
     teacher_cutoff: float = 0.005
 
     # Weight averages kept beside the live weights, never fed back into training
-    # (lean.learn.weights): an EMA with this decay per update, and a uniform average of
-    # every update's weights from the end of the learning-rate warm-up.
+    # (lean.learn.weights): an EMA with this decay per update and a uniform average of every
+    # update's weights, both started from the live weights at the end of the stage's
+    # learning-rate warm-up.
     ema_decay: float = 0.95
     # The policy's forward passes (rollout, update, and evaluation of its checkpoints) under
     # bf16 autocast on a GPU (lean.model.agent.precision); the model keeps its position phases

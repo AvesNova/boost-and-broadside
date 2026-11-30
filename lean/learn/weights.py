@@ -3,11 +3,20 @@
 The averages are side copies: training reads and steps the live weights only, and the
 averages are updated from them once per update, under no_grad, into their own tensors.
 
-- EMA: ema = decay * ema + (1 - decay) * live, from the stage's starting weights
-  (LearnConfig.ema_decay per update, v2's 0.95: a half-life of about 13.5 updates).
-- Uniform: the plain mean of the live weights after every update that ends at or past the
-  stage's learning-rate warm-up (lean.learn.config.stage_warmup_steps), the running mean
-  uniform += (live - uniform) / n. Empty (count 0) until then.
+Both start at the end of the stage's learning-rate warm-up (lean.learn.config.
+stage_warmup_steps): the first update that ends at or past it sets both to the live weights
+(count 1), so no weights from the warm-up remain in either. Until then the EMA is a copy of
+the live weights (the league's EMA member plays the live weights) and the uniform average is
+empty (count 0). After it:
+
+- EMA: ema = decay * ema + (1 - decay) * live (LearnConfig.ema_decay per update, v2's 0.95:
+  a half-life of about 13.5 updates).
+- Uniform: the plain mean of the live weights after every update from the first one,
+  the running mean uniform += (live - uniform) / n.
+
+Every rank of a data-parallel run holds the same live weights and Adam step count, so the
+averages are the same on every rank; a checkpoint holds them and the count, so a resume
+continues them.
 
 Buffers are not averaged; a policy loaded with averaged weights keeps its own buffers.
 """
@@ -25,8 +34,8 @@ class WeightAverages:
     """The EMA and the uniform average of a policy's parameters (float32, on its device)."""
 
     def __init__(self, policy: nn.Module, config: LearnConfig, cloning: bool = False):
-        """`cloning`: the averages of a BC stage (the uniform average starts after that
-        stage's warm-up, stage_warmup_steps)."""
+        """`cloning`: the averages of a BC stage (both averages start after that stage's
+        warm-up, stage_warmup_steps)."""
         self.decay = config.ema_decay
         self.warmup_steps = stage_warmup_steps(config, cloning)
         self.ema = {
@@ -34,7 +43,7 @@ class WeightAverages:
             for name, parameter in policy.named_parameters()
         }
         self.uniform = {name: torch.zeros_like(value) for name, value in self.ema.items()}
-        self.count = 0  # updates in the uniform average
+        self.count = 0  # updates in the averages since the warm-up's end
 
     @torch.no_grad()
     def update(self, policy: nn.Module, adam_steps: int) -> None:
@@ -42,7 +51,11 @@ class WeightAverages:
         parameters = dict(policy.named_parameters())
         names = list(self.ema)
         live = [parameters[name].detach().float() for name in names]
-        torch._foreach_lerp_([self.ema[name] for name in names], live, 1.0 - self.decay)
+        ema = [self.ema[name] for name in names]
+        if adam_steps < self.warmup_steps or self.count == 0:
+            torch._foreach_copy_(ema, live)
+        else:
+            torch._foreach_lerp_(ema, live, 1.0 - self.decay)
         if adam_steps >= self.warmup_steps:
             self.count += 1
             torch._foreach_lerp_([self.uniform[name] for name in names], live, 1.0 / self.count)

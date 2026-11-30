@@ -129,8 +129,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   weight 0 the record is neither written nor copied (a zero record of the same shape goes into
   the same loss graph; scoring it costs nothing measurable) and once the term is off the store
   drops it (`RolloutStore.drop`).
-- **Averages:** an EMA (0.95 per update) and a uniform mean from the end of the warm-up; side
-  copies never read by training, saved with the live weights.
+- **Averages:** an EMA (0.95 per update) and a uniform mean, both started from the live
+  weights at the end of the stage's warm-up (author 2026-11-30; the EMA a copy of the live
+  weights until then, so no warm-up weights remain in either); side copies never read by
+  training, saved with the live weights.
 - **Optimiser:** fused Adam, no weight decay, epsilon 1e-5, global clip 2.0 (author 2026-11-29:
   3.0 in arm 3 never bound, arm 3's BC peaking at a norm of 2.6; 1.0 before bound on 97-99% of
   RL steps), a non-finite step
