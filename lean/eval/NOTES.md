@@ -13,9 +13,13 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval report STORE yardstick net:DIR/rl.pt
     python -m lean.eval elo STORE --sizes 4 4
     python -m lean.eval crossover STORE DIR/rl.pt --sizes 4 8 --games 64
+    python -m lean.eval ladder STORE random yardstick net:DIR/rl.pt:live,ema \
+        net:DIR/checkpoints/rl_*.pt --sizes 1 4 16 64 --target-elo 30 --out DIR/ladder
+    python -m lean.eval ratio STORE net:DIR/rl.pt yardstick
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
-`net:CHECKPOINT[:live|ema|uniform]` (ema by default), or an agent id in the store. Game options
+`net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
+joint action per ship and tick), or an agent id in the store. Game options
 (`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions
 (`--fields N`: exactly N fields in every game; without it the training game's range of
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
@@ -65,7 +69,31 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   about the anchor). `evaluator.py`: `Evaluator` (`ensure` plays only the missing games with
   sides balanced; `adaptive` rounds to a target error or a budget; `sobol_candidates`).
 - `matches.py`: v1's crossover walk (`walk`, `crossover`, `evaluator_round`), every network size
-  at once in rounds; a tie is a non-win.
+  at once in rounds; a draw is half a win (the walk compares the score, wins plus half the
+  draws, with one half).
+- `ladder.py`: `Ladder(evaluator, members, size)`, one Bradley-Terry ladder per team size (n
+  against n). The anchor (the yardstick) is 1000 Elo, 400 Elo per factor 10 in the odds, a
+  draw half a win; ratings of different sizes are not compared. `run` plays one size in one
+  runner call that grows as results come in (the runner's `refill`): after every segment the
+  finished games go to the store (and the in-memory counts), and when fewer than
+  `refill_below` scheduled games wait to start, the next E / 2 games are planned
+  (`rating.plan_pairings`): lot by lot (8 games, sides alternating) to the pairing whose
+  expected Fisher information (lot x p (1 - p) at the fitted ratings) most reduces the
+  members' variances above the target, the covariance updated after each lot (rank one) and
+  the scheduled-but-unfinished games counted as expected information. A game near p = 1/2
+  carries about 0.25 nats^-2, one at 0.99 about 0.01, so the plan links near-rated members to
+  each other rather than everything to the anchor. It stops scheduling when every standard
+  error is within `target_elo` or the budget is spent, then drains. Stored games of the
+  members under the same conditions count from the start. `write_table` writes the CSV
+  (size, agent, name, rating, error, games).
+- `rating.py` also: `bradley_terry_fit` (ratings and covariance in nats), `rank_one`,
+  `plan_pairings`, `break_even` (a logistic fit of the score against ln(B's ships / A's
+  ships); the break-even ratio exp(-a / b) with a delta-method 95% interval; the `ratio`
+  command reads every stored size pairing of two agents).
+- Margins: every game stores `margin`, seat A's surviving-ship fraction minus seat B's at the
+  end (NULL for games stored before it), for a margin model later; the ladder does not use it.
+- The random agent (`RandomAgent`, `random`; runner seat code `RANDOM`): a uniform joint action
+  per ship and tick, a low rung of the ladder.
 
 ## Identity and reuse
 
@@ -104,8 +132,14 @@ its moves and carry back to its own seats only (`index_copy_`, padding rows to a
 2E); a seat's carry is zeroed when its game is at tick 0. W per network and segment is its
 seats in play plus those of the games the segment may start, at most E per seat side it
 plays (host arithmetic on the queue and one read per segment; nothing is read in a tick).
-Per tick: one `seat_moves` call per network with seats, then `advance_decide` (the game tick,
-the starts, and the next tick's scripted moves and views in one graph). Without networks the
+Per tick (compiled with `runner.BATCHED_FROM` (12) networks or more, the default `batched`):
+one `batched_moves` call for every network of one
+precision (their weights stacked once per call, `torch.func.vmap` over them through the
+weightless template, each network on W rows, W the largest of the networks' widths; the
+seats are ranked per network by a stable sort, so no host read), as the training league's
+batched call; eagerly, or with `batched=False`, one `seat_moves` call per network with seats.
+Then `advance_decide` (the game tick, the starts, and the next tick's scripted moves and
+views in one graph). Without networks the
 fused `tick` runs (scripted moves and the game in one graph).
 
 `Evaluator.ensure` puts every game with a network into one shuffled queue (one runner call per
@@ -116,7 +150,7 @@ they would pay the network tick's per-environment costs (views, routing). `minim
 ## What compiles
 
 Without networks one graph (`tick`); with networks three (`decide` for a call's first tick,
-`seat_moves`, `advance_decide`), whatever the pairings: any number of networks of one
+`batched_moves` or `seat_moves`, `advance_decide`), whatever the pairings: any number of networks of one
 architecture (each is new data for `seat_moves`) and scripted vectors in one queue. Team
 sizes are dynamic (lean.contract.compile_dynamic, duck sizing off): 4v4, 8v8, 16v16, 32v32
 and 4 against 8, one after another in one process and all five in one queue, compiled once
@@ -162,6 +196,20 @@ allocation, the crossover walk; many networks and scripted agents in one queue, 
 getting its own network's step (the routing), one call per job and ship bucket, unequal
 sizes read in both orientations (counts, Elo, styles).
 
+## Ladder cost
+
+Games: a simulated ladder of 34 members (the anchor, the random agent, two scripted variants,
+30 networks from 700 to 1,600 Elo) needs about 11,000 to 12,500 games to bring every member
+to a standard error of 30 Elo with the information plan (lots planned E / 2 at a time,
+E 512 to 2,048), against about 557,000 for a round robin and more than 1,000,000 without
+reaching it for anchor-only games (the random agent is 1,200 Elo below the anchor and needs
+near-rated opponents). `data/ladder40/simulate.py`. The random agent never scores, so its
+rating is only a bound: after 64 games it is flagged `unbounded` and left out of the target
+and the plan.
+
+Speed: see `data/ladder40/progress.md` (laptop RTX 4070, shared machine; games/s at a mean
+length of 1,800 ticks, 8 networks and the yardstick in a round robin).
+
 ## Open
 
 - The upward crossover walk with a real network (needs a trained checkpoint; the downward walk
@@ -173,3 +221,10 @@ sizes read in both orientations (counts, Elo, styles).
   split (more calls, more drains) is not measured.
 - Network against network games run the scripted agent on every ship when the queue also has
   scripted seats (its moves unused there); not measured separately.
+- The batched call compiles with static shapes, one graph per power-of-two width (at least
+  E / 8); it runs the whole stack on that width, so a ladder that plays one member far more
+  than the others pads every member to the busiest one's rows. Grouping networks by width
+  recompiled per group size under dynamic shapes; a fixed set of group sizes is not tried.
+- The margin is stored but no margin model uses it.
+- `ratio` fits what the store holds; it does not schedule the sizes it needs (the crossover
+  does).

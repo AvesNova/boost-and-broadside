@@ -10,8 +10,9 @@ def games_for(total_ships: int) -> int:
 
 def walk(start: int, matches: dict, limit: int) -> tuple[int | None, tuple[int, int] | None]:
     """v1's walk for one network size over the matches played so far ({scripted_size:
-    {"win_rate", ...}}), from the scripted size `start`: upward while the network wins at
-    least half its games, or downward to the first count it does (a tie is a non-win).
+    {"score_rate", ...}}), from the scripted size `start`: upward while the network scores
+    at least one half (wins plus half the draws, over the games), or downward to the first
+    count it does (a draw is half a win).
 
     Returns (beats_up_to, None) when the walk is complete, else (None, (scripted_size,
     direction)): the next scripted size it needs and the way it is walking (+1 up, -1
@@ -20,18 +21,18 @@ def walk(start: int, matches: dict, limit: int) -> tuple[int | None, tuple[int, 
     count = min(max(1, start), limit)
     if count not in matches:
         return None, (count, 0)
-    if matches[count]["win_rate"] >= 0.5:
+    if matches[count]["score_rate"] >= 0.5:
         while count < limit:
             if count + 1 not in matches:
                 return None, (count + 1, 1)
-            if matches[count + 1]["win_rate"] < 0.5:
+            if matches[count + 1]["score_rate"] < 0.5:
                 break
             count += 1
         return count, None
     while count > 1:
         if count - 1 not in matches:
             return None, (count - 1, -1)
-        if matches[count - 1]["win_rate"] >= 0.5:
+        if matches[count - 1]["score_rate"] >= 0.5:
             break
         count -= 1
     return count - 1, None
@@ -40,14 +41,15 @@ def walk(start: int, matches: dict, limit: int) -> tuple[int | None, tuple[int, 
 def evaluator_round(evaluator, network, opponent=None):
     """The crossover's `play_round` on an evaluator: `network` (a NetworkAgent) against
     `opponent` (default the yardstick), every wanted match in one job; stored games count,
-    so a match may hold more games than asked."""
+    so a match may hold more games than asked. A match's score is its wins plus half its
+    draws."""
     opponent = opponent or ScriptedAgent.of()
 
     def play_round(wanted):
         counts = evaluator.ensure(
             [(network, opponent, (size, scripted), games) for size, scripted, games in wanted]
         )
-        return [(entry["wins"], entry["games"]) for entry in counts]
+        return [(entry["wins"] + 0.5 * entry["draws"], entry["games"]) for entry in counts]
 
     return play_round
 
@@ -66,9 +68,9 @@ def crossover(
     For each network team size in `sizes` the scripted team's size is walked one ship at a
     time (`walk`) from round(network_size * start_ratio) (parity by default; `start_ratio`
     may be a dict by network size, such as the previous evaluation's ratios): upward while
-    the network wins at least half its games, or downward to the first count it does. A tie
-    is a non-win. The walk assumes the win rate falls as scripted ships are added, and stops
-    at `maximum_total_ships`.
+    the network scores at least one half, or downward to the first count it does. A draw is
+    half a win. The walk assumes the score falls as scripted ships are added, and stops at
+    `maximum_total_ships`.
 
     The walks run in rounds. Each round plays, in one call of `play_round`, the next
     scripted size every unfinished walk needs with its neighbours: `spread` sizes either
@@ -79,11 +81,12 @@ def crossover(
 
     `games` is an int or a function of the total ship count (see `games_for`).
     `play_round([(network_size, scripted_size, games), ...])` returns each match's
-    (wins, games) (evaluator_round, or a stand-in in tests).
+    (score, games), the score wins plus half the draws (evaluator_round, or a stand-in in
+    tests).
 
-    Returns {"rounds", "sizes": {network_size: {"beats_up_to", "beats_up_to_win_rate",
-    "crossover", "crossover_win_rate" (None if capped), "ratio", "matches":
-    {scripted_size: {"wins", "games", "win_rate"}}}}}; ratio = beats_up_to / network_size,
+    Returns {"rounds", "sizes": {network_size: {"beats_up_to", "beats_up_to_score_rate",
+    "crossover", "crossover_score_rate" (None if capped), "ratio", "matches":
+    {scripted_size: {"score", "games", "score_rate"}}}}}; ratio = beats_up_to / network_size,
     the break-even ratio; beats_up_to is 0 when even one scripted ship is not beaten.
     "matches" holds every match played, the neighbours included.
     """
@@ -113,8 +116,12 @@ def crossover(
         if not wanted:
             break
         rounds += 1
-        for (network_size, size, _), (won, count) in zip(wanted, play_round(wanted), strict=True):
-            played[network_size][size] = {"wins": won, "games": count, "win_rate": won / count}
+        for (network_size, size, _), (score, count) in zip(wanted, play_round(wanted), strict=True):
+            played[network_size][size] = {
+                "score": score,
+                "games": count,
+                "score_rate": score / count,
+            }
 
     report = {}
     for network_size in sorted(played):
@@ -123,11 +130,11 @@ def crossover(
         first_lost = beats_up_to + 1 if beats_up_to + 1 in matches else None
         report[network_size] = {
             "beats_up_to": beats_up_to,
-            "beats_up_to_win_rate": matches[beats_up_to]["win_rate"]
+            "beats_up_to_score_rate": matches[beats_up_to]["score_rate"]
             if beats_up_to in matches
             else None,
             "crossover": first_lost,
-            "crossover_win_rate": matches[first_lost]["win_rate"]
+            "crossover_score_rate": matches[first_lost]["score_rate"]
             if first_lost is not None
             else None,
             "ratio": beats_up_to / network_size,

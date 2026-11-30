@@ -6,15 +6,25 @@
     python -m lean.eval elo STORE [--sizes 4 4] [--anchor AGENT]
     python -m lean.eval styles STORE [AGENT ...] [--sizes 4 4]
     python -m lean.eval crossover STORE DIR/rl.pt [--weights ema] [--sizes 4 8] [--games 64]
+    python -m lean.eval ladder STORE AGENT [AGENT ...] [--sizes 1 4 16 64] [--target-elo 30]
+        [--budget N] [--out DIR]
+    python -m lean.eval ratio STORE AGENT AGENT
 
 AGENT: `yardstick` (the scripted agent's defaults), `scripted:FILE.json` (a JSON object of
 parameter rows, the rest at their defaults), `net:CHECKPOINT[:live|ema|uniform]` (ema by
-default), or an agent id already in the store. Pairings: every pair of the agents (round
+default; `:live,ema` gives both), `random` (a uniform action per ship and tick), or an agent
+id already in the store. Pairings: every pair of the agents (round
 robin), or each against the first (`--against-first`). `--sobol NAME --count N` adds the next
 N points of the Sobol stream NAME (the persona box around the yardstick) as agents, each
 against the first. Games are the core game (`GameConfig()`, the standard spawn) unless
 changed by the game options; the stored games of the same conditions are reused. `styles`
 prints each agent's style over its stored games (lean.eval.style; the store's `styles` view).
+`ladder` rates the agents on one ladder per team size (n against n for each of --sizes;
+lean.eval.ladder): the yardstick at 1000, games chosen by expected information until every
+standard error is within --target-elo Elo; prints each table and writes DIR/ladder-NvN.csv.
+`ratio` fits A's score against ln(B's ships / A's ships) over every stored size pairing of
+A against B (the crossover's matches among them) and prints the break-even ratio (B's ships
+per ship of A) with its 95% interval.
 """
 
 import argparse
@@ -36,12 +46,25 @@ from lean.eval import (
     evaluator_round,
     games_for,
 )
+from lean.eval.ladder import Ladder, format_table, write_table
+from lean.eval.rating import break_even
+from lean.eval.store import RandomAgent
 from lean.scripted import ScriptedConfig
+
+
+def parse_agents(text: str, store: Store) -> list:
+    """The agents of one argument: `net:CHECKPOINT:live,ema` gives one per weights."""
+    if text.startswith("net:"):
+        path, _, weights = text.removeprefix("net:").partition(":")
+        return [NetworkAgent(path, name) for name in (weights or "ema").split(",")]
+    return [parse_agent(text, store)]
 
 
 def parse_agent(text: str, store: Store):
     if text == "yardstick":
         return ScriptedAgent.of()
+    if text == "random":
+        return RandomAgent()
     if text.startswith("scripted:"):
         with open(text.removeprefix("scripted:")) as file:
             return ScriptedAgent.of(ScriptedConfig().replace(**json.load(file)))
@@ -57,6 +80,8 @@ def parse_agent(text: str, store: Store):
 def name_of(agent) -> str:
     if isinstance(agent, NetworkAgent):
         return f"{agent.id} net {agent.checkpoint} ({agent.weights})"
+    if isinstance(agent, RandomAgent):
+        return f"{agent.id} random"
     return f"{agent.id} scripted{' (yardstick)' if agent == ScriptedAgent.of() else ''}"
 
 
@@ -64,7 +89,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("command", choices=("play", "report", "elo", "styles", "crossover"))
+    parser.add_argument(
+        "command", choices=("play", "report", "elo", "styles", "crossover", "ladder", "ratio")
+    )
     parser.add_argument("store")
     parser.add_argument("agents", nargs="*")
     parser.add_argument(
@@ -85,6 +112,11 @@ def main() -> None:
         help="games per pairing (crossover: per match, 0 for v1's)",
     )
     parser.add_argument("--target-error", type=float, default=None)
+    parser.add_argument(
+        "--target-elo", type=float, default=30.0, help="ladder: each member's standard error"
+    )
+    parser.add_argument("--lot", type=int, default=8, help="ladder: games per planned step")
+    parser.add_argument("--out", default=None, help="ladder: directory of the CSV tables")
     parser.add_argument("--budget", type=int, default=None)
     parser.add_argument("--sobol", default=None)
     parser.add_argument("--count", type=int, default=0)
@@ -156,12 +188,56 @@ def main() -> None:
         report = crossover(evaluator_round(evaluator, network), arguments.sizes or [4], games)
         for size, entry in report["sizes"].items():
             matches = " ".join(
-                f"{scripted}:{match['wins']}/{match['games']}"
+                f"{scripted}:{match['score']:g}/{match['games']}"
                 for scripted, match in entry["matches"].items()
             )
             print(
                 f"crossover {size}: beats_up_to {entry['beats_up_to']} ratio {entry['ratio']:.2f} "
-                f"(rounds {report['rounds']}; wins by scripted size {matches})"
+                f"(rounds {report['rounds']}; score by scripted size {matches})"
+            )
+        return
+
+    if arguments.command == "ladder":
+        members = [agent for text in arguments.agents for agent in parse_agents(text, store)]
+
+        def log(line):
+            print(f"  {line}", file=sys.stderr, flush=True)
+
+        for size in arguments.sizes or [4]:
+            ladder = Ladder(
+                evaluator, members, size, target_elo=arguments.target_elo, lot=arguments.lot,
+                log=log,
+            )  # fmt: skip
+            size_started = time.perf_counter()
+            rows = ladder.run(budget=arguments.budget, seconds=arguments.seconds)
+            print(format_table(size, rows))
+            print(
+                f"{size}v{size}: {ladder.played} games played ({ladder.stored} stored before), "
+                f"{time.perf_counter() - size_started:.0f} s",
+                flush=True,
+            )
+            if arguments.out:
+                write_table(f"{arguments.out}/ladder-{size}v{size}.csv", size, rows)
+        return
+
+    if arguments.command == "ratio":
+        agent_a, agent_b = (parse_agent(text, store) for text in arguments.agents[:2])
+        rows = []
+        for sizes in store.sizes_played(game_config):
+            counts = evaluator.counts(agent_a, agent_b, sizes)
+            if counts["games"]:
+                score = counts["wins"] + 0.5 * counts["draws"]
+                rows.append((sizes[0], sizes[1], counts["games"], score))
+                print(f"{sizes[0]} against {sizes[1]}: {score:g}/{counts['games']}")
+        if len({row[1] / row[0] for row in rows}) < 2:
+            raise SystemExit("the break-even needs games at two ratios at least")
+        fit = break_even(rows)
+        if fit["ratio"] is None:
+            print(f"no falling slope (slope {fit['slope']:.3f})")
+        else:
+            print(
+                f"break-even {fit['ratio']:.3f} (95% {fit['low']:.3f} .. {fit['high']:.3f}) "
+                f"ships of B per ship of A; slope {fit['slope']:.3f}, {fit['games']:.0f} games"
             )
         return
 
@@ -172,7 +248,7 @@ def main() -> None:
             print(f"{rating:8.1f} +- {error:5.1f}  {name_of(store.agent(identity))}")
         return
 
-    agents = [parse_agent(text, store) for text in arguments.agents]
+    agents = [agent for text in arguments.agents for agent in parse_agents(text, store)]
     if arguments.command == "styles":
         conditions, mirrored = evaluator.conditions(sizes)
         rows = store.styles(
