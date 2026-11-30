@@ -3,6 +3,7 @@ policy: the value head alone reads it."""
 
 import dataclasses
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -68,7 +69,7 @@ def test_the_privileged_term_reaches_the_value_logits_only():
     obs = make_obs((4, 3), 6)
     carry = torch.randn(policy.initial_carry(3, 6, "cpu").shape)
     reset = torch.zeros(4, 3, dtype=torch.bool)
-    plain = policy.sequence(obs, carry, reset)
+    plain = policy.sequence(obs, carry, reset, acting_only=True)
     given = policy.sequence(obs, carry, reset, privileged=make_record((4, 3), 6))
     # The policy head alone (HeadGroup.head) against both heads in one projection: the same
     # within rounding (the matmul's blocking differs with the thread count).
@@ -246,3 +247,19 @@ def test_the_record_holds_the_true_enemies_whatever_the_fog():
     assert hidden.any()
     assert torch.equal(record[:envs, :, 0][hidden], state.x[hidden])
     assert torch.equal(record[:envs, :, 1][hidden], state.y[hidden])
+
+
+def test_a_privileged_critic_without_its_input_raises_unless_acting_only():
+    """A value from a privileged-critic policy needs the privileged record; acting alone
+    (the league's and evaluation's Stepper) does not."""
+    policy = Policy(ModelConfig(privileged_critic=True))
+    obs = make_obs((3, 2), 5)
+    carry = policy.initial_carry(2, 5, "cpu")
+    reset = torch.zeros(3, 2, dtype=torch.bool)
+    with pytest.raises(ValueError):
+        policy.sequence(obs, carry, reset)
+    step_obs = SimpleNamespace(**{name: value[0] for name, value in vars(obs).items()})
+    with pytest.raises(ValueError):
+        policy.step(step_obs, carry)
+    logits, _, _ = policy.step(step_obs, carry, acting_only=True)
+    assert logits.shape[:2] == (2, 5)

@@ -202,9 +202,11 @@ fresh encoder leaves the critic's outputs as they were.
 `privileged_stop_gradient` (default False): the value head reads the tokens detached, so the
 value loss trains the value head and the encoder and no longer the trunk.
 
-`step` and `sequence` take the record as `privileged`; without it the encoder does not run and
-the value logits are the trunk's alone (the league's networks and the evaluation runner call it
-that way). With the option off the policy has no encoder and its state dict is unchanged, so
+`step` and `sequence` take the record as `privileged`; without it they raise ValueError
+(review 2026-11-30: a value without the term it was trained with is miscalibrated) unless
+`acting_only=True`, when the encoder does not run and the value logits are the trunk's alone,
+not a value (`agent.Stepper`, the league's networks and the evaluation runner, call it that
+way). With the option off the policy has no encoder and its state dict is unchanged, so
 earlier checkpoints load.
 
 ## Next-state horizons (llm-options-46, off by default)

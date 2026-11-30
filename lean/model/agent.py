@@ -72,7 +72,7 @@ class Stepper(nn.Module):
         self.policy = policy
 
     def forward(self, obs, carry, position_offset, reset=None):
-        return self.policy.step(obs, carry, position_offset, reset)
+        return self.policy.step(obs, carry, position_offset, reset, acting_only=True)
 
 
 _TEMPLATES: dict[str, Stepper] = {}

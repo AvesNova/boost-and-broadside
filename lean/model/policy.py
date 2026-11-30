@@ -932,6 +932,7 @@ class Policy(nn.Module):
         position_offset: Tensor | None = None,
         reset: Tensor | None = None,
         privileged: Tensor | None = None,
+        acting_only: bool = False,
     ):
         """One tick.
 
@@ -940,8 +941,10 @@ class Policy(nn.Module):
         token code only (see draw_position_offset). reset: optional (E,) bool, zero the
         carry of those environments before this tick. privileged: optional (E, N,
         PRIVILEGED_COLUMNS), lean.model.privileged.privileged_record: the value logits then
-        include the privileged encoder's term (config.privileged_critic); without it they are
-        the trunk's alone and the encoder does not run.
+        include the privileged encoder's term (config.privileged_critic). A privileged-critic
+        policy without it raises ValueError (its value would lack the term it was trained
+        with) unless `acting_only` (the caller reads the policy logits only: the value logits
+        are then the trunk's alone, not a calibrated value).
         Returns policy logits (E, N, 42), value logits (E, N, value_levels, BINS) and the new
         carry. Outputs of rows with key_mask False are meaningless and their carry is zero.
         """
@@ -952,6 +955,7 @@ class Policy(nn.Module):
             None if position_offset is None else position_offset[None],
             with_auxiliary=False,
             privileged=None if privileged is None else privileged[None],
+            acting_only=acting_only,
         )
         return logits[0], value_logits[0], carry
 
@@ -962,13 +966,14 @@ class Policy(nn.Module):
         reset: Tensor,
         position_offset: Tensor | None = None,
         privileged: Tensor | None = None,
+        acting_only: bool = False,
     ) -> Sequence:
         """T ticks for the learner; equal to T calls of step.
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
         0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
-        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS), as
-        step's.
+        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS), and
+        acting_only, as step's.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, HORIZONS x NEXT_STATE, BINS) (a categorical per
         column of ModelConfig.next_state_head_columns, over the bins of next_state_centres),
@@ -987,6 +992,7 @@ class Policy(nn.Module):
             position_offset,
             with_auxiliary=True,
             privileged=privileged,
+            acting_only=acting_only,
         )
 
     def _frames(self, pos: Tensor, heading: Tensor, field_pos: Tensor) -> tuple[Frame, Frame]:
@@ -1005,7 +1011,21 @@ class Policy(nn.Module):
             Frame(*(part.flatten(0, 1) for part in fields)),
         )
 
-    def _forward(self, obs: dict, carry, reset, position_offset, with_auxiliary, privileged=None):
+    def _forward(
+        self,
+        obs: dict,
+        carry,
+        reset,
+        position_offset,
+        with_auxiliary,
+        privileged=None,
+        acting_only=False,
+    ):
+        if privileged is None and self.privileged_encoder is not None and not acting_only:
+            raise ValueError(
+                "a privileged-critic policy needs its privileged input for a value (or "
+                "acting_only=True when only the policy logits are read)"
+            )
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (

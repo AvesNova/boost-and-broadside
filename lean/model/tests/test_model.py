@@ -541,7 +541,7 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
         assert torch.isfinite(obs.ship).all() and torch.isfinite(obs.globals).all()
         carry = policy.initial_carry(envs, 2 * per_team, "cpu")
         with torch.no_grad():
-            logits, value_logits, _ = policy.step(obs, carry)
+            logits, value_logits, _ = policy.step(obs, carry, acting_only=True)
         live = obs.key_mask
         assert torch.isfinite(logits[live]).all() and torch.isfinite(value_logits[live]).all()
         # The environments with the same number of fields in use, those slots kept.
@@ -552,8 +552,8 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
         subset = SimpleNamespace(**{name: getattr(obs, name)[rows] for name in OBS_FIELDS})
         trimmed = select(subset, FIELD_NAMES, kept)
         with torch.no_grad():
-            full = policy.step(subset, carry[:, rows])
-            fewer = policy.step(trimmed, carry[:, rows])
+            full = policy.step(subset, carry[:, rows], acting_only=True)
+            fewer = policy.step(trimmed, carry[:, rows], acting_only=True)
         assert torch.allclose(full[0][live[rows]], fewer[0][live[rows]], atol=1e-5)
 
 
