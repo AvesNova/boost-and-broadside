@@ -32,9 +32,9 @@ seed bookkeeping between the screen and confirm stages.
     sizes = [{ size = 4, budget = 6000 }, { size = 1, budget = 6000 }]
 
 An arm's settings are the base's with its own sections' fields on top. A shared-BC arm's BC
-stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model
-changes needs its own BC (`bc = "own"`). An RL job's settings file has no model fields: it
-takes the model of the BC checkpoint it starts from.
+stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model or
+objective_levels changes needs its own BC (`bc = "own"`). An RL job's settings file has no
+model fields: it takes the model of the BC checkpoint it starts from.
 """
 
 import copy
@@ -222,6 +222,9 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
     base_table = data.get("base", {})
     check_keys("base", base_table, set(SECTIONS))
     base = check_sections("base", base_table)
+    from lean.learn import LearnConfig
+
+    base_objective_levels = base["learn"].get("objective_levels", LearnConfig.objective_levels)
 
     arms = []
     for index, table in enumerate(data["arms"]):
@@ -237,6 +240,15 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
             raise SpecError(
                 f'arm {arm_name}: model changes need the arm\'s own BC (bc = "own"): RL starts '
                 "from the BC checkpoint's model"
+            )
+        if (
+            bc == "shared"
+            and "objective_levels" in changes["learn"]
+            and changes["learn"]["objective_levels"] != base_objective_levels
+        ):
+            raise SpecError(
+                f'arm {arm_name}: objective_levels changes need the arm\'s own BC (bc = "own"): '
+                "the BC checkpoint's critic has the base's levels"
             )
         arms.append(Arm(arm_name, bc, changes))
     if not arms:

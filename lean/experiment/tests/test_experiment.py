@@ -84,6 +84,7 @@ def test_a_spec_merges_the_base_and_each_arm(tmp_path):
     [
         (("entropy_coefficient = 0.01 }", "no_such_field = 1 }"), "no fields"),
         (('bc = "own"\nmodel', "model"), "own BC"),
+        (("entropy_coefficient = 0.01 }", "objective_levels = true }"), "own BC"),
         (('stage = "{stage}"', 'stage = "final"'), "stage"),
         (("seeds = {seeds}", "seeds = [1, 1]"), "repeated"),
         (("rl_updates = 3", "rl_updates = 0"), "positive"),
@@ -367,3 +368,9 @@ def test_the_ratings_csv_is_written_from_the_store_with_run_labels(tmp_path):
     assert four["yardstick"] == pytest.approx(1000.0)
     assert four["entropy/seed1"] > four["control/seed1"] > four["wide/seed1"]
     assert set(analysis.tables(spec, rows)[4]) == {("control", 1), ("entropy", 1), ("wide", 1)}
+
+
+def test_an_own_bc_arm_may_change_the_objective_levels(tmp_path):
+    body = SPEC.replace("model = {{ width = 256 }}", "learn = {{ objective_levels = true }}")
+    spec = parse(write_spec(tmp_path, body=body))
+    assert spec.settings(spec.arm("wide"))["learn"]["objective_levels"] is True
