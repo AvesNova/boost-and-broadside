@@ -148,6 +148,7 @@ from lean.learn.config import LEARNING_RATE_DECAYS
 from lean.learn.diagnostics import game_metrics
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
+from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.training import OPTIMISERS
 from lean.model.temporal import RECURRENCES
 
@@ -507,6 +508,12 @@ def run_stage(
         if not teacher:
             store.drop("teacher")
         tallies = None if parallel is None else league.tallies()
+        # Under schedule-free AdamW the rollout acts with the gradient point y, the weights
+        # the update's first gradient is taken at, so the PPO ratio starts at 1; the policy
+        # holds the average x everywhere else (averages, league, checkpoints, evaluation).
+        acting_point = isinstance(stage.optimiser, ScheduleFreeAdamW)
+        if acting_point:
+            stage.optimiser.train()
         for segment in range(config.segments_per_update):
             rollout = collect(
                 config,
@@ -526,6 +533,8 @@ def run_stage(
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
         del rollout
+        if acting_point:
+            stage.optimiser.eval()
         if parallel is not None:
             league.merge(tallies, parallel.sum_many)
             game_sums = parallel.sum(game_sums)

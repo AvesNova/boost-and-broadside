@@ -704,7 +704,8 @@ def update(
     skipped (counted in `skipped_steps`) when that norm is not finite, through the fused
     optimiser's `found_inf` (no host read). With a ScheduleFreeAdamW (LearnConfig.optimiser)
     the policy's weights are the optimiser's average before and after the update and its
-    gradient point during it (the target pass and both diagnostics read that point; the
+    gradient point during it (lean.train collects the rollout at the gradient point, so the
+    ratio starts at 1) (the target pass and both diagnostics read that point; the
     update ratios compare the averages). The learning rate of the k-th step of the update
     is learning_rate(config, step_index + k, total_steps, cloning) (`total_steps`: the stage's
     Adam steps, which the cosine and linear decays need); `adam_steps` reports the steps

@@ -202,3 +202,36 @@ def test_cloning_updates_lower_the_teacher_loss():
         for _ in range(6)
     ]
     assert losses[-1] < losses[0]
+
+
+def test_a_rollout_acting_at_the_gradient_point_starts_the_ratio_at_one():
+    """lean.train's convention: the rollout acts with y (optimiser.train()), the point the
+    update's first gradient is taken at, so the first minibatch's ratio is 1 within rounding
+    (kl_first 0); a rollout acting with the average x after a step starts off it."""
+    overrides = dict(optimiser="schedule_free_adamw", learning_rate=1e-3)
+    config, game_config, policy, opponent, state, carry, generator = small(**overrides)
+    optimiser = make_optimiser(config, policy)
+    rollout = collect(config, game_config, policy, opponent, state, carry, 8, generator)
+    update(config, policy, optimiser, rollout, generator=generator)
+    first_kl = {}
+    for acting in ("gradient point", "average"):
+        if acting == "gradient point":
+            optimiser.train()
+        again = collect(
+            config,
+            game_config,
+            policy,
+            opponent,
+            rollout.state,
+            rollout.carry,
+            8,
+            torch.Generator().manual_seed(3),
+        )
+        optimiser.eval()
+        twin = copy.deepcopy(policy)
+        twin_optimiser = make_optimiser(config, twin)
+        twin_optimiser.load_state_dict(optimiser.state_dict())
+        metrics = update(config, twin, twin_optimiser, again, generator=torch.Generator())
+        first_kl[acting] = metrics["policy/kl_first"]
+    assert abs(first_kl["gradient point"]) < 1e-6
+    assert first_kl["average"] > 1e-6

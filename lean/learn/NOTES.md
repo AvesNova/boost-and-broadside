@@ -333,12 +333,16 @@ training run, and the compile tripwire has not been run on them.
   `schedule_free.py`; Defazio et al. 2024, "The Road Less Scheduled"): AdamW on a base
   sequence z, the gradient taken at y = (1 - momentum) z + momentum x, x the running average
   of z weighted by the squared largest learning rate so far. `update` puts the policy on y
-  for its steps and back on x at its end, so the rollout, the EMA and uniform averages (now
-  averages of x), the league's snapshots and the checkpoints all hold x; z, x and Adam's
+  for its steps and back on x at its end, and lean.train puts it on y for the rollout too
+  (review 2026-11-30, C10: the convention y for gradients and for acting, x for evaluation),
+  so the behaviour log-probs are those of the point the first gradient is taken at and the
+  first minibatch's ratio is 1 (`test_schedule_free.py`); the EMA and uniform averages (now
+  averages of x), the league's snapshots, the checkpoints and evaluation hold x; z, x and Adam's
   second moment are the optimiser's state (three copies of the weights against Adam's two),
-  saved in the checkpoint's optimiser state, and a resume is exact (`test_train.py`). The
-  first minibatch of an update is therefore scored at y, not at the collecting weights x:
-  `policy/kl_first` reads that gap. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
+  saved in the checkpoint's optimiser state, and a resume is exact (`test_train.py`).
+  `policy/kl_first` is 0 to rounding (before 2026-11-30 the rollout acted with x, and it read
+  the x-to-y gap). y is a function of z and x, which change only at a step, so the rollout's
+  y is the update's starting y exactly. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
   (decoupled, applied at y; this optimiser only), Adam's second-moment decay 0.999, the same
   epsilon, clip, warm-up and learning rate (the decay above applies to it too). A non-finite
   step is skipped through `found_inf` as with fused Adam, but read on the host (one host

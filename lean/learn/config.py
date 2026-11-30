@@ -134,7 +134,8 @@ class LearnConfig:
     # The optimiser: "adam" (the default: the fused Adam above) or "schedule_free_adamw"
     # (lean.learn.schedule_free; Defazio et al. 2024): AdamW whose gradient is taken at an
     # interpolation (schedule_free_momentum) between the stepped weights and their running
-    # average, the policy's weights outside an update being that average. It takes the same
+    # average; the rollout acts with that interpolation (the PPO ratio starts at 1) and the
+    # policy's weights everywhere else are the average. It takes the same
     # learning rate, warm-up, epsilon and clip, with weight_decay (decoupled; Adam has none).
     optimiser: str = "adam"
     schedule_free_momentum: float = 0.9
