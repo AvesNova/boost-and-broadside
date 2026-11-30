@@ -13,6 +13,7 @@ LOCAL_RANK): NCCL on GPUs (one per process, cuda:LOCAL_RANK), gloo on the CPU. A
 process (no torchrun, or WORLD_SIZE 1) gets None and the learner calls nothing here.
 """
 
+import datetime
 import os
 
 import torch
@@ -22,6 +23,9 @@ from torch import Tensor, nn
 # The seed distance between two processes' random streams (a large prime, as
 # lean.train.GENERATOR_SEED_OFFSET, so no nearby seed of another run replays them).
 RANK_SEED_STRIDE = 7_919_993
+# How long a collective waits for every process before it fails: covers rank 0's exploit
+# scoring and checkpoint writes between two collectives.
+COLLECTIVE_TIMEOUT = datetime.timedelta(minutes=60)
 
 
 class DataParallel:
@@ -118,9 +122,9 @@ def start(device_name: str) -> tuple[DataParallel | None, torch.device]:
     if device.type == "cuda":
         device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))
         torch.cuda.set_device(device)
-        distributed.init_process_group("nccl", device_id=device)
+        distributed.init_process_group("nccl", device_id=device, timeout=COLLECTIVE_TIMEOUT)
     else:
-        distributed.init_process_group("gloo")
+        distributed.init_process_group("gloo", timeout=COLLECTIVE_TIMEOUT)
     return DataParallel(rank, processes, device), device
 
 

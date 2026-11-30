@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from lean.learn import League, load_checkpoint
+from lean.learn import League, load_checkpoint, parallel
 from lean.learn.config import LearnConfig
 from lean.learn.tests.setting import SMALL
 
@@ -41,6 +41,21 @@ def torchrun(*arguments) -> subprocess.CompletedProcess:
         text=True,
         timeout=900,
     )
+
+
+def test_the_process_group_waits_the_collective_timeout(monkeypatch):
+    """start gives the process group COLLECTIVE_TIMEOUT."""
+    calls = []
+    monkeypatch.setattr(
+        parallel.distributed,
+        "init_process_group",
+        lambda *arguments, **keywords: calls.append((arguments, keywords)),
+    )
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("RANK", "1")
+    group, device = parallel.start("cpu")
+    assert (group.rank, group.processes, device.type) == (1, 2, "cpu")
+    assert calls == [(("gloo",), {"timeout": parallel.COLLECTIVE_TIMEOUT})]
 
 
 @pytest.mark.slow

@@ -1171,7 +1171,8 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     if target is not None:
         target_network = exploit.target_weights(target, policy)
         del target
-        score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
+        if main:
+            score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled)
     print(
         f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
         f"width {policy.config.state_width}, parameters {model.parameter_counts(policy.config)}",
