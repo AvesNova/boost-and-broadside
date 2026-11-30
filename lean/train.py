@@ -1475,7 +1475,13 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     stop = StopRequest()
     try:
         for name in stages:
-            if stop.requested:
+            # A stop between stages ends the run on every process together.
+            stopping = stop.requested is not None
+            if parallel is not None:
+                stopping = parallel.any(stopping)
+            if stopping:
+                if main:
+                    print(f"stopped before the {name} stage", flush=True)
                 break
             if resumed is not None and name == resumed["stage"]:
                 stage = restored_stage(
