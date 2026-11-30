@@ -194,6 +194,20 @@ allocation, the crossover walk; many networks and scripted agents in one queue, 
 getting its own network's step (the routing), one call per job and ship bucket, unequal
 sizes read in both orientations (counts, Elo, styles).
 
+## Ladder cost
+
+Games: a simulated ladder of 34 members (the anchor, the random agent, two scripted variants,
+30 networks from 700 to 1,600 Elo) needs about 11,000 to 12,500 games to bring every member
+to a standard error of 30 Elo with the information plan (lots planned E / 2 at a time,
+E 512 to 2,048), against about 557,000 for a round robin and more than 1,000,000 without
+reaching it for anchor-only games (the random agent is 1,200 Elo below the anchor and needs
+near-rated opponents). `data/ladder40/simulate.py`. The random agent never scores, so its
+rating is only a bound: after 64 games it is flagged `unbounded` and left out of the target
+and the plan.
+
+Speed: see `data/ladder40/progress.md` (laptop RTX 4070, shared machine; games/s at a mean
+length of 1,800 ticks, 8 networks and the yardstick in a round robin).
+
 ## Open
 
 - The upward crossover walk with a real network (needs a trained checkpoint; the downward walk
@@ -205,3 +219,10 @@ sizes read in both orientations (counts, Elo, styles).
   split (more calls, more drains) is not measured.
 - Network against network games run the scripted agent on every ship when the queue also has
   scripted seats (its moves unused there); not measured separately.
+- The batched call compiles with static shapes, one graph per power-of-two width (at least
+  E / 8); it runs the whole stack on that width, so a ladder that plays one member far more
+  than the others pads every member to the busiest one's rows. Grouping networks by width
+  recompiled per group size under dynamic shapes; a fixed set of group sizes is not tried.
+- The margin is stored but no margin model uses it.
+- `ratio` fits what the store holds; it does not schedule the sizes it needs (the crossover
+  does).
