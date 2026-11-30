@@ -25,8 +25,11 @@ resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-co
 
 - `spec.py`: the TOML spec (format in its docstring): name, stage (screen / confirm), root,
   seeds, budgets, base settings, arms (each a set of LearnConfig / GameConfig / ModelConfig
-  changes over the base, with a shared or own BC), rating sizes and budgets. Every field is
-  checked against its config. A confirm spec refuses seeds that the screen specs it names
+  changes over the base, with a shared or own BC), rating sizes and budgets, and the primary
+  comparison (`[primary]` arm, size, measure: required). Every field is checked against its
+  config. Rating sizes must include 4, 16 and 64. A shared-BC arm may not change model, game,
+  BC (`BC_FIELDS`) or objective_levels settings: the shared BC would silently keep the base's.
+  A confirm spec must name its screen specs (`screened`) and refuses seeds that the screen specs it names
   (`screened`) or the seed ledger's screen entries used; the runner adds every spec's seeds to
   the ledger (`<root>/../seed-ledger.json` by default) when it starts.
 - `runner.py`: the plan (seed by seed: the shared BC, then per arm its own BC and its RL, so
@@ -35,9 +38,13 @@ resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-co
   `<root>/manifest.json` (per job: folder, settings hash, status, every attempt's commit,
   command, times, exit code). Finished runs (bc.pt / rl.pt) are skipped, partial ones resumed.
   `run` refuses a spec outside the repository or not committed as it is, uncommitted tracked
-  changes, and a started run whose settings hash the spec has since changed. The rating: per
-  size an adaptive round robin (lean.eval play --target-error --budget) of the anchor and every
-  RL run's final weights in one store, then `<root>/ratings/ratings.csv` (agent, size, rating,
+  changes, a started run whose settings hash, baseline or seeds the spec has since changed (a
+  started confirm takes no added seeds), and a commit other than the experiment's earlier
+  runs' (`--allow-mixed-commits` overrides). The manifest also records the seeds, baseline,
+  primary comparison and (a confirm) the number of arms its screen specs screened. The rating:
+  per size an adaptive round robin (lean.eval play --target-error --budget --settings) of the
+  anchor and every RL run's final weights in one store, in the spec's game (the base's game
+  section, standard spawn; `<root>/ratings/settings.json`), then `<root>/ratings/ratings.csv` (agent, size, rating,
   se; agents by run label) from lean.eval's Bradley-Terry fit over those agents.
 - `analysis.py`: from any CSV of agent, size, rating, se (agents by run label or checkpoint;
   e.g. another rating ladder's output), per size: the arm x seed table, per-arm mean with
@@ -45,8 +52,10 @@ resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-co
   (t over seeds; with one seed the ratings' se, marked), the unpaired se beside it, and a
   two-way decomposition on the complete seeds: arm and seed F tests, the shared seed offset's
   variance (method of moments), the interaction's variance (residual less the mean se^2) with a
-  chi^2 test, and the share of seed variance shared across arms. A screen's report is headed
-  as not for reporting.
+  chi^2 test, and the share of seed variance shared across arms. The primary comparison is
+  reported first; everything else is labelled secondary (unadjusted for multiplicity). A
+  confirm's report gives the number of screened arms. `analyse` refuses a spec that does not
+  match the manifest. A screen's report is headed as not for reporting.
 
 ## Matched random streams
 

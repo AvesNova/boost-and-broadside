@@ -14,6 +14,11 @@ seeds (the seeds every arm has, S >= 2):
   interaction).
 Paired differences per seed (arm minus baseline) give a t interval over seeds (S - 1 degrees
 of freedom); with one seed only the ratings' se give an interval (no seed spread: a screen).
+
+The spec's primary comparison (arm minus baseline at one size, lean.experiment.spec.Primary)
+is reported first; every other difference, size and test is secondary, its interval not
+adjusted for the number of comparisons. A confirm's report also gives the number of arms its
+screen specs screened (the comparisons the confirmed arms were chosen from).
 """
 
 import csv
@@ -232,12 +237,25 @@ def two_way(cells: dict[tuple[str, int], Cell], arms: list[str], seeds: list[int
     )
 
 
-def analyse(spec: Spec, rows: list[dict]) -> dict:
-    """Every rating size's analysis (module docstring)."""
+def analyse(spec: Spec, rows: list[dict], screened_arms: int | None = None) -> dict:
+    """The primary comparison's and every rating size's analysis (module docstring);
+    `screened_arms` the manifest's count of arms the screen specs screened."""
     arms = [arm.name for arm in spec.arms]
     seeds = list(spec.seeds)
-    result = dict(experiment=spec.name, stage=spec.stage, baseline=spec.baseline, sizes={})
-    for size, cells in sorted(tables(spec, rows).items()):
+    found = tables(spec, rows)
+    primary = spec.primary
+    result = dict(
+        experiment=spec.name,
+        stage=spec.stage,
+        baseline=spec.baseline,
+        screened_arms=screened_arms,
+        primary={
+            **dataclasses.asdict(primary),
+            **paired_difference(found.get(primary.size, {}), primary.arm, spec.baseline, seeds),
+        },
+        sizes={},
+    )
+    for size, cells in sorted(found.items()):
         result["sizes"][size] = dict(
             table={
                 f"{arm}/seed{seed}": dataclasses.asdict(cell) for (arm, seed), cell in cells.items()
@@ -278,10 +296,29 @@ def report(spec: Spec, result: dict) -> str:
     else:
         lines.append("CONFIRM STAGE: the data to report.")
     lines.append(f"experiment {spec.name}; baseline {spec.baseline}; {LEVEL:.0%} intervals")
+    if spec.stage == "confirm":
+        screened = result.get("screened_arms")
+        lines.append(
+            "screened arms (the screen specs' arms the confirmed ones were chosen from): "
+            + ("not recorded" if screened is None else str(screened))
+        )
+    primary = result["primary"]
+    lines.append("")
+    lines.append(
+        f"PRIMARY: {primary['arm']} - {primary['baseline']} at {primary['size']}v"
+        f"{primary['size']} ({primary['measure']}): {number(primary.get('difference'))} "
+        f"{interval_text(primary)} over {primary['seeds']} seeds"
+        + (f"  ({primary['note']})" if "note" in primary else "")
+    )
+    lines.append("")
+    lines.append(
+        "SECONDARY (everything below): unadjusted for multiplicity; exploratory beside the "
+        "primary comparison."
+    )
     seeds = list(spec.seeds)
     for size, entry in result["sizes"].items():
         lines.append("")
-        lines.append(f"== {size}v{size} ==")
+        lines.append(f"== {size}v{size} (secondary) ==")
         header = "arm".ljust(16) + "".join(f"seed{seed}".rjust(16) for seed in seeds)
         lines.append(header)
         for arm in spec.arms:

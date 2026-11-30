@@ -7,6 +7,11 @@ seeds = [9001]
 baseline = "control"
 wandb = "online"
 
+[primary]                 # the one comparison the experiment is for
+arm = "entropy"
+size = 4
+measure = "rating_difference"
+
 [budget]
 bc_updates = 60
 rl_updates = 120
@@ -30,4 +35,4 @@ learn = { gae_lambda = 0.95 }
 weights = "ema"
 anchor = "yardstick"
 target_error = 0.02
-sizes = [{ size = 4, budget = 6000 }]
+sizes = [{ size = 4, budget = 6000 }, { size = 16, budget = 2500 }, { size = 64, budget = 600 }]

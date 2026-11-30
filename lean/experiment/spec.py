@@ -5,9 +5,14 @@ seed bookkeeping between the screen and confirm stages.
     stage = "confirm"                 # "screen" (exploratory) or "confirm" (reported)
     root = "/path/to/data/experiments/recipe-seeds"   # run folders (relative: to this file)
     seeds = [7101, 7102, 7103]        # every arm runs every seed
-    screened = ["recipe-screen.toml"] # confirm: the screen specs whose seeds are refused
+    screened = ["recipe-screen.toml"] # confirm (required): the screen specs it confirms
     baseline = "control"              # paired differences against it (default: the first arm)
     wandb = "online"
+
+    [primary]                         # the one comparison the experiment is for (required)
+    arm = "entropy"                   # against the baseline
+    size = 4                          # one of the rating sizes
+    measure = "rating_difference"     # the paired rating difference (arm - baseline)
 
     [budget]
     bc_updates = 60
@@ -29,12 +34,19 @@ seed bookkeeping between the screen and confirm stages.
     weights = "ema"
     anchor = "yardstick"
     target_error = 0.02
-    sizes = [{ size = 4, budget = 6000 }, { size = 1, budget = 6000 }]
+    sizes = [{ size = 4, budget = 6000 }, { size = 16, budget = 2500 }, { size = 64, budget = 600 }]
 
 An arm's settings are the base's with its own sections' fields on top. A shared-BC arm's BC
-stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model or
-objective_levels changes needs its own BC (`bc = "own"`). An RL job's settings file has no
-model fields: it takes the model of the BC checkpoint it starts from.
+stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model,
+game, BC (BC_FIELDS) or objective_levels changes needs its own BC (`bc = "own"`): a shared BC
+would silently keep the base's. An RL job's settings file has no model fields: it takes the
+model of the BC checkpoint it starts from.
+
+The rating sizes must include REQUIRED_SIZES (4, 16 and 64 a side); the rating's games are the
+spec's game (the base's game section) with the standard spawn. The primary comparison is
+reported first by the analysis; everything else is secondary (unadjusted for multiplicity).
+A confirm spec names its screen specs; the number of arms they screened is recorded in the
+manifest and printed by the analysis.
 """
 
 import copy
@@ -63,11 +75,22 @@ TOP_LEVEL = {
     "rating",
     "ledger",
     "lock",
+    "primary",
 }
 ARM_KEYS = {"name", "bc", *SECTIONS}
 BUDGET_KEYS = {"bc_updates", "rl_updates", "envs"}
 RATING_KEYS = {"weights", "anchor", "target_error", "sizes", "store", "csv", "include_bc"}
 LEDGER_NAME = "seed-ledger.json"
+REQUIRED_SIZES = (4, 16, 64)
+DEFAULT_SIZES = (
+    {"size": 4, "budget": 6000},
+    {"size": 16, "budget": 2500},
+    {"size": 64, "budget": 600},
+)
+MEASURES = ("rating_difference",)
+PRIMARY_KEYS = {"arm", "size", "measure"}
+# The LearnConfig fields the BC stage reads: an arm changing one needs its own BC.
+BC_FIELDS = ("bc_warmup_steps", "bc_updates", "bc_coefficient")
 
 
 class SpecError(ValueError):
@@ -99,6 +122,13 @@ class Rating:
 
 
 @dataclasses.dataclass(frozen=True)
+class Primary:
+    arm: str  # compared with the baseline
+    size: int  # a rating size
+    measure: str  # one of MEASURES
+
+
+@dataclasses.dataclass(frozen=True)
 class Spec:
     path: Path
     name: str
@@ -114,6 +144,7 @@ class Spec:
     base: dict  # {section: {field: value}}
     arms: tuple[Arm, ...]
     rating: Rating
+    primary: Primary
     ledger: Path
     lock: Path
     text: str  # the file's text, for its hash
@@ -250,6 +281,17 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
                 f'arm {arm_name}: objective_levels changes need the arm\'s own BC (bc = "own"): '
                 "the BC checkpoint's critic has the base's levels"
             )
+        if bc == "shared" and changes["game"]:
+            raise SpecError(
+                f'arm {arm_name}: game changes need the arm\'s own BC (bc = "own"): a shared BC '
+                "is trained in the base's game and would silently keep it"
+            )
+        bc_changes = sorted(set(changes["learn"]) & set(BC_FIELDS))
+        if bc == "shared" and bc_changes:
+            raise SpecError(
+                f'arm {arm_name}: BC settings {bc_changes} need the arm\'s own BC (bc = "own"): '
+                "a shared BC runs the base's and would silently keep them"
+            )
         arms.append(Arm(arm_name, bc, changes))
     if not arms:
         raise SpecError("arms: at least one arm")
@@ -270,7 +312,7 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
     if weights not in WEIGHTS:
         raise SpecError(f"rating.weights: one of {WEIGHTS}")
     sizes = []
-    for index, entry in enumerate(rating_table.get("sizes", [{"size": 4, "budget": 6000}])):
+    for index, entry in enumerate(rating_table.get("sizes", DEFAULT_SIZES)):
         check_keys(f"rating.sizes[{index}]", entry, {"size", "budget"})
         sizes.append(
             RatingSize(
@@ -280,6 +322,12 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
         )
     if len({size.size for size in sizes}) != len(sizes):
         raise SpecError("rating.sizes: repeated sizes")
+    missing_sizes = sorted(set(REQUIRED_SIZES) - {size.size for size in sizes})
+    if missing_sizes:
+        raise SpecError(
+            f"rating.sizes: must include {list(REQUIRED_SIZES)} a side (the sizes every "
+            f"experiment is rated at); missing {missing_sizes}"
+        )
     target_error = rating_table.get("target_error", 0.02)
     if not isinstance(target_error, (int, float)) or target_error <= 0:
         raise SpecError("rating.target_error: a positive number")
@@ -295,6 +343,30 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
     screened = tuple(resolve(here, item) for item in data.get("screened", []))
     if stage == "screen" and screened:
         raise SpecError("screened: only a confirm spec names screen specs")
+    if stage == "confirm" and not screened:
+        raise SpecError(
+            "screened: a confirm spec names the screen spec(s) it confirms (their arms count "
+            "towards the comparisons the screen made)"
+        )
+    if "primary" not in data:
+        raise SpecError(
+            "primary: required, the one comparison the experiment is for: "
+            '[primary] arm = "...", size = 4, measure = "rating_difference"'
+        )
+    primary_table = data["primary"]
+    check_keys("primary", primary_table, PRIMARY_KEYS)
+    for key in sorted(PRIMARY_KEYS):
+        if key not in primary_table:
+            raise SpecError(f"primary.{key}: required")
+    primary = Primary(primary_table["arm"], primary_table["size"], primary_table["measure"])
+    if primary.arm not in names or primary.arm == baseline:
+        raise SpecError(
+            f"primary.arm: an arm other than the baseline {baseline!r} (got {primary.arm!r})"
+        )
+    if primary.size not in {size.size for size in sizes}:
+        raise SpecError(f"primary.size: one of the rating sizes (got {primary.size!r})")
+    if primary.measure not in MEASURES:
+        raise SpecError(f"primary.measure: one of {MEASURES} (got {primary.measure!r})")
     spec = Spec(
         path=path,
         name=name,
@@ -310,6 +382,7 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
         base=base,
         arms=tuple(arms),
         rating=rating,
+        primary=primary,
         ledger=resolve(here, data["ledger"]) if "ledger" in data else root.parent / LEDGER_NAME,
         lock=resolve(here, data["lock"]) if "lock" in data else default_lock(),
         text=text,
@@ -347,6 +420,11 @@ def screen_seeds(spec: Spec) -> dict[int, list[str]]:
         if entry["stage"] == "screen":
             used.setdefault(entry["seed"], []).append(f"ledger ({entry['experiment']})")
     return used
+
+
+def screened_arms(spec: Spec) -> int:
+    """The arms the named screen specs screened (0 for a screen spec)."""
+    return sum(len(parse(path, check_seeds=False).arms) for path in spec.screened)
 
 
 def fresh_seed_conflicts(spec: Spec) -> list[str]:

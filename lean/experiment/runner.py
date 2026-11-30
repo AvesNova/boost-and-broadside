@@ -5,7 +5,14 @@ Run folders under the spec's root: `shared-bc-seed<S>/bc` (a shared BC), `<arm>-
 (an arm's own BC) and `<arm>-seed<S>/rl`; each holds settings.json (lean.train --settings),
 experiment.json (the job: spec, seed, settings hash) and train.log. The manifest
 (<root>/manifest.json) holds every job's folder, settings hash, status and every attempt's
-commit, command, start, end and exit code.
+commit, command, start, end and exit code, and the experiment's seeds, baseline, primary
+comparison and (a confirm) the number of arms its screen specs screened. A run refuses a
+started experiment whose spec now differs from the manifest (settings hashes, baseline, seeds:
+a started confirm takes no added seeds) and a commit other than the experiment's earlier ones
+(unless allowed: `allow_mixed_commits`).
+
+The rating plays in the spec's game (the base's game section, written to
+<rating store's folder>/settings.json, with the standard spawn: lean.eval --settings).
 
 Jobs run one at a time in the order seed by seed (every arm of a seed before the next seed),
 so a stopped matrix holds whole seeds. A job whose final checkpoint (bc.pt / rl.pt) exists is
@@ -27,7 +34,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from lean.experiment.spec import Spec, record_seeds, settings_hash, write_json
+from lean.experiment.spec import (
+    Spec,
+    record_seeds,
+    screened_arms,
+    settings_hash,
+    write_json,
+)
 
 MANIFEST = "manifest.json"
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -180,8 +193,23 @@ def rating_agents(spec: Spec, jobs: list[Job]) -> list[tuple[str, str]]:
     return agents
 
 
+def rating_settings_path(spec: Spec) -> Path:
+    """The rating's --settings file: the spec's game (its base's game section)."""
+    return spec.rating.store.parent / "settings.json"
+
+
+def rating_game(spec: Spec):
+    """The rating's game config: the spec's game section with the standard spawn (as lean.eval
+    --settings reads it)."""
+    from lean import game
+    from lean.train import with_settings
+
+    configured = with_settings(game.GameConfig(), spec.settings(None)["game"])
+    return dataclasses.replace(configured, training_spawn=False)
+
+
 def rating_commands(spec: Spec, jobs: list[Job]) -> list[list[str]]:
-    """lean.eval's adaptive round robin per rating size."""
+    """lean.eval's adaptive round robin per rating size, in the spec's game."""
     agents = [agent for _, agent in rating_agents(spec, jobs)]
     return [
         [
@@ -197,6 +225,8 @@ def rating_commands(spec: Spec, jobs: list[Job]) -> list[list[str]]:
             str(spec.rating.target_error),
             "--budget",
             str(entry.budget),
+            "--settings",
+            str(rating_settings_path(spec)),
         ]
         for entry in spec.rating.sizes
     ]
@@ -253,6 +283,46 @@ class Manifest:
         self.data["spec"] = str(spec.path)
         self.data["spec_sha256"] = spec.sha256
         self.data["stage"] = spec.stage
+        self.spec = spec
+
+    def started(self) -> bool:
+        """Whether any job has left "pending"."""
+        return any(record["status"] != "pending" for record in self.data["jobs"].values())
+
+    def record_experiment(self) -> None:
+        """Record the experiment's seeds, baseline, primary comparison and screened arms."""
+        spec = self.spec
+        self.data["seeds"] = list(spec.seeds)
+        self.data["baseline"] = spec.baseline
+        self.data["primary"] = dataclasses.asdict(spec.primary)
+        self.data["screened"] = [str(path) for path in spec.screened]
+        self.data["screened_arms"] = screened_arms(spec)
+
+    def spec_problems(self, jobs: list[Job]) -> list[str]:
+        """Where the spec differs from what the manifest recorded of a started experiment:
+        settings hashes, baseline, seeds (a started confirm takes no added seeds)."""
+        problems = self.conflicts(jobs)
+        if not self.started():
+            return problems
+        recorded_baseline = self.data.get("baseline")
+        if recorded_baseline is not None and recorded_baseline != self.spec.baseline:
+            problems.append(
+                f"baseline: recorded {recorded_baseline!r}, the spec's now {self.spec.baseline!r}"
+            )
+        recorded_seeds = self.data.get("seeds")
+        if recorded_seeds is not None and recorded_seeds != list(self.spec.seeds):
+            added = sorted(set(self.spec.seeds) - set(recorded_seeds))
+            if self.spec.stage == "confirm":
+                problems.append(
+                    f"seeds: recorded {recorded_seeds}, the spec's now {list(self.spec.seeds)}"
+                    + (f" (added {added}: a started confirm takes no added seeds)" if added else "")
+                )
+            elif set(recorded_seeds) - set(self.spec.seeds):
+                problems.append(
+                    f"seeds: recorded {recorded_seeds}, the spec's now {list(self.spec.seeds)} "
+                    "(seeds removed from a started experiment)"
+                )
+        return problems
 
     def job(self, job: Job) -> dict:
         return self.data["jobs"].setdefault(
@@ -343,6 +413,24 @@ def launch(arguments: list[str], log: Path, lock: Path, stop: Stop) -> int:
         return code
 
 
+def manifest_problems(spec: Spec) -> list[str]:
+    """Why the spec does not match its experiment's manifest (analyse refuses then): no
+    manifest, another experiment or stage, settings hashes, baseline or seeds changed."""
+    path = spec.root / MANIFEST
+    if not path.exists():
+        return [f"no manifest at {path} (the experiment has not run)"]
+    recorded = json.loads(path.read_text())
+    problems = []
+    for key, now_value in (("experiment", spec.name), ("stage", spec.stage)):
+        if recorded.get(key) != now_value:
+            problems.append(f"{key}: recorded {recorded.get(key)!r}, the spec's {now_value!r}")
+    problems += Manifest(spec).spec_problems(plan(spec))
+    for key in ("baseline", "seeds"):
+        if key not in recorded:
+            problems.append(f"{key}: not recorded in the manifest")
+    return problems
+
+
 def describe(spec: Spec, jobs: list[Job]) -> str:
     """The plan as text: each job's status, folder and command, then the rating."""
     lines = [
@@ -368,27 +456,37 @@ def run(
     rate: bool = True,
     launcher=launch,
     traced: bool = True,
+    allow_mixed_commits: bool = False,
 ) -> int:
     """Run the plan's unfinished training jobs in order (`train`), then the rating (`rate`);
     0 when everything finished. `dry_run` prints the plan only. `launcher(arguments, log,
     lock, stop)` runs one job; `traced` refuses a spec or tree that is not committed and
-    records the commit (tests pass their own launcher and traced=False)."""
+    records the commit (tests pass their own launcher and traced=False). A commit other than
+    the experiment's earlier ones is refused unless `allow_mixed_commits`."""
     jobs = plan(spec)
     if dry_run:
         print(describe(spec, jobs))
         return 0
     problems = traceability_problems(spec) if traced else []
     manifest = Manifest(spec)
-    problems += manifest.conflicts(jobs)
+    problems += manifest.spec_problems(jobs)
+    head = commit() if traced else "untraced"
+    earlier = manifest.data.get("commits", [])
+    if earlier and head not in earlier and not allow_mixed_commits:
+        problems.append(
+            f"commit {head} differs from the experiment's earlier runs ({', '.join(earlier)}): "
+            "one experiment's runs trace to one commit (allow_mixed_commits / "
+            "--allow-mixed-commits to continue anyway)"
+        )
     if problems:
         print("refusing to run:\n" + "\n".join(f"  {problem}" for problem in problems))
         return 2
     spec.root.mkdir(parents=True, exist_ok=True)
     record_seeds(spec, now())
-    head = commit() if traced else "untraced"
     manifest.data.setdefault("commits", [])
     if head not in manifest.data["commits"]:
         manifest.data["commits"].append(head)
+    manifest.record_experiment()
     manifest.save()
     stop = Stop()
     try:
@@ -459,6 +557,7 @@ def rate_jobs(
 ) -> int:
     """The rating's round robins (GPU jobs), then the ratings CSV from the store."""
     record = manifest.data.setdefault("rating", dict(attempts=[]))
+    write_json(rating_settings_path(spec), {"game": spec.settings(None)["game"]})
     for arguments in rating_commands(spec, jobs):
         attempt = dict(command=["python", *arguments], started=now())
         record["attempts"].append(attempt)
@@ -483,12 +582,11 @@ def write_ratings(spec: Spec, jobs: list[Job]) -> None:
     store's games among the experiment's agents (lean.eval's Elo, the anchor at 1000)."""
     import torch
 
-    from lean import game
     from lean.eval import Evaluator, Store
     from lean.eval.__main__ import parse_agent
 
     store = Store(str(spec.rating.store))
-    evaluator = Evaluator(store, game.GameConfig(), device=torch.device("cpu"))
+    evaluator = Evaluator(store, rating_game(spec), device=torch.device("cpu"))
     agents, labelled = [], {}
     for label, text in rating_agents(spec, jobs):
         agent = parse_agent(text, store)

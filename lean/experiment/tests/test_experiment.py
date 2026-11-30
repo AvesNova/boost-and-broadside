@@ -23,6 +23,11 @@ root = "{root}"
 seeds = {seeds}
 {extra}
 
+[primary]
+arm = "entropy"
+size = 4
+measure = "rating_difference"
+
 [budget]
 bc_updates = 2
 rl_updates = 3
@@ -43,7 +48,7 @@ bc = "own"
 model = {{ width = 256 }}
 
 [rating]
-sizes = [{{ size = 4, budget = 100 }}, {{ size = 1, budget = 50 }}]
+sizes = [{{ size = 4, budget = 100 }}, {{ size = 16, budget = 50 }}, {{ size = 64, budget = 20 }}]
 """
 
 
@@ -112,8 +117,13 @@ def test_confirm_refuses_seeds_the_ledger_has_from_any_screen(tmp_path):
     record_seeds(other, "now")
     record_seeds(other, "later")  # once per experiment, stage and seed
     assert [entry["seed"] for entry in read_ledger(other.ledger)] == [7]
+    write_spec(tmp_path, "screen", "screen", seeds=(1,))
     with pytest.raises(SpecError, match="seed 7"):
-        parse(write_spec(tmp_path, "confirm", "confirm", seeds=(7, 8)))
+        parse(
+            write_spec(
+                tmp_path, "confirm", "confirm", seeds=(7, 8), extra='screened = ["screen.toml"]'
+            )
+        )
 
 
 def test_a_screen_spec_may_not_name_screened_specs(tmp_path):
@@ -203,7 +213,9 @@ def test_the_runner_skips_finished_runs_resumes_partial_ones_and_keeps_a_manifes
     assert trained[0][2:4] == ["--resume", str(spec.root / "entropy-seed1" / "rl")]
     assert len(trained) == 3  # entropy's resume, wide's BC and RL; the rest were finished
     rated = [call for call in calls if call[1] == "lean.eval"]
-    assert [call[call.index("--sizes") + 1] for call in rated] == ["4", "1"]
+    assert [call[call.index("--sizes") + 1] for call in rated] == ["4", "16", "64"]
+    settings = [call[call.index("--settings") + 1] for call in rated]
+    assert settings == [str(runner.rating_settings_path(spec))] * 3
     manifest = json.loads((spec.root / "manifest.json").read_text())
     assert all(record["status"] == "finished" for record in manifest["jobs"].values())
     assert len(manifest["jobs"]["entropy/seed1"]["attempts"]) == 2
@@ -353,7 +365,7 @@ def test_the_ratings_csv_is_written_from_the_store_with_run_labels(tmp_path):
     for job in jobs:
         job.final.parent.mkdir(parents=True, exist_ok=True)
         job.final.write_bytes(job.label.encode())  # distinct files, distinct agent ids
-    for size in (4, 1):
+    for size in (4, 16, 64):
         conditions = store.add_conditions(game.GameConfig(), (size, size))
         for job in jobs:
             if job.kind != "rl":
@@ -363,7 +375,7 @@ def test_the_ratings_csv_is_written_from_the_store_with_run_labels(tmp_path):
             store.add_games(agent, anchor, conditions, [0] * 50, results, [100] * 50)
     runner.write_ratings(spec, jobs)
     rows = analysis.read_ratings(spec.rating.csv)
-    assert {row["size"] for row in rows} == {4, 1}
+    assert {row["size"] for row in rows} == {4, 16, 64}
     four = {row["agent"]: row["rating"] for row in rows if row["size"] == 4}
     assert four["yardstick"] == pytest.approx(1000.0)
     assert four["entropy/seed1"] > four["control/seed1"] > four["wide/seed1"]
@@ -374,3 +386,107 @@ def test_an_own_bc_arm_may_change_the_objective_levels(tmp_path):
     body = SPEC.replace("model = {{ width = 256 }}", "learn = {{ objective_levels = true }}")
     spec = parse(write_spec(tmp_path, body=body))
     assert spec.settings(spec.arm("wide"))["learn"]["objective_levels"] is True
+
+
+# Review C8: the rating's game and sizes, the primary comparison, the screen count, the
+# manifest checks, one commit per experiment and shared-BC arms.
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (("{{ size = 64, budget = 20 }}", "{{ size = 32, budget = 20 }}"), r"missing \[64\]"),
+        (('arm = "entropy"\nsize = 4', 'arm = "control"\nsize = 4'), "primary.arm"),
+        (('arm = "entropy"\nsize = 4', 'arm = "entropy"\nsize = 8'), "primary.size"),
+        (('measure = "rating_difference"', 'measure = "wins"'), "primary.measure"),
+        (('[primary]\narm = "entropy"\nsize = 4\nmeasure = "rating_difference"\n', ""), "primary"),
+        (
+            (
+                "entropy_coefficient = 0.01 }}",
+                "entropy_coefficient = 0.01 }}\ngame = {{ fog = false }}",
+            ),
+            "game changes need",
+        ),
+        (("entropy_coefficient = 0.01 }}", "bc_coefficient = 0.5 }}"), "BC settings"),
+    ],
+)
+def test_the_review_rules_refuse_a_spec(tmp_path, change, message):
+    with pytest.raises(SpecError, match=message):
+        parse(write_spec(tmp_path, body=SPEC.replace(*change)))
+
+
+def test_a_confirm_spec_must_name_its_screen_and_the_manifest_counts_its_arms(tmp_path):
+    write_spec(tmp_path, "screen", "screen", seeds=(1,))
+    with pytest.raises(SpecError, match="screened"):
+        parse(write_spec(tmp_path, "confirm", "confirm", seeds=(5, 6)))
+    spec = parse(
+        write_spec(tmp_path, "confirm", "confirm", seeds=(5, 6), extra='screened = ["screen.toml"]')
+    )
+    assert runner.run(spec, launcher=fake_launcher([]), traced=False) == 0
+    manifest = json.loads((spec.root / "manifest.json").read_text())
+    assert manifest["screened_arms"] == 3 and manifest["seeds"] == [5, 6]
+    assert manifest["primary"] == {"arm": "entropy", "size": 4, "measure": "rating_difference"}
+    assert runner.manifest_problems(spec) == []
+    cells = {(arm, seed): (1500.0 + seed, 5.0) for arm in ARMS for seed in (5, 6)}
+    result = analysis.analyse(
+        spec, ratings_csv(tmp_path / "r.csv", spec, cells), screened_arms=manifest["screened_arms"]
+    )
+    text = analysis.report(spec, result)
+    lines = text.splitlines()
+    primary = next(index for index, line in enumerate(lines) if line.startswith("PRIMARY"))
+    secondary = next(index for index, line in enumerate(lines) if line.startswith("SECONDARY"))
+    first_table = next(index for index, line in enumerate(lines) if line.startswith("== "))
+    assert primary < secondary < first_table
+    assert "screened arms" in text and ": 3" in text
+    assert result["primary"]["difference"] == pytest.approx(0.0)
+
+
+def test_a_started_confirm_takes_no_added_seeds_and_analyse_checks_the_manifest(tmp_path):
+    write_spec(tmp_path, "screen", "screen", seeds=(1,))
+    extra = 'screened = ["screen.toml"]'
+    path = write_spec(tmp_path, "confirm", "confirm", seeds=(5, 6), extra=extra)
+    assert (
+        runner.run(parse(path), launcher=fake_launcher([], fail="control-seed5/rl"), traced=False)
+        == 1
+    )
+    grown = parse(write_spec(tmp_path, "confirm", "confirm", seeds=(5, 6, 7), extra=extra))
+    calls = []
+    assert runner.run(grown, launcher=fake_launcher(calls), traced=False) == 2 and calls == []
+    assert any("no added seeds" in problem for problem in runner.manifest_problems(grown))
+
+
+def test_the_baseline_cannot_change_under_a_started_experiment(tmp_path):
+    path = write_spec(tmp_path, seeds=(1,))
+    runner.run(parse(path), launcher=fake_launcher([], fail="control-seed1/rl"), traced=False)
+    text = path.read_text().replace('arm = "entropy"', 'arm = "control"')
+    path.write_text(text.replace("seeds = [1]", 'seeds = [1]\nbaseline = "entropy"'))
+    problems = runner.manifest_problems(parse(path))
+    assert any(problem.startswith("baseline") for problem in problems)
+
+
+def test_a_commit_other_than_the_experiments_is_refused_unless_allowed(tmp_path):
+    spec = parse(write_spec(tmp_path, seeds=(1,)))
+    spec.root.mkdir(parents=True)
+    (spec.root / "manifest.json").write_text(json.dumps({"commits": ["abc"], "jobs": {}}))
+    calls = []
+    assert runner.run(spec, launcher=fake_launcher(calls), traced=False) == 2 and calls == []
+    assert (
+        runner.run(spec, launcher=fake_launcher(calls), traced=False, allow_mixed_commits=True) == 0
+    )
+    manifest = json.loads((spec.root / "manifest.json").read_text())
+    assert manifest["commits"] == ["abc", "untraced"]
+
+
+def test_the_rating_plays_in_the_specs_game_with_the_standard_spawn(tmp_path):
+    from lean import game
+    from lean.eval.__main__ import settings_game
+
+    body = SPEC.replace("[base.learn]", "[base.game]\narena_radius = 5000.0\n\n[base.learn]")
+    spec = parse(write_spec(tmp_path, body=body))
+    rated = runner.rating_game(spec)
+    assert rated.arena_radius == 5000.0 and rated.training_spawn is False
+    assert rated == game.GameConfig(arena_radius=5000.0)
+    assert runner.run(spec, launcher=fake_launcher([]), traced=False) == 0
+    settings = runner.rating_settings_path(spec)
+    assert json.loads(settings.read_text()) == {"game": {"arena_radius": 5000.0}}
+    assert settings_game(str(settings)) == rated

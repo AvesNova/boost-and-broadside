@@ -16,8 +16,9 @@ default; `:live,ema` gives both), `random` (a uniform action per ship and tick),
 id already in the store. Pairings: every pair of the agents (round
 robin), or each against the first (`--against-first`). `--sobol NAME --count N` adds the next
 N points of the Sobol stream NAME (the persona box around the yardstick) as agents, each
-against the first. Games are the core game (`GameConfig()`, the standard spawn) unless
-changed by the game options; the stored games of the same conditions are reused. `styles`
+against the first. Games are the core game (`GameConfig()`, the standard spawn), or with
+`--settings FILE` (a lean.train --settings file) its game section with the standard spawn,
+changed by the game options on top; the stored games of the same conditions are reused. `styles`
 prints each agent's style over its stored games (lean.eval.style; the store's `styles` view).
 `ladder` rates the agents on one ladder per team size (n against n for each of --sizes;
 lean.eval.ladder): the yardstick at 1000, games chosen by expected information until every
@@ -75,6 +76,17 @@ def parse_agent(text: str, store: Store):
     if agent is None:
         raise SystemExit(f"unknown agent {text!r}")
     return agent
+
+
+def settings_game(path) -> game.GameConfig:
+    """The games' config: a --settings file's game section on the default GameConfig with the
+    standard spawn (training_spawn off), or the default without a file."""
+    if path is None:
+        return game.GameConfig()
+    from lean.train import read_settings, with_settings
+
+    configured = with_settings(game.GameConfig(), read_settings(path)["game"])
+    return dataclasses.replace(configured, training_spawn=False)
 
 
 def name_of(agent) -> str:
@@ -147,6 +159,14 @@ def main() -> None:
         help="exactly this many fields in every game (default: the training game's range)",
     )
     parser.add_argument("--no-fog", action="store_true")
+    parser.add_argument(
+        "--settings",
+        default=None,
+        help=(
+            "a lean.train --settings file: its game section is the games' config (with the "
+            "standard spawn); the game flags apply on top"
+        ),
+    )
     arguments = parser.parse_args()
 
     changes = {
@@ -162,7 +182,7 @@ def main() -> None:
     }
     if arguments.no_fog:
         changes["fog"] = False
-    game_config = dataclasses.replace(game.GameConfig(), **changes)
+    game_config = dataclasses.replace(settings_game(arguments.settings), **changes)
     store = Store(arguments.store)
     started = time.perf_counter()
 
