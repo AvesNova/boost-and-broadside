@@ -267,8 +267,7 @@ def minibatch_loss(
     teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus, negative),
     value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
-    units to the measures, and the ships' trunk tokens as `trunk` (detached, as every measure:
-    the pair probe's input, lean.learn.probe).
+    units to the measures.
 
     The measures beyond the loss terms (logging-22; extra reductions, none written back):
     the policy's per factor (diagnostics.factor_measures), the teacher's
@@ -373,7 +372,6 @@ def minibatch_loss(
     if errors:
         extra.update(next_state_errors(policy, next_state, next_target, next_valid, next_count))
         extra.update(damage_errors(policy, damage_logits, damage_target, struck))
-        extra["trunk"] = outputs.ships  # the ships' trunk tokens, for the pair probe
 
     loss = (
         surrogate_weight * surrogate
@@ -532,7 +530,6 @@ def update(
     compiled: bool = False,
     gradients: bool = False,
     diagnose_heads: bool = False,
-    probe=None,
 ) -> dict[str, float]:
     """One update on the views of `data` (a RolloutStore, or one collected Rollout). Returns
     means over all minibatches as floats.
@@ -547,8 +544,7 @@ def update(
     `gradients` adds the gradient decomposition's measures (lean.learn.gradients, on the
     first minibatch before its step; eager, the training's results unchanged);
     `diagnose_heads` the diagnostics pass's (lean.learn.diagnostics.diagnose: the heads' errors
-    in game units, the pair probe's, representation health; the same way; `probe` the
-    stage's lean.learn.probe.Probe, kept between passes for its warm start, None a cold one).
+    in game units, representation health; the same way).
     Every update also returns the
     logging-22 measures (docs/rewrite/sections/logging-22.md): minibatch_loss's beyond the
     terms (vectors as `<name>/<label>`, vector_labels), the critic's from the target pass
@@ -702,7 +698,6 @@ def update(
                 blank_teacher,
                 weights,
                 support,
-                probe,
             )
             diagnostics["perf/diagnostics_seconds"] = time.perf_counter() - began
         index_device = to_device(index, device)

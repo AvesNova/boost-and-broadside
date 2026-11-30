@@ -11,8 +11,8 @@ Three places, by cost:
 - the diagnostics pass (`diagnose`, every LearnConfig.diagnostics_every updates, eager, no
   backward through the policy, the first `diagnostics_views` views of the update's first
   minibatch before its step): the heads' decoded expectations against their targets in game
-  units, the detached pair probe's held-out errors (lean.learn.probe) and the trunk blocks'
-  effective rank, dormant share and activation RMS (v2's representation series).
+  units and the trunk blocks' effective rank, dormant share and activation RMS (v2's
+  representation series).
 
 Units of the head errors (the name's suffix): metres `_m`, metres per second `_mps`,
 milliradians `_mrad`, milliradians per second `_mradps`, store units `_store`, shield points
@@ -47,20 +47,6 @@ NEXT_STATE_UNITS = {
     "speed": ("mps", 1.0),
     "energy": ("store", 1.0),
 }
-PAIR_UNITS = {
-    "range": ("m", 1.0),
-    "range_rate": ("mps", 1.0),
-    "line_of_sight_rate": ("mradps", 1000.0),
-    "energy_difference": ("store", 1.0),
-    "train_angle": ("mrad", 1000.0),
-    "gun_error": ("mrad", 1000.0),
-}
-# The pair probe's splits (queue item 25, author 2026-11-29): ship pairs nearer than
-# PAIR_NEAR_RANGE (about the 589 m gun range) or not; the gun error's rows with the target
-# within NOSE_ANGLE of the gun's line (where the aim's precision decides a hit: the 8 mrad
-# tolerance at 300 m).
-PAIR_NEAR_RANGE = 600.0
-NOSE_ANGLE = 0.1
 # A diagnostics-pass measure named RATIO + name holds (numerator, denominator); `diagnose` sums
 # both over the micro-batches and reports numerator / denominator under the name (a mean over
 # all the diagnosed rows, whatever the micro-batching).
@@ -386,13 +372,9 @@ def split_errors(
 
 
 def head_error_names() -> set[str]:
-    """Every name damage_errors and the pair probe (lean.learn.probe.Probe.fit) can report on a
-    diagnostics pass (a group without rows on a pass, such as the near pairs or the hits of a
-    short run, is left out of that pass)."""
-    from lean.learn.probe import probe_metric_names
-
-    names = {f"heads/damage/{kind}/damage_points" for kind in ("error", "baseline")}
-    return names | probe_metric_names()
+    """Every name damage_errors can report on a diagnostics pass (left out of a pass without
+    hits)."""
+    return {f"heads/damage/{kind}/damage_points" for kind in ("error", "baseline")}
 
 
 def damage_errors(policy, logits: Tensor, target: Tensor, hit: Tensor) -> dict:
@@ -546,16 +528,11 @@ def diagnose(
     blank_teacher: Tensor | None,
     weights: Tensor,
     support,
-    probe=None,
 ) -> dict[str, float]:
-    """The heads' errors in game units, the pair probe's and the representation measures on
-    the first `config.diagnostics_views` views of the first minibatch (owner 0) of the
-    micro-batches `index` (store.batch_index's, host), before its step: eager minibatch_loss
-    with `errors`, the trunk tapped and its ship tokens drawn for the pair probe (`probe`, a
-    lean.learn.probe.Probe kept by the caller for the warm start; None a fresh one), which is
-    then fitted. Means over those views' valid rows. Draws from the probe's generators only."""
-    from lean.learn.probe import PairRows, Probe, draw_rows
-    from lean.learn.rollout import observed_rows
+    """The heads' errors in game units and the representation measures on the first
+    `config.diagnostics_views` views of the first minibatch (owner 0) of the micro-batches
+    `index` (store.batch_index's, host), before its step: eager minibatch_loss with `errors`,
+    the trunk tapped. Means over those views' valid rows. Draws nothing."""
     from lean.learn.training import loss_inputs, minibatch_loss
 
     device = store.device
@@ -564,28 +541,16 @@ def diagnose(
     rows = rows[: max(1, math.ceil(config.diagnostics_views / size))]
     chosen = index[rows]
     denominators = counts.index_select(0, chosen.flatten().to(device)).sum(0)
-    probe = Probe(config) if probe is None else probe
-    per_batch = probe.per_batch(len(rows))
-    pairs = PairRows()
     taps = Taps(policy)
     totals: dict[str, Tensor] = {}
     try:
-        for batch in store.batches(loss_names + ("geometry",), chosen):
+        for batch in store.batches(loss_names, chosen):
             inputs = loss_inputs(store, batch, blank_teacher)
             observation = inputs[0]
             game_token = torch.ones_like(observation.key_mask[..., :1])
             taps.mask = torch.cat([game_token, observation.key_mask], -1).flatten(0, 1)
             _, measures = minibatch_loss(
                 config, policy, *inputs, weights, denominators, support, errors=True
-            )
-            draw_rows(
-                pairs,
-                measures.pop("trunk"),
-                observation,
-                batch["geometry"],
-                observed_rows(observation),
-                per_batch,
-                probe.draws,
             )
             for name, value in measures.items():
                 if name.startswith(RATIO) or "/error/" in name or "/baseline/" in name:
@@ -607,7 +572,6 @@ def diagnose(
         out.update(taps.measures())
     finally:
         taps.remove()
-    out.update(probe.fit(pairs))
     return out
 
 

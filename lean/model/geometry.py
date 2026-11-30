@@ -6,10 +6,7 @@ over (-pi, pi] whose Gaussian wraps (`circular_centres`), uniform in the warped 
 (`SupportTable`): one batched target, log-softmax and cross-entropy (`support_targets`,
 `support_cross_entropy`).
 
-Used by the damage head (lean.model.policy DAMAGE_COLUMN) and the learner's detached pair
-probe (lean.learn.probe: the relative geometry of ship pairs, PAIR_COLUMNS). The pairwise
-head, the field-edge head and the map-edge head were removed from the model (queue item 27,
-author 2026-11-29; docs/rewrite/sections/heads-27.md).
+Used by the damage head (lean.model.policy DAMAGE_COLUMN).
 """
 
 import math
@@ -34,31 +31,6 @@ class GeometryColumn:
     low: float = 0.0
     high: float = 0.0
     circular: bool = False
-
-
-# The pair probe's columns (lean.learn.probe; until queue item 27 the pairwise head's). Ranges
-# and knees from the default scripted agent against itself under the training game, every 8th
-# tick, both teams' views, the rows the team sees (2026-11-28, queue item 15, the core rules
-# with the shrinking zone; docs/rewrite/sections/calibrate-15/): 4v4 (256 of 1,024
-# environments x 8,000 ticks: 5.3M ship pairs), 1v1 and 16v16. Each range is the 99.9%
-# interval rounded out over the three team sizes (the buffer columns take the rest), each knee
-# about the finest scale that matters (a collision's tens of metres, a hit's 8 mrad aim
-# tolerance at 300 m) traded against the bins' balance.
-# Bin count (queue item 25, author 2026-11-29: one count per head from 15 / 31 / 63 / 127,
-# 2^n - 1 so a symmetric range keeps a bin centred on 0; docs/rewrite/sections/heads-25.md):
-# the smallest count that puts about 4 bins across the finest game scale (the HL-Gauss target,
-# sigma 0.75 bins, spans about 3 bins at +-2 sigma): 127 (the 8 mrad aim tolerance: 3.6 bins
-# at 127, 1.8 at 63; the 24 m collision distance at 20 m range 5.7 bins; the 30-45 deg armour
-# cone 5.3 bins).
-PAIR_BINS = 127
-PAIR_COLUMNS = (
-    GeometryColumn("range", PAIR_BINS, 100.0, 0.0, 6700.0),  # m
-    GeometryColumn("range_rate", PAIR_BINS, 50.0, -1000.0, 1000.0),  # m/s
-    GeometryColumn("line_of_sight_rate", PAIR_BINS, 0.05, -6.0, 6.0),  # rad/s
-    GeometryColumn("energy_difference", PAIR_BINS, 0.0, -33000.0, 33000.0),  # store
-    GeometryColumn("train_angle", PAIR_BINS, 0.0, circular=True),  # rad
-    GeometryColumn("gun_error", PAIR_BINS, 0.02, circular=True),  # rad
-)
 
 
 def circular_centres(knee: float, bins: int) -> Tensor:

@@ -30,9 +30,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - `returns.py`: GAE per level, chaining across segments, advantage scaling and shares, the value
   supports' range monitoring.
 - `training.py`: `update` (both stages), `TeacherTerm`, `make_optimiser`, the losses.
-- `probe.py`: the detached pair probe on the diagnostics pass (`Probe`, `PairProbe`,
-  `draw_rows`; below "Pair probe"). `rollout.observed_rows` gives the rows the auxiliary
-  losses train.
+- `rollout.observed_rows` gives the rows the auxiliary losses train.
 - `gradients.py`: the gradient decomposition (a diagnostic, below).
 - `diagnostics.py`: the logging-22 measures (below "Logging"): the policy's factors, the
   teacher's agreement, the critic's fit and calibration, the heads in game units,
@@ -179,11 +177,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   at most 3,934 ticks, so |outcome return| >= 10 x 0.9997^3,934 = 3.1 except draws. The range
   monitoring counts bins in bin space (`usage_counts` takes the knees); its thresholds
   (`range_narrow_bins` 8, `range_bin_share`) are unchanged.
-- **Store:** positions, the geometry record and PPO numbers float32, other floats float16,
-  actions int8. The geometry record (`lean.game.geometry_record`: world velocity, launch
-  velocity, store, bullet drag and life; 7 floats per ship and tick since item 27, the map
-  edge column gone) adds 28 bytes per ship-tick and is read only by the pair probe (the
-  update's loss reads no geometry); `observed` is resident (counted on the device). The
+- **Store:** positions and PPO numbers float32, other floats float16, actions int8;
+  `observed` is resident (counted on the device). The
   counts per view are own, next_valid, labelled and observed tokens (the pair counts went
   with the pair losses).
 
@@ -399,13 +394,7 @@ loss terms (names kept), every update logs (all defaults on):
 On a cadence (`LearnConfig.diagnostics_every`, 16; `--diagnostics-every`), the diagnostics pass
 (`diagnostics.diagnose`: eager, no backward through the policy, the first `diagnostics_views`
 (64) views of the update's first minibatch before its step): `heads/next_state/error/<column>_
-<unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), the pair probe's
-held-out `heads/pair/error/<target>_<unit>` (below "Pair probe"; decoded expectations against
-the targets; angles by circular mean, wrapped; units m, mps, mrad, mradps, store, points) with
-its `.../baseline/...` twin (the constant predictor of the held-out rows: a linear or symlog
-column's mean, an angle's median), split `.../near/...` and `.../far/...` (pairs nearer than
-600 m, about the 589 m gun range), the gun error near the nose
-`heads/pair/{error,baseline}/nose/gun_error_mrad` (|gun error| under 0.1 rad), and the damage
+<unit>` and `.../baseline/...` (mean |target|, the zero-change predictor), and the damage
 head `heads/damage/{error,baseline}/damage_points` (the hit rows; the baseline their mean
 damage). These are RATIO measures (numerator and denominator summed over the pass's
 micro-batches, then divided), `representation/{effective_rank,dormant_share,activation_rms}/
@@ -415,27 +404,6 @@ lean/train.py), a `diagnostics_json` line on the cadence, and a WARNING when a l
 explained variance is below 0 from update 8 of a stage. The compiled loss and advance gain
 reductions only (same graphs, static); the training's results are the same
 (test_diagnostics.py).
-
-## Pair probe (queue item 27, author 2026-11-29)
-
-The ship-pair geometry stopped being a loss term (`pair_coefficient` 0.1 until item 27): a
-measurement of what the trunk holds, not a shaping of it (`probe.py`). On every diagnostics
-pass, `diagnose` takes the ships' trunk tokens of the diagnosed views (detached: no gradient
-reaches the policy), draws `probe_pairs` (32,768) observed ordered pairs (i on j, both
-observed) spread evenly over the micro-batches from the probe's own generator, with the six
-targets of `lean.game.pair_geometry` (the same supports, PAIR_COLUMNS, 127 bins), and fits a
-fixed probe: RMSNorm per token, u = Linear(128 -> 128) of the first ship, v = Linear of the
-second, GELU(RMSNorm(u x v)), Linear to 6 x 127 (the pairwise head's form, 131,578
-parameters). Every `probe_held_out_every`-th (4th) micro-batch is held out (whole views). Adam
-at 1e-3 on minibatches of 2,048 rows; every 25 steps the held-out loss; it stops after 3
-checks without a gain of 0.002 nats, at most 2,000 steps, and keeps the best check's weights.
-The next pass starts from them (the warm start; `lean.train` keeps one `Probe` per stage, not
-checkpointed: a resume starts it cold). Metrics: the held-out errors above, and
-`probe/pair/{held_out_nats,fit_steps,fit_seconds,fit_rows,held_out_rows}`. Isolation: the
-tokens are copies, the probe's weights, Adam and draws are its own (its construction inside
-`fork_rng`: nn.Linear's default initialisation would otherwise draw from torch's default
-generator, which the compiled rollout draws from), and a test checks the training is the same
-with the pass on. Stability and cost: docs/rewrite/sections/heads-27.md.
 
 ## Tests
 
@@ -451,10 +419,8 @@ level 1's slots by share, a new snapshot dealt games on its first ticks and its 
 one longest game, dealt shares converging to the targets, surplus slots closing, shapes
 static as members join and leave, drain, personas per row, routing, state round trip,
 schedule and retention), `test_learn.py` (also the chunked live-policy step equals one call, the critic's
-support built once), `test_hit_head.py`, `test_probe.py` (the trained rows are the visible ships
-in a fogged rollout, the seen label, the probe reads only its two tokens and the order, its rows
-are the observed pairs with the game's targets and no NaN from masked rows, it fits to a plateau
-below the baseline and a warm start stops sooner, it leaves torch's default generator alone),
+support built once), `test_hit_head.py`, `test_observed_rows.py` (the trained rows are the visible ships
+in a fogged rollout, the seen label),
 `test_rewards.py`, `test_store.py`, `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training
@@ -468,8 +434,6 @@ start through loads, closings, several slots per member and a retention drop).
 ## Open
 
 - The seen head's coefficient (0.05) is provisional, as hit's.
-- The pair probe's settings (32,768 pairs, the plateau rule) are set from a CPU study on arm
-  3's BC weights (heads-27.md); check its cost on the GPU (`probe/pair/fit_seconds`).
 - The league's personas are placeholders (round 1's strongest four) until the persona study
   picks them; the cheese agents (step C) would join the same way, as scripted members with
   their own parameter rows.

@@ -2945,9 +2945,8 @@ def team_view(state: State, team: int) -> State:
 
 # --------------------------------------------------------------------------- relative geometry
 
-# The learner's pair probe reads the game through these (lean.learn.probe; one source of truth
-# for its targets). Per-ship columns of `geometry_record`, besides the position and heading the
-# observation carries.
+# Per-ship columns of `geometry_record`, besides the position and heading the observation
+# carries.
 GEOMETRY_COLUMNS = (
     "velocity_x",  # world velocity, m/s (the stored velocity over the refractive index)
     "velocity_y",

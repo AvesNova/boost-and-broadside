@@ -85,7 +85,6 @@ from lean.learn import (
 )
 from lean.learn.diagnostics import game_metrics
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
-from lean.learn.probe import Probe
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
 SHOWN = (
@@ -326,7 +325,6 @@ def run_stage(
     league = stage.league
     store = RolloutStore(config.segments_per_update, config.stream_rollout)
     checkpoints = SnapshotSchedule((config.checkpoint_every,))
-    probe = Probe(config)  # the pair probe, warm across the stage's diagnostics passes
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     envs = stage.state.exists.shape[0]
@@ -382,7 +380,6 @@ def run_stage(
             compiled=compiled,
             gradients=every > 0 and index % every == 0,
             diagnose_heads=config.diagnostics_every > 0 and index % config.diagnostics_every == 0,
-            probe=probe,
             **options,
         )
         # The host reads below come after the update's own (no wait in the hot path).
@@ -584,9 +581,6 @@ def print_diagnostics(stage: str, index: int, metrics: dict) -> None:
                 "representation/",
                 "heads/next_state/error/",
                 "heads/next_state/baseline/",
-                "heads/pair/error/",
-                "heads/pair/baseline/",
-                "probe/",
                 "heads/damage/error/",
                 "heads/damage/baseline/",
                 "perf/diagnostics_seconds",

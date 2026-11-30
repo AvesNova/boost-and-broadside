@@ -12,8 +12,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   42 policy logits, `value_levels` value levels x 63 bins (3: the learner's, lean.learn; 5 with
   the objective levels); `sequence` returns a `Sequence` (NamedTuple)
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
-  (3), the damage logits (31), the seen logits (2) and the ships' trunk tokens (T, E, N, 128:
-  the learner's detached pair probe reads them, lean.learn.probe).
+  (3), the damage logits (31) and the seen logits (2).
 - `priors.py` + `priors.json`: the categorical heads' measured marginals, their initial
   biases (queue item 25).
 - `agent.py`: how a network acts, shared by `lean.learn`'s rollout and `lean.eval`'s runner:
@@ -32,8 +31,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   next-state record of one game step (collect records it: the next-state columns, the incoming
   damage by kind, the seen label); `next_state_cross_entropy` is the loss.
 - `geometry.py`: categorical supports (`GeometryColumn`, the circular supports, `SupportTable`
-  and their HL-Gauss targets) and the pair probe's columns (`PAIR_COLUMNS`; the probe itself
-  is the learner's, `lean.learn.probe`).
+  and their HL-Gauss targets).
 
 ## Shape
 
@@ -95,7 +93,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 column: ln 63 = 4.143 at a uniform prediction (a fresh head starts at its measured
 marginal, below that). Bin counts per head since queue item 25 (one count per head from
 15 / 31 / 63 / 127, 2^n - 1; docs/rewrite/sections/heads-25.md): the critic and the
-next-state columns 63, the damage 31 (the pair probe's columns 127, lean.learn.probe).
+next-state columns 63, the damage 31.
 Every categorical support is uniform in its bin space s(x) = sign(x) knee
 ln(1 + |x| / knee) (`lean.model.value.symlog`; knee 0 = linear): 57 across the measured range,
 the outermost centres at the measured ends, then `BUFFER_COLUMNS` = 3 more of the same width
@@ -166,8 +164,7 @@ no new rollout field.
   `geometry_heads`, `pair_*`, `field_column` and `edge_column` settings, their priors). The
   field side could not work: it was the raw map memory in the offset frame, and the trunk
   keeps no offset-frame position for the ship (docs/rewrite/sections/fields-26.md). The ship
-  pairs stopped being a loss term: they are now a detached probe on the diagnostics pass
-  (lean.learn.probe), which measures what the trunk holds without shaping it.
+  pairs stopped being a loss term; the detached probe that replaced them was removed too.
 - **The map-edge head:** its target (the zone distance) is an input; predicting an input
   taught nothing.
 

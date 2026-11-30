@@ -1007,7 +1007,6 @@ def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
 
 def test_symlog_round_trips_and_is_linear_at_knee_zero():
     """Catches a symlog whose inverse is not symexp, or a linear support transformed."""
-    from lean.model.value import symexp
 
     _, _, knee, _ = all_supports()
     scales = torch.tensor([1e-6, 1e-3, 1.0, 1e3])
@@ -1021,7 +1020,6 @@ def test_hl_gauss_decodes_to_the_target_within_a_bin_on_every_support():
     """Catches a target or decode in the wrong space: on every head's support the HL-Gauss
     target of a value inside the measured range decodes (centres mapped back to target
     units) to that value within the width of the bin it falls in."""
-    from lean.model.value import symexp
 
     low, high, knee, centres = all_supports()
     fraction = torch.rand(2000, low.numel(), generator=torch.Generator().manual_seed(0))
@@ -1061,25 +1059,16 @@ def test_circular_bins_wrap_with_no_seam():
         assert torch.allclose(targets, shifted, atol=1e-5)
 
 
-def test_the_gun_error_bins_crowd_near_zero_and_the_supports_have_their_sizes():
-    """Catches a geometry support with the wrong bin count or a gun-error circle that is not
-    finest near zero (a hit needs about 8 mrad of aim at 300 m)."""
-    from lean.model.geometry import PAIR_COLUMNS, column_centres
+def test_the_damage_support_has_its_size():
+    """Catches a damage support with the wrong bin count or one the policy does not hold."""
+    from lean.model.geometry import column_centres
 
     config = ModelConfig()
-    for column in (*PAIR_COLUMNS, config.damage_column):
-        assert column_centres(column).shape == (column.bins,)
-        assert column.bins in (15, 31, 63, 127)  # 2^n - 1 (author 2026-11-29)
-    gun = next(column for column in PAIR_COLUMNS if column.name == "gun_error")
-    edges = symexp(
-        torch.cat([column_centres(gun) - 0.5 * column_centres(gun).diff()[0], torch.tensor([0.0])]),
-        gun.knee,
-    )
-    widths = symexp(column_centres(gun), gun.knee).diff().abs()
-    assert widths.min() < 0.002 and widths.max() > 0.2  # 127 bins: 1.6 mrad to 0.25 rad
-    assert edges[0] == pytest.approx(-math.pi, abs=1e-4)
+    column = config.damage_column
+    assert column_centres(column).shape == (column.bins,)
+    assert column.bins in (15, 31, 63, 127)  # 2^n - 1
     policy = make_policy()
-    assert torch.equal(policy.support("damage").centres[0], column_centres(config.damage_column))
+    assert torch.equal(policy.support("damage").centres[0], column_centres(column))
 
 
 def test_the_critics_levels_are_the_learners():

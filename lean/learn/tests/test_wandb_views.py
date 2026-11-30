@@ -65,11 +65,11 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     # The same for the league's dealt shares (a game dealt within the update).
     keys = logged[stage] | set(game_metrics([1.0] * GAME_WIDTH, 1.0 / 30.0))
     keys |= {"league/dealt_share/yardstick", "league/share_distance"}
-    # The heads' error splits that need rows of a kind (near pairs, the nose, a hit): every
+    # The heads' error splits that need rows of a kind (a hit): every
     # name the diagnostics can report, after checking the smoke run reported no other.
     possible = head_error_names()
     reported = {key for key in logged[stage] if key in possible or "/error/" in key}
-    heads = ("heads/pair/", "heads/damage/", "probe/")
+    heads = ("heads/damage/",)
     assert {key for key in reported if key.startswith(heads)} <= possible
     keys |= possible
     missing = []
@@ -86,6 +86,8 @@ def test_every_panel_plots_a_logged_series(logged, stage):
 
 @pytest.mark.parametrize("stage", wandb_views.STAGES)
 def test_the_views_build_offline(stage):
+    """Skipped without wandb_workspaces (the optional `tools` extra)."""
+    pytest.importorskip("wandb_workspaces")
     view = wandb_views.workspace(stage, "offline")
     assert view.name == f"lean {stage}"
     assert len(view.sections) == len(wandb_views.sections_for(stage))

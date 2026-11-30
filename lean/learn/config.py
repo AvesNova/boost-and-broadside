@@ -165,20 +165,6 @@ class LearnConfig:
     # same with it on (logging-22).
     diagnostics_every: int = 16
     diagnostics_views: int = 64
-    # The detached pair probe on the diagnostics pass (lean.learn.probe, queue item 27, author
-    # 2026-11-29: the relative geometry of ship pairs measured from the trunk's tokens, no longer
-    # a loss term): probe_pairs ordered pairs drawn over the diagnosed views, every
-    # probe_held_out_every-th micro-batch held out; Adam at probe_learning_rate on minibatches
-    # of probe_batch rows to the plateau (no gain of probe_tolerance nats in the held-out loss
-    # over probe_patience checks, one every probe_check_every steps; at most probe_max_steps).
-    probe_pairs: int = 32768
-    probe_held_out_every: int = 4
-    probe_batch: int = 2048
-    probe_learning_rate: float = 1e-3
-    probe_check_every: int = 25
-    probe_patience: int = 3
-    probe_tolerance: float = 0.002
-    probe_max_steps: int = 2000
 
     # The BC stage (lean.train --stage bc): the student plays its own games (the same
     # rollouts as RL, the league holding only the scripted agent) and every head learns:

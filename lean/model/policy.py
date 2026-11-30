@@ -728,9 +728,7 @@ class Policy(nn.Module):
         HIT_CLASSES) (the outcome of the bullet each ship emits on that tick), the carry
         after the last tick; the incoming-hit logits (T, E, N, incoming classes) and the damage
         logits (T, E, N, damage bins) (what hits the ship on this tick's step, and its
-        damage); the seen logits (T, E, N, 2) (in an enemy's sight after the step); and the
-        ships' trunk tokens (T, E, N, width), which the heads read (the learner's pair probe
-        reads them detached, lean.learn.probe).
+        damage); and the seen logits (T, E, N, 2) (in an enemy's sight after the step).
         """
         if position_offset is not None and position_offset.dim() == 2:
             position_offset = position_offset[None]
@@ -830,7 +828,6 @@ class Policy(nn.Module):
             incoming_logits,
             damage_logits,
             seen_logits,
-            ships if with_auxiliary else None,
         )
 
 
@@ -845,7 +842,6 @@ class Sequence(NamedTuple):
     incoming: Tensor | None = None
     damage: Tensor | None = None
     seen: Tensor | None = None
-    ships: Tensor | None = None  # the ships' trunk tokens (T, E, N, width)
 
 
 def field_heading(field_pos: Tensor) -> Tensor:

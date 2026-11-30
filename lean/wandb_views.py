@@ -18,9 +18,7 @@ import argparse
 import dataclasses
 import re
 
-from lean.learn import diagnostics
 from lean.learn.config import LearnConfig
-from lean.model.geometry import PAIR_COLUMNS
 from lean.model.policy import NEXT_STATE_COLUMNS
 from lean.wandb_log import PROJECT, STEP
 
@@ -32,7 +30,6 @@ UNITS = {
     "speed": "mps",
     "energy": "store",
 }
-PAIR_UNITS = {name: unit for name, (unit, _) in diagnostics.PAIR_UNITS.items()}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,7 +62,6 @@ def bc(title: str, *series: str) -> Panel:
 
 LEVELS = tuple(LearnConfig().level_names)
 NEXT_STATE = tuple(column.name for column in NEXT_STATE_COLUMNS)
-PAIRS = tuple(column.name for column in PAIR_COLUMNS)
 
 SECTIONS = (
     Section(
@@ -191,28 +187,6 @@ SECTIONS = (
                 f"heads/next_state/baseline/{name}_{UNITS[name]}",
             )
             for name in NEXT_STATE
-        )
-        + tuple(
-            panel(
-                f"pair probe {name} ({PAIR_UNITS[name]}): held-out error, baseline; near, far",
-                f"heads/pair/error/{name}_{PAIR_UNITS[name]}",
-                f"heads/pair/baseline/{name}_{PAIR_UNITS[name]}",
-                f"heads/pair/error/near/{name}_{PAIR_UNITS[name]}",
-                f"heads/pair/baseline/near/{name}_{PAIR_UNITS[name]}",
-                f"heads/pair/error/far/{name}_{PAIR_UNITS[name]}",
-                f"heads/pair/baseline/far/{name}_{PAIR_UNITS[name]}",
-            )
-            for name in PAIRS
-        )
-        + (
-            panel(
-                "pair probe gun error near the nose (mrad): held-out error, baseline",
-                "heads/pair/error/nose/gun_error_mrad",
-                "heads/pair/baseline/nose/gun_error_mrad",
-            ),
-            panel("pair probe: held-out loss (nats per column)", "probe/pair/held_out_nats"),
-            panel("pair probe: fit steps", "probe/pair/fit_steps"),
-            panel("pair probe: fit seconds", "probe/pair/fit_seconds"),
         ),
     ),
     Section(

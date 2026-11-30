@@ -30,7 +30,7 @@ other packages: `lean/contract.py`.
   generator)` draws the noise and steps: the game half of the rollout's, the evaluation
   runner's and the sandbox's tick.
 - `observe(config, state, team)`: that team's `Obs`, built under fog from `team_view` only.
-- Relative geometry (`core.py`, for the learner's pair probe and seen label; one source with
+- Relative geometry (`core.py`, for the learner's seen label and the evaluation; one source with
   the step and the observation): `boundary_distance` (beyond the edge, negative inside;
   boundary damage and the observation's zone-distance scalar read it), `field_edge_distance` (to the middle of a field's
   band, negative inside; `medium` reads it), `world_velocity`, `launch_velocity` (`_fire`'s

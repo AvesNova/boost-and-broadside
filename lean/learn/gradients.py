@@ -11,8 +11,7 @@ held twice. The terms: the policy's (surrogate in RL; in the BC stage its weight
 teacher cross-entropy (`bc` in the BC stage, `teacher` in RL), entropy (the bonus, with its
 minus sign), value, next_state, hit, incoming, damage and seen; value is also split by level
 (`value_<level>`) and next_state by column (`next_state_<column>`), the parts summing to their
-term (the pair head's terms went with it: queue item 27, now the detached probe,
-lean.learn.probe).
+term.
 A term whose coefficient is 0 has a zero gradient (no backward is run for it).
 
 The measures (keys of the returned dict), scopes `model` (every parameter) and `trunk`

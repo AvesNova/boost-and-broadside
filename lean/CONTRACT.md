@@ -105,7 +105,7 @@ visible_rows(config, state, team) -> Tensor   # (E, N) bool, Obs.visible
 tracked_by_enemy(state) -> Tensor             # (E, N) bool, held by the tracking circle
 sighted_by_enemy(state, tracked=None) -> Tensor   # (E, N) bool, in a living enemy's sight
 field_edge_distance(centre_x, centre_y, radius, x, y) -> Tensor   # negative inside
-# The learner's pair-probe targets (lean.game.core "relative geometry"):
+# Relative geometry of ship pairs (lean.game.core "relative geometry"):
 geometry_record(config, state) -> Tensor      # (E, N, len(GEOMETRY_COLUMNS))
 pair_geometry(first_position, first_heading, first, second_position, second) -> dict[str, Tensor]
 ```
@@ -150,7 +150,7 @@ weights), `seat_view`, `sample_joint`, `reset_carry`, `precision`. The model rea
 
 ```python
 collect(config, game_config, policy, opponent, state, carry, ticks, generator, *, compiled, store, segment) -> Rollout
-update(config, policy, optimiser, data, *, teacher_weight, cloning, step_index, generator, compiled, gradients, diagnose_heads, probe) -> dict[str, float]
+update(config, policy, optimiser, data, *, teacher_weight, cloning, step_index, generator, compiled, gradients, diagnose_heads) -> dict[str, float]
 Evaluator(Store(path), GameConfig())     # ensure / adaptive / report / elo (lean/eval/NOTES.md)
 ```
 
