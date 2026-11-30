@@ -684,6 +684,44 @@ class _Run:
         self.margin = torch.zeros(total + 1, device=device)
         self.reported = torch.zeros(total, dtype=torch.bool, device=device)
 
+    def segment_stacks(self, widths: list[int], active: list[int]) -> list[tuple]:
+        """The segment's batched calls: per precision, the active networks sorted by width and
+        split where a width falls below half of its call's first, so that no call pads a
+        network to more than twice its rows (a ladder plays some members far more than
+        others). Returns (NetworkStack, positions) per call; a call of the whole stack uses its
+        weights as they are, a part gathers its rows."""
+        calls = []
+        for members, stack in zip(self.stack_members, self.stacks, strict=True):
+            row = {index: position for position, index in enumerate(members)}
+            playing = sorted(
+                (index for index in active if index in row), key=lambda index: -widths[index]
+            )
+            groups = []
+            for index in playing:
+                if groups and 2 * widths[index] >= widths[groups[-1][0]]:
+                    groups[-1].append(index)
+                else:
+                    groups.append([index])
+            for group in groups:
+                width = torch.arange(widths[group[0]], device=self.device)
+                if len(group) == len(members):
+                    calls.append((stack, width))
+                    continue
+                rows = torch.tensor([row[index] for index in group], device=self.device)
+                local = torch.full((self.count,), -1, dtype=torch.long, device=self.device)
+                local[torch.tensor(group, device=self.device)] = torch.arange(
+                    len(group), device=self.device
+                )
+                part = NetworkStack(
+                    stack.template,
+                    {name: value.index_select(0, rows) for name, value in stack.parameters.items()},
+                    {name: value.index_select(0, rows) for name, value in stack.buffers.items()},
+                    local,
+                    stack.bf16,
+                )
+                calls.append((part, width))
+        return calls
+
     def ceilings(self) -> list[int]:
         """The most seats each network can hold: E for each seat (A, B) it plays (2E with
         `refill`: later games may seat it anywhere)."""
@@ -795,14 +833,7 @@ class _Run:
             ]
             active = [index for index in range(count) if in_play[index] + upcoming[index] > 0]
             positions = [torch.arange(width, device=device) for width in widths]
-            stack_widths = [
-                max([MINIMUM_WIDTH] + [widths[index] for index in active if index in members])
-                for members in self.stack_members
-            ]
-            stack_positions = [torch.arange(width, device=device) for width in stack_widths]
-            stack_active = [
-                any(index in members for index in active) for members in self.stack_members
-            ]
+            calls = self.segment_stacks(widths, active)
             queue = self.queue
             for _ in range(self.segment):
                 if not policies_present:
@@ -813,14 +844,11 @@ class _Run:
                     )  # fmt: skip
                     continue
                 if self.stacks:
-                    for stack, stack_position, used in zip(
-                        self.stacks, stack_positions, stack_active, strict=True
-                    ):
-                        if used:
-                            functions["batched_moves"](
-                                stack, stack_position, decision, slots.carry, slots.offset,
-                                slots.seat_action,
-                            )  # fmt: skip
+                    for stack, stack_position in calls:
+                        functions["batched_moves"](
+                            stack, stack_position, decision, slots.carry, slots.offset,
+                            slots.seat_action,
+                        )  # fmt: skip
                 else:
                     for index in active:
                         functions["seat_moves"](

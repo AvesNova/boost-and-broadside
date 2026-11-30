@@ -169,3 +169,40 @@ def test_ladder_plays_to_the_target_and_writes_its_table(tmp_path):
         assert again.played == 0
     write_table(tmp_path / "ladder.csv", 2, rows)
     assert (tmp_path / "ladder.csv").read_text().count("\n") == 4
+
+
+def test_batched_calls_split_networks_of_unequal_use():
+    """Networks played in very different numbers of seats run in separate batched calls (no
+    call pads a network to more than twice its rows); every game is played whole."""
+    torch.manual_seed(0)
+    policies = [model.Policy(model.ModelConfig()).eval() for _ in range(3)]
+    games = 16
+    net_a = torch.zeros(games, dtype=torch.long)  # network 0 in every game
+    net_b = torch.tensor([1] * 14 + [2] * 2)
+    zeros = torch.zeros(games, dtype=torch.long)
+    queue = Queue(zeros, zeros, torch.arange(games) % 2, zeros + 1, zeros + 1, net_a, net_b)
+    table = torch.tensor([vector(scripted.ScriptedConfig())])
+    calls = []
+    real = runner.batched_moves
+
+    def counting(stack, positions, *rest):
+        calls.append((next(iter(stack.parameters.values())).shape[0], positions.shape[0]))
+        return real(stack, positions, *rest)
+
+    runner_eager = runner.eager
+
+    def eager():
+        functions = runner_eager()
+        functions["batched_moves"] = counting
+        return functions
+
+    import pytest
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "eager", eager)
+        outcome = play(
+            GAME, queue, table, policies, bf16=[False] * 3, envs=8, segment=8, minimum_envs=8,
+            batched=True,
+        )  # fmt: skip
+    assert (outcome.result >= 0).all()
+    assert any(count < 3 for count, _ in calls)
