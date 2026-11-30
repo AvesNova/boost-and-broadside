@@ -71,7 +71,8 @@ environments into one RolloutStore (streamed to pinned host memory on a GPU), th
 
 Several GPUs (data-parallel, lean.learn.parallel): launch with torchrun, one process per GPU,
 
-    torchrun --standalone --nproc_per_node N -m lean.train [the same arguments]
+    TORCH_ELASTIC_SHUTDOWN_TIMEOUT=600 torchrun --standalone --nproc_per_node N \
+        -m lean.train [the same arguments]
 
 `--envs` stays the run's total (split evenly: it must divide by N), and every setting keeps
 its meaning on the whole batch: an update is still `--envs` x segments x ticks environment
@@ -84,6 +85,10 @@ league slots and random states to DIR/checkpoints/rank<k>/<name>.pt before rank 
 DIR/checkpoints/<name>.pt. `--resume` needs the same N. The random streams differ per rank
 (seeded from `--seed` + rank x lean.learn.parallel.RANK_SEED_STRIDE, the deals' likewise;
 rank 0's are a single process's). Without torchrun (or with N = 1) nothing changes.
+Stopping: a SIGTERM to torchrun reaches every process, and each stops as above at the same
+update boundary; torchrun sends SIGKILL TORCH_ELASTIC_SHUTDOWN_TIMEOUT seconds after its SIGTERM
+(30 by default, `--shutdown-timeout` likewise), so set it above an update plus the checkpoint
+write (600 above), and the unit's TimeoutStopSec above that.
 
 `--recurrence rg_lru|gru` and `--recurrent-width N` set a fresh model's recurrent cell and
 recurrent branch width (ModelConfig; kept in the checkpoint, so `--resume` and `--start` take

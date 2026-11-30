@@ -12,7 +12,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
     python -m lean.train --smoke --device cpu [--stage bc|rl]     # tiny, eager
     python -m lean.train ... --wandb online|offline|off    # W&B (default online; off without --out)
-    torchrun --standalone --nproc_per_node N -m lean.train ...   # data-parallel on N GPUs
+    TORCH_ELASTIC_SHUTDOWN_TIMEOUT=600 torchrun --standalone --nproc_per_node N -m lean.train ...
+                                                           # data-parallel on N GPUs (lean/train.py: stopping)
 
 ## Modules
 
