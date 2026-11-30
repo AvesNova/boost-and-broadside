@@ -54,6 +54,12 @@ two never replay each other's draws (correctness-review-2026-11-28 finding 8). `
 (the default) compiles the rollout tick and the update's loss. An update collects
 LearnConfig.segments_per_update segments of segment_ticks ticks over `--envs` environments
 into one RolloutStore (streamed to pinned host memory on a GPU), then learns from them.
+
+`--privileged-critic` builds the policy with ModelConfig.privileged_critic: the value head also
+reads the true state of each seat's living enemies (lean.model.privileged), collected and stored
+with the rollout; `--privileged-stop-gradient` with it sets ModelConfig.privileged_stop_gradient.
+Both apply to a fresh run and to one from `--start` (a BC checkpoint without the encoder gets a
+fresh one; its other weights load as they are); `--resume` keeps its checkpoint's model.
 """
 
 import argparse
@@ -725,6 +731,19 @@ def main() -> None:
         default="online",
         help="W&B logging (lean.wandb_log; offline when not logged in; off without --out)",
     )
+    parser.add_argument(
+        "--privileged-critic",
+        action="store_true",
+        help="the value head also reads the true enemy state (ModelConfig.privileged_critic)",
+    )
+    parser.add_argument(
+        "--privileged-stop-gradient",
+        action="store_true",
+        help=(
+            "with --privileged-critic: the value head reads the trunk detached "
+            "(ModelConfig.privileged_stop_gradient)"
+        ),
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
@@ -741,6 +760,10 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.start is not None and arguments.stage != "rl":
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
+    if arguments.privileged_stop_gradient and not arguments.privileged_critic:
+        parser.error("--privileged-stop-gradient needs --privileged-critic")
+    if arguments.privileged_critic and arguments.resume is not None:
+        parser.error("--privileged-critic: a resume keeps its checkpoint's model")
 
     device = torch.device(arguments.device)
     if arguments.threads > 0:
@@ -798,8 +821,12 @@ def main() -> None:
 
     torch.manual_seed(plan["seed"])
     # The critic's levels are the learner's (LearnConfig.level_names).
+    privileged = dict(
+        privileged_critic=arguments.privileged_critic,
+        privileged_stop_gradient=arguments.privileged_stop_gradient,
+    )
     fresh = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
+        game_config.arena_radius, value_level_names=config.level_names, **privileged
     )
     policy = model.Policy(fresh if resumed is None else resumed["model_config"]).to(device)
     stages = {"all": ("bc", "rl"), "bc": ("bc",), "rl": ("rl",)}[plan["stage"]]
@@ -808,8 +835,19 @@ def main() -> None:
         stages = stages[stages.index(resumed["stage"]) :]
     elif plan["start"] is not None:
         checkpoint = load_checkpoint(Path(plan["start"]), device)
-        policy = model.Policy(checkpoint["model_config"]).to(device)
-        policy.load_state_dict(policy_weights(checkpoint, config.handoff))
+        start_config = checkpoint["model_config"]
+        if arguments.privileged_critic:
+            start_config = dataclasses.replace(start_config, **privileged)
+        policy = model.Policy(start_config).to(device)
+        weights = policy_weights(checkpoint, config.handoff)
+        if start_config.privileged_critic and not checkpoint["model_config"].privileged_critic:
+            # The checkpoint has no privileged encoder: the policy's fresh one is kept.
+            weights.update(
+                (name, value)
+                for name, value in policy.state_dict().items()
+                if name.startswith("privileged_encoder.")
+            )
+        policy.load_state_dict(weights)
     if policy.config.value_levels != len(config.level_names):
         raise ValueError(
             f"the policy's critic has {policy.config.value_levels} levels, the learner trains "
