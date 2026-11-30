@@ -36,20 +36,24 @@ from lean.eval.store import NetworkAgent, RandomAgent, ScriptedAgent
 @dataclasses.dataclass
 class Row:
     """One member's line of a ladder: `agent`, `rating` and `error` in Elo, `games` its games
-    against the other members."""
+    against the other members, `unbounded` (Ladder.unbounded: the rating is only a bound,
+    held by the prior)."""
 
     agent: object
     rating: float
     error: float
     games: int
+    unbounded: bool = False
 
 
 class Ladder:
     """The ladder of `members` at `size` ships a side on the evaluator's store and game
     config. `target_elo`: the standard error every member is played to; `lot`: games per
-    planned pairing step (even: the sides alternate); `envs`: the runner's environments
-    (default the evaluator's); `refill_below`: plan more games when fewer than this many
-    scheduled games wait to start (default a quarter of the environments)."""
+    planned pairing step (even: the sides alternate); `settle_games`: the games after which a
+    member that scored nothing or everything is unbounded (see `unbounded`); `envs`: the
+    runner's environments (default the evaluator's); `refill_below`: plan more games when
+    fewer than this many scheduled games wait to start (default a quarter of the
+    environments)."""
 
     def __init__(
         self,
@@ -62,6 +66,7 @@ class Ladder:
         lot: int = 8,
         envs: int | None = None,
         refill_below: int | None = None,
+        settle_games: int = 64,
         log=None,
     ):
         self.evaluator, self.size = evaluator, size
@@ -76,7 +81,7 @@ class Ladder:
         self.envs = envs or evaluator.envs
         self.refill_below = refill_below or max(lot, self.envs // 4)
         self.pairs = list(itertools.combinations(range(len(members)), 2))
-        self.log = log
+        self.log, self.settle_games = log, settle_games
         count = len(members)
         # Per ordered pair of members (A, B): games and A's score, stored games first.
         self.games = torch.zeros(count, count, dtype=torch.float64)
@@ -114,16 +119,31 @@ class Ladder:
         rating, covariance = self.fit()
         errors = covariance.diagonal().clamp(min=0.0).sqrt() * ELO_PER_NAT
         games = (self.games + self.games.T).sum(1)
+        unbounded = self.unbounded()
         rows = [
             Row(agent, float(rating[index]) * ELO_PER_NAT + 1000.0, float(errors[index]),
-                int(games[index]))
+                int(games[index]), bool(unbounded[index]))
             for index, agent in enumerate(self.members)
         ]  # fmt: skip
         return sorted(rows, key=lambda row: -row.rating)
 
+    def unbounded(self) -> torch.Tensor:
+        """(members,) bool: members with at least `settle_games` games that scored nothing
+        or everything (the random agent, typically): their rating is only a bound, so their
+        error does not count towards the target and no games are planned for them."""
+        games = (self.games + self.games.T).sum(1)
+        score = (self.score + (self.games.T - self.score.T)).sum(1)
+        return (games >= self.settle_games) & ((score == 0) | (score == games))
+
+    def targets(self, variance: float) -> torch.Tensor:
+        """Per member the variance to reach: `variance`, infinite for unbounded members."""
+        return torch.where(self.unbounded(), math.inf, variance).double()
+
     def within_target(self) -> bool:
         _, covariance = self.fit()
-        return bool((covariance.diagonal() <= self.target_variance * (1.0 + 1e-9)).all())
+        return bool(
+            (covariance.diagonal() <= self.targets(self.target_variance) * (1.0 + 1e-9)).all()
+        )
 
     def plan(self, games: int, pending: torch.Tensor) -> list[tuple[int, int, int]]:
         """`games` new games as (member A, member B, side) by expected information
@@ -133,13 +153,15 @@ class Ladder:
         variance. Each lot alternates the sides."""
         planned = []
         extra = pending.clone()
+        unbounded = self.unbounded()
+        pairs = [pair for pair in self.pairs if not (unbounded[pair[0]] or unbounded[pair[1]])]
         for target in (self.target_variance, 0.0):
             wanted = games - len(planned)
             if wanted < self.lot:
                 break
             rating, covariance = self.fit(extra)
-            added = plan_pairings(rating, covariance, self.pairs, target, wanted, self.lot)
-            for (a, b), count in zip(self.pairs, added, strict=True):
+            added = plan_pairings(rating, covariance, pairs, self.targets(target), wanted, self.lot)
+            for (a, b), count in zip(pairs, added, strict=True):
                 planned += [(a, b, number % 2) for number in range(count)]
                 extra[a, b] += count
         return planned
@@ -227,7 +249,7 @@ class Ladder:
             planned = self.plan(wanted, pending)
             if self.log is not None:
                 rows = self.table()
-                worst = max(row.error for row in rows)
+                worst = max([row.error for row in rows if not row.unbounded] or [0.0])
                 self.log(
                     f"{self.size}v{self.size}: {self.played} played, {waiting} waiting, "
                     f"+{len(planned)} planned, largest error {worst:.1f} Elo, "
@@ -280,11 +302,11 @@ def write_table(path, size: int, rows: list[Row]) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["size", "agent", "name", "rating", "error", "games"])
+        writer.writerow(["size", "agent", "name", "rating", "error", "games", "unbounded"])
         for row in rows:
             writer.writerow(
                 [f"{size}v{size}", row.agent.id, name_of(row.agent), f"{row.rating:.1f}",
-                 f"{row.error:.1f}", row.games]
+                 f"{row.error:.1f}", row.games, int(row.unbounded)]
             )  # fmt: skip
 
 
@@ -293,6 +315,6 @@ def format_table(size: int, rows: list[Row]) -> str:
     for row in rows:
         lines.append(
             f"      {row.rating:8.1f} +- {row.error:5.1f}  {row.games:5d}  {row.agent.id} "
-            f"{name_of(row.agent)}"
+            f"{name_of(row.agent)}{' (unbounded: scored all or nothing)' if row.unbounded else ''}"
         )
     return "\n".join(lines)

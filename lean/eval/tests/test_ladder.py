@@ -206,3 +206,17 @@ def test_batched_calls_split_networks_of_unequal_use():
         )  # fmt: skip
     assert (outcome.result >= 0).all()
     assert any(count < 3 for count, _ in calls)
+
+
+def test_a_member_that_never_scores_is_unbounded_and_takes_no_more_games(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
+    other = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
+    ladder = Ladder(evaluator, [other, RandomAgent()], 2, settle_games=8)
+    anchor, second, lowest = 0, 1, 2
+    ladder.games[anchor, lowest] = 16  # the random agent lost all 16 games
+    ladder.games[anchor, second], ladder.score[anchor, second] = 40, 20
+    assert ladder.unbounded().tolist() == [False, False, True]
+    planned = ladder.plan(64, torch.zeros(3, 3, dtype=torch.float64))
+    assert planned and all(lowest not in (a, b) for a, b, _ in planned)
+    assert any(row.unbounded for row in ladder.table())

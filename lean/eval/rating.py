@@ -136,7 +136,7 @@ def plan_pairings(
     rating: torch.Tensor,
     covariance: torch.Tensor,
     pairs: list[tuple[int, int]],
-    target_variance: float,
+    target_variance: float | torch.Tensor,
     games: int,
     lot: int = 8,
 ) -> list[int]:
@@ -145,7 +145,9 @@ def plan_pairings(
     r_B)) most reduces the agents' variances in excess of `target_variance` (nats squared):
     sum over agents of max(variance - target, 0) before less after, the covariance updated
     by the lot (rank_one) before the next. Stops early when no pairing reduces the excess.
-    `rating` and `covariance` in nats (bradley_terry_fit; the anchor's variance zero)."""
+    `rating` and `covariance` in nats (bradley_terry_fit; the anchor's variance zero);
+    `target_variance` one number or one per agent (infinite: the agent's variance does not
+    count)."""
     added = [0] * len(pairs)
     if not pairs or games < lot:
         return added
@@ -154,9 +156,10 @@ def plan_pairings(
     second = torch.tensor([pair[1] for pair in pairs])
     expected = torch.sigmoid(rating[first] - rating[second])
     weight = lot * expected * (1.0 - expected)
+    target = torch.as_tensor(target_variance, dtype=torch.float64).expand(len(rating))
     for _ in range(games // lot):
         variance = covariance.diagonal()
-        excess = (variance - target_variance).clamp(min=0.0)
+        excess = (variance - target).clamp(min=0.0)
         if float(excess.sum()) <= 0.0:
             break
         columns = covariance[:, first] - covariance[:, second]  # (agents, pairs)
@@ -164,7 +167,7 @@ def plan_pairings(
             columns[first, torch.arange(len(pairs))] - columns[second, torch.arange(len(pairs))]
         )
         reduction = columns.square() * (weight / (1.0 + weight * spread))
-        after = (variance[:, None] - reduction - target_variance).clamp(min=0.0)
+        after = (variance[:, None] - reduction - target[:, None]).clamp(min=0.0)
         gain = (excess[:, None] - after).sum(0)
         best = int(gain.argmax())
         if float(gain[best]) <= 1e-12:
