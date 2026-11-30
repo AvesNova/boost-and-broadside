@@ -678,6 +678,15 @@ def main() -> None:
         help="default: LearnConfig.segments_per_update (with --envs, the update's shape)",
     )
     parser.add_argument(
+        "--team-size",
+        type=int,
+        default=None,
+        help=(
+            "ships per team, every game (LearnConfig.team_size_minimum and _maximum; "
+            "16 is 16v16, 64 is 64v64)"
+        ),
+    )
+    parser.add_argument(
         "--league-spare-slots",
         type=int,
         default=None,
@@ -777,6 +786,12 @@ def main() -> None:
         # resume keeps it): e.g. 8,192 environments x 1 segment = the same 1,048,576 ticks.
         if arguments.segments_per_update is not None:
             config = dataclasses.replace(config, segments_per_update=arguments.segments_per_update)
+        if arguments.team_size is not None:
+            config = dataclasses.replace(
+                config,
+                team_size_minimum=arguments.team_size,
+                team_size_maximum=arguments.team_size,
+            )
         if arguments.league_spare_slots is not None:
             config = dataclasses.replace(config, league_spare_slots=arguments.league_spare_slots)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
