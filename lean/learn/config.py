@@ -119,10 +119,12 @@ class LearnConfig:
     stream_rollout: bool = True
     # Optimiser (docs/rewrite/literature-recipe-2.md section 4): Adam without weight decay,
     # fused, global gradient clip; a step whose gradient norm is not finite is skipped. The
-    # learning rate rises linearly over `warmup_steps` Adam steps (2 / (1 - beta2) at beta2
-    # 0.999: about 16 updates at 128 steps each), then stays constant (no cooldown yet).
+    # learning rate rises linearly over the stage's warm-up, then stays constant (no cooldown
+    # yet): `warmup_steps` Adam steps in RL (2 / (1 - beta2) at beta2 0.999: about 16 updates
+    # at 128 steps each), `bc_warmup_steps` in the BC stage (4 updates at 128 steps each).
     learning_rate: float = 3e-4
     warmup_steps: int = 2000
+    bc_warmup_steps: int = 512
     # The learning rate after the warm-up: "constant" (the default), or "cosine" or "linear":
     # a fall from learning_rate at the warm-up's end to learning_rate_floor x learning_rate at
     # the stage's last Adam step (the stage's planned updates x epochs x minibatches).
@@ -179,29 +181,14 @@ class LearnConfig:
     # same with it on (logging-22).
     diagnostics_every: int = 16
     diagnostics_views: int = 64
-    # The detached pair probe on the diagnostics pass (lean.learn.probe, queue item 27, author
-    # 2026-11-29: the relative geometry of ship pairs measured from the trunk's tokens, no longer
-    # a loss term): probe_pairs ordered pairs drawn over the diagnosed views, every
-    # probe_held_out_every-th micro-batch held out; Adam at probe_learning_rate on minibatches
-    # of probe_batch rows to the plateau (no gain of probe_tolerance nats in the held-out loss
-    # over probe_patience checks, one every probe_check_every steps; at most probe_max_steps).
-    probe_pairs: int = 32768
-    probe_held_out_every: int = 4
-    probe_batch: int = 2048
-    probe_learning_rate: float = 1e-3
-    probe_check_every: int = 25
-    probe_patience: int = 3
-    probe_tolerance: float = 0.002
-    probe_max_steps: int = 2000
 
     # The BC stage (lean.train --stage bc): the student plays its own games (the same
     # rollouts as RL, the league holding only the scripted agent) and every head learns:
     # the policy by the cross-entropy to the scripted teacher's full distribution
     # (lean.scripted.decide's joint over the 42 actions) with weight bc_coefficient, no
     # surrogate; the entropy bonus, the critics and the auxiliary heads as in RL.
-    # 96 updates at parity (2,048 x 4 x 128) is 100.7M environment ticks: v2's 100M-tick BC
-    # stage, and the v1/v2 target of BC within 100M.
-    bc_updates: int = 96
+    # 48 updates at 2,048 x 1 x 512 is 50.3M environment ticks.
+    bc_updates: int = 48
     bc_coefficient: float = 1.0
     # The averaged weights the BC stage hands to RL: "ema", "uniform" or "live".
     handoff: str = "ema"
@@ -209,16 +196,13 @@ class LearnConfig:
     rl_updates: int = 1000
     # RL's teacher term: the same cross-entropy with weight teacher_coefficient *
     # teacher_decay ** k at RL update k (a reverse warm-up, as VPT's KL to the cloned
-    # policy), switched off for good once the win rate against the scripted agent (the
-    # league's tally, 0 until a game is played) reaches teacher_gate with at least
-    # teacher_gate_games games against it ended, or once the weight
-    # falls below teacher_cutoff.
+    # policy), switched off for good once the win rate in the decided games against the
+    # yardstick (wins over wins and losses, draws left out; League.yardstick_win_rate)
+    # reaches teacher_gate with at least teacher_gate_games decided games against it, or once
+    # the weight falls below teacher_cutoff.
     teacher_coefficient: float = 0.5
     teacher_decay: float = 0.95
     teacher_gate: float = 0.45
-    # The gate needs evidence (2026-11-29, arm 3's RL: at update 0 the few league games that
-    # ended inside the first 512 ticks, short and decisive, read a win rate of 1.000 and
-    # tripped it at once): at least this many games against the scripted agent ended.
     teacher_gate_games: int = 100
     teacher_cutoff: float = 0.005
 
@@ -371,23 +355,33 @@ class LearnConfig:
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
 
 
-def learning_rate(config: LearnConfig, step: int, total_steps: int | None = None) -> float:
+def stage_warmup_steps(config: LearnConfig, cloning: bool) -> int:
+    """The stage's warm-up in Adam steps: bc_warmup_steps in the BC stage (`cloning`), else
+    warmup_steps."""
+    return config.bc_warmup_steps if cloning else config.warmup_steps
+
+
+def learning_rate(
+    config: LearnConfig, step: int, total_steps: int | None = None, cloning: bool = False
+) -> float:
     """Learning rate of Adam step `step` (from 0, counted from the stage's start): linear
-    warm-up over config.warmup_steps steps, then config.learning_rate_decay: constant, or a
-    cosine or linear fall to config.learning_rate_floor x config.learning_rate at step
-    `total_steps` - 1 (the stage's Adam steps; needed by the two decays) and beyond."""
+    warm-up over the stage's warm-up steps (stage_warmup_steps; `cloning` the BC stage), then
+    config.learning_rate_decay: constant, or a cosine or linear fall to
+    config.learning_rate_floor x config.learning_rate at step `total_steps` - 1 (the stage's
+    Adam steps; needed by the two decays) and beyond."""
     if config.learning_rate_decay not in LEARNING_RATE_DECAYS:
         raise ValueError(
             f"learning_rate_decay is {config.learning_rate_decay!r}, not one of "
             f"{LEARNING_RATE_DECAYS}"
         )
-    rate = config.learning_rate * min(1.0, (step + 1) / max(1, config.warmup_steps))
+    warmup = stage_warmup_steps(config, cloning)
+    rate = config.learning_rate * min(1.0, (step + 1) / max(1, warmup))
     if config.learning_rate_decay == "constant":
         return rate
     if total_steps is None:
         raise ValueError(f"the {config.learning_rate_decay} decay needs the stage's Adam steps")
-    decay_steps = max(1, total_steps - 1 - config.warmup_steps)
-    progress = min(1.0, max(0.0, (step - config.warmup_steps) / decay_steps))
+    decay_steps = max(1, total_steps - 1 - warmup)
+    progress = min(1.0, max(0.0, (step - warmup) / decay_steps))
     if config.learning_rate_decay == "cosine":
         remaining = 0.5 * (1.0 + math.cos(math.pi * progress))
     else:

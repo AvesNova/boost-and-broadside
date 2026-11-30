@@ -4,15 +4,16 @@ the rule it guards."""
 import dataclasses
 import math
 
+import pytest
 import torch
 
-from lean.contract import FIRES, GLOBAL_COLUMNS, POWERS, REAL, STICKS
+from lean.contract import FIRES, GLOBAL_COLUMNS, POWERS, REAL, SHIP_SCALARS, STICKS
 from lean.game import GameConfig, card, core, draw_noise, observe, reset, step
 from lean.game.tests.values import game_value
 from lean.scripted import ScriptedConfig, act, chaser_act, draw_uniforms, personas
 from lean.scripted.opponent import nearest_enemies
 
-ENEMY_ALIVE = GLOBAL_COLUMNS.index("enemy_alive")
+ENEMY_ALIVE = GLOBAL_COLUMNS.index("enemy_alive_log")
 
 torch.set_num_threads(1)
 
@@ -302,7 +303,7 @@ def test_last_seen_values_freeze_and_time_since_seen_counts_and_caps():
 
 def test_never_seen_enemies_are_masked_and_seen_dead_enemies_drop_out():
     """Rules: a never-seen enemy is masked (and its row is zero); a ship dead for good is masked
-    once its death is seen; the enemy alive fraction counts only deaths the team has seen."""
+    once its death is seen; the enemy alive count counts only deaths the team has seen."""
     state = duel([(-VISION, 0.0), (-VISION, 300.0), (VISION, 0.0), (VISION, 300.0)])  # far apart
     obs = observe(FOG, state, 0)
     enemy = state.team == 1
@@ -311,7 +312,7 @@ def test_never_seen_enemies_are_masked_and_seen_dead_enemies_drop_out():
         and (obs.ship[enemy] == 0).all()
         and not obs.visible[enemy].any()
     )
-    assert torch.equal(obs.globals[:, ENEMY_ALIVE], torch.ones(1))
+    assert float(obs.globals[0, ENEMY_ALIVE]) == pytest.approx(math.log(2.0))
     # Enemy 1 in sight dies: the sighting records the death, the row leaves the mask.
     far = 2.0 * VISION  # ship 1 is a third of the vision range from ship 3, ship 0 out of sight
     state = duel([(0.0, 0.0), (far - VISION / 3.0, 0.0), (-far, 0.0), (far, 0.0)])
@@ -319,7 +320,7 @@ def test_never_seen_enemies_are_masked_and_seen_dead_enemies_drop_out():
     state = state.replace(alive=torch.tensor([[True, False, True, True]]))
     state = core.perceive(state, torch.zeros_like(state.exists))
     view = observe(FOG, state, 1)
-    assert not view.key_mask[0, 1] and float(view.globals[0, ENEMY_ALIVE]) == 0.5
+    assert not view.key_mask[0, 1] and float(view.globals[0, ENEMY_ALIVE]) == 0.0
     # Enemy 0 of team 1's view dies out of sight: team 1 does not know.
     hidden_death = state.replace(alive=torch.tensor([[False, False, True, True]]))
     assert torch.equal(observe(FOG, hidden_death, 1).globals, view.globals)
@@ -584,3 +585,52 @@ def test_tracking_off_is_the_egg_and_tracked_means_visible_the_tick_before():
     assert torch.equal(core.perceive(everyone, nothing).ticks_since_seen == 0, circle)
     off = core.perceive(everyone, nothing, tracking=False)
     assert torch.equal(off.ticks_since_seen == 0, egg)
+
+
+def test_every_ship_is_revealed_at_the_deal_then_fog_resumes():
+    """Rule: at the deal every ship is seen by the enemy team (the first observation shows
+    every enemy, current); from the first tick normal fog: an enemy far beyond every sight
+    reach (and the tracking circle) is hidden, held at its dealt row, still taken as alive."""
+    config = GameConfig(field_count=0, spawn="sides")
+    sizes = torch.tensor([[3, 3]]).expand(4, 2)
+    state = reset(config, 4, sizes, torch.Generator().manual_seed(1), CPU)
+    for team in (0, 1):
+        view = observe(config, state, team)
+        assert view.visible.all() and view.key_mask.all() and (view.since_seen == 0).all()
+        assert torch.equal(view.pos[..., 0], state.x)
+    dealt_x = state.x.clone()
+    far = 3.0 * VISION
+    spread = torch.tensor([[0.0, 1.0, 2.0, 0.0, 1.0, 2.0]]) * 10.0
+    state = state.replace(
+        x=torch.tensor([[-far, -far, -far, far, far, far]]).expand(4, 6) + spread,
+        y=torch.zeros(4, 6) + spread,
+    )
+    state, _ = step(config, state, idle(state), no_noise(state))
+    view = observe(config, state, 0)
+    enemy = state.team == 1
+    assert not view.visible[enemy].any() and view.key_mask[enemy].all()
+    assert torch.equal(view.pos[..., 0][enemy], dealt_x[enemy])
+
+
+def test_a_zone_death_out_of_sight_stays_hidden_until_seen():
+    """Rule: an enemy the zone kills out of the team's sight still counts as alive to the team
+    (attended, in the enemy count) until its wreck is seen."""
+    # Team 0: ship 0 at the centre; team 1: ship 1 beyond the edge with no shield, ship 2 safe;
+    # both far out of ship 0's sight.
+    state = duel([(0.0, 0.0), (FOG.arena_radius + 400.0, 0.0), (0.0, -2.0 * VISION)])
+    state = state.replace(shield=torch.tensor([[100.0, 0.0, 100.0]]))
+    state = core.perceive(state, torch.tensor([[False, True, False]]))  # ship 1 seen once
+    before = observe(FOG, state, 0)
+    assert before.key_mask[0].tolist() == [True, True, False]  # ship 2 never seen
+    state, out = step(FOG, state, idle(state), no_noise(state))
+    assert out.died[0].tolist() == [False, True, False] and not out.done[0]
+    view = observe(FOG, state, 0)
+    assert not view.visible[0, 1] and torch.equal(view.key_mask, before.key_mask)
+    assert float(view.ship[0, 1, SHIP_SCALARS + 1]) == 1.0  # its alive flag, as last seen
+    assert float(view.globals[0, ENEMY_ALIVE]) == pytest.approx(math.log(2.0))
+    # The wreck comes into sight: the death is seen.
+    edge = FOG.arena_radius + 400.0
+    state = state.replace(x=torch.tensor([[edge - VISION / 3.0, edge, 0.0]]))
+    state = core.perceive(state, torch.zeros_like(state.exists))
+    view = observe(FOG, state, 0)
+    assert not view.key_mask[0, 1] and float(view.globals[0, ENEMY_ALIVE]) == 0.0

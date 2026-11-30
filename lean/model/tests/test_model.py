@@ -12,6 +12,7 @@ from lean.game import GameConfig
 from lean.model import ModelConfig, Policy, decode_value, hl_gauss_targets, value_bin_centres
 from lean.model.agent import Stepper, split_weights, stepper_weights
 from lean.model.policy import (
+    OBS_FIELDS,
     Spatial,
     field_heading,
     next_state_centres,
@@ -69,11 +70,12 @@ def make_obs(
         pending=torch.where(
             key_mask, torch.randint(0, JOINT, (*lead, slots), generator=generator), JOINT
         ),
+        field_mask=torch.ones(*lead, fields, dtype=torch.bool),
     )
 
 
 SHIP_NAMES = ("ship", "pos", "heading", "key_mask", "own", "visible", "since_seen", "pending")
-FIELD_NAMES = ("field", "field_pos")
+FIELD_NAMES = ("field", "field_pos", "field_mask")
 
 
 def index_obs(obs, index):
@@ -332,6 +334,64 @@ def test_fields_are_an_unordered_memory_with_no_outputs():
     assert not torch.allclose(base[0][live], empty[0][live], atol=1e-4)
 
 
+MASKED_FIELD_OPTIONS = {
+    "plain": {},
+    "body_frame": {"body_frame": True},
+    "ln_keys": {"attention_scales_with_keys": True},
+    "privileged_critic": {"privileged_critic": True},
+    "all": {
+        "body_frame": True,
+        "attention_scales_with_keys": True,
+        "privileged_critic": True,
+        "recurrence": "gru",
+    },
+}
+
+
+@pytest.mark.parametrize("option", MASKED_FIELD_OPTIONS)
+def test_masked_fields_are_absent_fields(option):
+    """Catches a masked field slot that is still attended or counted: masking slots gives the
+    outputs of the observation without them, whatever their contents and positions (a parked
+    slot far off the map), and masking every slot gives the outputs with no field slots (the
+    game token keeps every query's softmax defined). With body-frame attention, with the
+    attention scaled by ln(valid keys) (a masked field is not a valid key) and with the
+    privileged critic reading a record."""
+    from lean.model.tests.test_privileged import live_encoder, make_record
+
+    options = MASKED_FIELD_OPTIONS[option]
+    envs, slots, count = 3, 6, 5
+    policy = make_policy(**options)
+    privileged = None
+    if options.get("privileged_critic"):
+        policy = live_encoder(policy)
+        privileged = make_record((envs,), slots)
+    obs = make_obs((envs,), slots, fields=count)
+    kept = torch.tensor([0, 2, 3])
+    masked = SimpleNamespace(**vars(obs))
+    masked.field_mask = torch.zeros(envs, count, dtype=torch.bool)
+    masked.field_mask[:, kept] = True
+    masked.field = obs.field.clone()
+    masked.field[:, [1, 4]] = 1e3  # contents of masked slots are never read
+    masked.field_pos = obs.field_pos.clone()
+    masked.field_pos[:, [1, 4]] = 1.0e7  # a parked slot's position (lean.game.core.PARKED_FIELD)
+    without = select(obs, FIELD_NAMES, kept)
+    every_masked = SimpleNamespace(**vars(obs))
+    every_masked.field_mask = torch.zeros(envs, count, dtype=torch.bool)
+    none = select(obs, FIELD_NAMES, torch.arange(0))
+    carry = torch.randn(policy.initial_carry(envs, slots, "cpu").shape)
+    with torch.no_grad():
+        first = policy.step(masked, carry, privileged=privileged)
+        second = policy.step(without, carry, privileged=privileged)
+        third = policy.step(every_masked, carry, privileged=privileged)
+        fourth = policy.step(none, carry, privileged=privileged)
+    live = obs.key_mask
+    for a, b in ((first, second), (third, fourth)):
+        assert torch.isfinite(a[0]).all()
+        assert torch.allclose(a[0][live], b[0][live], atol=1e-5)
+        assert torch.allclose(a[1][live], b[1][live], atol=1e-5)
+        assert torch.allclose(a[2], b[2], atol=1e-5)
+
+
 def test_attention_reads_only_relative_positions():
     """Catches absolute position entering attention through the rotary terms: translating
     every ship and field together (each keeping its heading) changes no output of a spatial
@@ -439,6 +499,62 @@ def test_the_coarsest_band_alone_tells_apart_every_separation_on_the_map():
     waves = rotary.waves[2 * (bands - 1) : 2 * bands].double()
     recovered = torch.linalg.solve(waves, phase.T).T
     assert (recovered - separation.double()).abs().max() < 0.1  # metres
+
+
+def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
+    """Catches the large game's pieces not composing: a 64v64 game under the nearest-ships hit
+    test (more slots than GameConfig.near_targets) with some field slots parked (a field count
+    below the maximum) gives each team an observation whose parked slots are masked, and the
+    policy with every option on gives finite outputs that equal those with the parked slots
+    removed."""
+    from lean.game import core
+
+    config = GameConfig(field_count=6, field_count_minimum=2)
+    envs, per_team = 4, 64
+    assert core.hit_targets(config, 2 * per_team) < 2 * per_team
+    generator = torch.Generator().manual_seed(3)
+    sizes = torch.tensor([[per_team, per_team]]).expand(envs, 2)
+    state = core.reset(config, envs, sizes, generator, torch.device("cpu"))
+    for _ in range(4):
+        slots = state.x.shape[1]
+        action = torch.stack(
+            [
+                torch.randint(0, 7, (envs, slots), generator=generator),
+                torch.randint(0, 3, (envs, slots), generator=generator),
+                torch.ones(envs, slots, dtype=torch.long),
+            ],
+            -1,
+        )
+        state, _ = core.tick(config, state, action, generator)
+    policy = make_policy(
+        body_frame=True,
+        attention_scales_with_keys=True,
+        privileged_critic=True,
+        recurrence="gru",
+    )
+    for team in (0, 1):
+        obs = core.observe(config, state, team)
+        assert obs.ship.shape[:2] == (envs, 2 * per_team)
+        parked = ~obs.field_mask
+        assert parked.any() and obs.field_mask.any()
+        assert torch.equal(obs.field_mask, core.field_mask(state.fields))
+        assert torch.isfinite(obs.ship).all() and torch.isfinite(obs.globals).all()
+        carry = policy.initial_carry(envs, 2 * per_team, "cpu")
+        with torch.no_grad():
+            logits, value_logits, _ = policy.step(obs, carry)
+        live = obs.key_mask
+        assert torch.isfinite(logits[live]).all() and torch.isfinite(value_logits[live]).all()
+        # The environments with the same number of fields in use, those slots kept.
+        count = obs.field_mask.sum(-1)
+        rows = torch.nonzero(count == count[0]).flatten()
+        kept = torch.nonzero(obs.field_mask[0]).flatten()
+        rows = rows[obs.field_mask[rows][:, kept].all(-1)]
+        subset = SimpleNamespace(**{name: getattr(obs, name)[rows] for name in OBS_FIELDS})
+        trimmed = select(subset, FIELD_NAMES, kept)
+        with torch.no_grad():
+            full = policy.step(subset, carry[:, rows])
+            fewer = policy.step(trimmed, carry[:, rows])
+        assert torch.allclose(full[0][live[rows]], fewer[0][live[rows]], atol=1e-5)
 
 
 def test_same_weights_run_at_any_ship_and_field_count():
@@ -713,7 +829,7 @@ def test_backward_reaches_every_parameter_and_no_masked_row(recurrence):
         assert torch.isfinite(grad).all()
         assert grad[~obs.key_mask].abs().max() == 0, f"a masked row's {name} has a gradient"
         assert grad[obs.key_mask].abs().sum() > 0
-    for name in FIELD_NAMES:
+    for name in ("field", "field_pos"):
         grad = getattr(obs, name).grad
         assert torch.isfinite(grad).all() and grad.abs().sum() > 0
     # The carry (state and buffer) of a row masked at tick 0 is cut by keep = 0.
@@ -1235,7 +1351,6 @@ def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
 
 def test_symlog_round_trips_and_is_linear_at_knee_zero():
     """Catches a symlog whose inverse is not symexp, or a linear support transformed."""
-    from lean.model.value import symexp
 
     _, _, knee, _ = all_supports()
     scales = torch.tensor([1e-6, 1e-3, 1.0, 1e3])
@@ -1249,7 +1364,6 @@ def test_hl_gauss_decodes_to_the_target_within_a_bin_on_every_support():
     """Catches a target or decode in the wrong space: on every head's support the HL-Gauss
     target of a value inside the measured range decodes (centres mapped back to target
     units) to that value within the width of the bin it falls in."""
-    from lean.model.value import symexp
 
     low, high, knee, centres = all_supports()
     fraction = torch.rand(2000, low.numel(), generator=torch.Generator().manual_seed(0))
@@ -1289,25 +1403,16 @@ def test_circular_bins_wrap_with_no_seam():
         assert torch.allclose(targets, shifted, atol=1e-5)
 
 
-def test_the_gun_error_bins_crowd_near_zero_and_the_supports_have_their_sizes():
-    """Catches a geometry support with the wrong bin count or a gun-error circle that is not
-    finest near zero (a hit needs about 8 mrad of aim at 300 m)."""
-    from lean.model.geometry import PAIR_COLUMNS, column_centres
+def test_the_damage_support_has_its_size():
+    """Catches a damage support with the wrong bin count or one the policy does not hold."""
+    from lean.model.geometry import column_centres
 
     config = ModelConfig()
-    for column in (*PAIR_COLUMNS, config.damage_column):
-        assert column_centres(column).shape == (column.bins,)
-        assert column.bins in (15, 31, 63, 127)  # 2^n - 1 (author 2026-11-29)
-    gun = next(column for column in PAIR_COLUMNS if column.name == "gun_error")
-    edges = symexp(
-        torch.cat([column_centres(gun) - 0.5 * column_centres(gun).diff()[0], torch.tensor([0.0])]),
-        gun.knee,
-    )
-    widths = symexp(column_centres(gun), gun.knee).diff().abs()
-    assert widths.min() < 0.002 and widths.max() > 0.2  # 127 bins: 1.6 mrad to 0.25 rad
-    assert edges[0] == pytest.approx(-math.pi, abs=1e-4)
+    column = config.damage_column
+    assert column_centres(column).shape == (column.bins,)
+    assert column.bins in (15, 31, 63, 127)  # 2^n - 1
     policy = make_policy()
-    assert torch.equal(policy.support("damage").centres[0], column_centres(config.damage_column))
+    assert torch.equal(policy.support("damage").centres[0], column_centres(column))
 
 
 def test_the_critics_levels_are_the_learners():

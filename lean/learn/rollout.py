@@ -189,8 +189,6 @@ class Rollout:
     observed: (T, S, N) bool, the rows the seat sees (its living ships and the visible living
     enemies, observed_rows): the rows the next-state, hit, incoming-hit and damage
     losses train (author 2026-11-28; hidden enemies masked).
-    geometry: (T, S, N, lean.game.GEOMETRY_COLUMNS) lean.game.geometry_record, every slot of
-    the seat's environment (the pair probe reads the observed rows only, lean.learn.probe).
     fallen: (T, S, N) bool, the seat's team's dead ships still in the match (their value in
     the returns on the team-wide levels is their living team-mates' mean,
     returns.fallen_team_values).
@@ -229,7 +227,6 @@ class Rollout:
     next_valid: Tensor | None
     horizon_valid: Tensor | None
     observed: Tensor | None
-    geometry: Tensor | None
     fallen: Tensor | None
     hit_label: Tensor | None
     deal_row: Tensor | None
@@ -260,7 +257,6 @@ class Rollout:
         "next_valid",
         "horizon_valid",
         "observed",
-        "geometry",
         "fallen",
         "deal_row",
         "privileged",
@@ -334,8 +330,7 @@ def next_state_targets(
 
 def observed_rows(observation) -> Tensor:
     """(..., N) bool: the rows the team sees (its living ships and the visible living enemies):
-    the rows the next-state, hit, incoming-hit and damage losses train and the pair probe
-    reads (lean.learn.probe)."""
+    the rows the next-state, hit, incoming-hit and damage losses train."""
     return observation.key_mask & observation.visible
 
 
@@ -954,7 +949,6 @@ def advance(
         & visible_after
         & ~seat_done[:, None],
         "observed": observed,
-        "geometry": game.geometry_record(game_config, state).index_select(0, seat_environment),
         "fallen": fallen(state, seat_environment, seat_team),
         # The training games' statistics (logging-22), summed over the tick on the device.
         "game": tick_game_sums(

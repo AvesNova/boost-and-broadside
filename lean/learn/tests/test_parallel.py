@@ -168,6 +168,7 @@ def test_two_processes_merged_tallies_match_one_process_holding_both_games():
     merge_all(halves, previous)
     for league in halves:
         assert torch.equal(league.ended, one.ended)
+        assert torch.equal(league.decided, one.decided)
         assert torch.allclose(league.games, one.games, rtol=1 - config.league_decay)
         assert torch.allclose(league.win_rates(), one.win_rates())
     for name in League.TALLIES:

@@ -257,16 +257,16 @@ def test_a_handful_of_early_wins_does_not_trip_the_gate():
         league.record(
             torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
         )
-    assert league.scripted_win_rate() == 1.0 and league.scripted_games() == 5.0
+    assert league.yardstick_win_rate() == 1.0 and league.yardstick_decided_games() == 5.0
     term = TeacherTerm()
-    assert term.weight(config, league.scripted_win_rate(), league.scripted_games()) > 0.0
+    assert term.weight(config, league.yardstick_win_rate(), league.yardstick_decided_games()) > 0.0
     assert not term.off
     for _ in range(95):
         league.record(
             torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
         )
-    assert league.scripted_games() == 100.0  # not decayed (the win tallies are)
-    assert term.weight(config, league.scripted_win_rate(), league.scripted_games()) == 0.0
+    assert league.yardstick_decided_games() == 100.0  # not decayed (the win tallies are)
+    assert term.weight(config, league.yardstick_win_rate(), league.yardstick_decided_games()) == 0.0
     assert term.off
 
 
@@ -279,16 +279,43 @@ def test_the_teacher_term_ends_by_its_decay_alone():
     assert term.off
 
 
+def test_the_gate_leaves_draws_out():
+    """Catches draws counted in the gate: many draws with few wins would read about 0.47 as
+    halves and trip it, but the decided games read about 0.2 and keep the term on; draws do not
+    count towards its minimum of decided games; a run of wins then trips it."""
+    config = LearnConfig(teacher_gate=0.45, teacher_gate_games=100)
+    _, _, _, opponent, _, _, _ = small(league=True)
+    league = opponent.league
+
+    def play(won: bool, drawn: bool) -> None:
+        league.record(
+            torch.tensor([0]), torch.tensor([True]), torch.tensor([won]), torch.tensor([drawn])
+        )
+
+    for _ in range(22):
+        for won, drawn in [(True, False)] + [(False, True)] * 40 + [(False, False)] * 4:
+            play(won, drawn)
+    assert league.yardstick_decided_games() == 110.0
+    assert float(league.win_rates()[0]) > 0.45  # draws as half
+    assert league.yardstick_win_rate() < 0.3
+    term = TeacherTerm()
+    assert term.weight(config, league.yardstick_win_rate(), league.yardstick_decided_games()) > 0
+    for _ in range(200):
+        play(True, False)
+    assert term.weight(config, league.yardstick_win_rate(), league.yardstick_decided_games()) == 0
+    assert term.off
+
+
 def test_the_gate_reads_zero_until_a_scripted_game_is_played():
     """The policy is assumed to lose every game at the start: the league's win rate against
     the scripted agent reads 0, not the sampler's 0.5 prior, until a game has ended."""
     _, _, _, opponent, _, _, _ = small(league=True)
     league = opponent.league
-    assert league.scripted_win_rate() == 0.0 and float(league.win_rates()[0]) == 0.5
+    assert league.yardstick_win_rate() == 0.0 and float(league.win_rates()[0]) == 0.5
     league.record(
         torch.tensor([0]), torch.tensor([True]), torch.tensor([True]), torch.tensor([False])
     )
-    assert league.scripted_win_rate() == 1.0
+    assert league.yardstick_win_rate() == 1.0
 
 
 def test_an_rl_update_weighs_the_teacher_term_as_given():
@@ -430,16 +457,20 @@ def test_update_refuses_an_optimiser_that_cannot_skip_without_a_host_read():
         update(config, policy, torch.optim.Adam(policy.parameters()), rollout, generator=generator)
 
 
-def test_the_learning_rate_warms_up_over_its_adam_steps_then_stays_constant():
+@pytest.mark.parametrize("cloning", [False, True])
+def test_the_learning_rate_warms_up_over_its_adam_steps_then_stays_constant(cloning):
+    """Catches a stage warmed up over the other stage's steps: RL over warmup_steps, the BC
+    stage over bc_warmup_steps."""
     config = LearnConfig()
-    warmup, peak = config.warmup_steps, config.learning_rate
+    warmup = config.bc_warmup_steps if cloning else config.warmup_steps
+    peak = config.learning_rate
     assert warmup % 2 == 0  # the half-way step below
-    assert learning_rate(config, 0) == pytest.approx(peak / warmup)
-    assert learning_rate(config, warmup // 2 - 1) == pytest.approx(peak / 2)
+    assert learning_rate(config, 0, cloning=cloning) == pytest.approx(peak / warmup)
+    assert learning_rate(config, warmup // 2 - 1, cloning=cloning) == pytest.approx(peak / 2)
     assert (
-        learning_rate(config, warmup - 1)
-        == learning_rate(config, warmup)
-        == learning_rate(config, 10**7)
+        learning_rate(config, warmup - 1, cloning=cloning)
+        == learning_rate(config, warmup, cloning=cloning)
+        == learning_rate(config, 10**7, cloning=cloning)
         == peak
     )
 

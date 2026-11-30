@@ -12,8 +12,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   42 policy logits, `value_levels` value levels x 63 bins (3: the learner's, lean.learn; 5 with
   the objective levels); `sequence` returns a `Sequence` (NamedTuple)
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
-  (3), the damage logits (31), the seen logits (2) and the ships' trunk tokens (T, E, N, 128:
-  the learner's detached pair probe reads them, lean.learn.probe).
+  (3), the damage logits (31) and the seen logits (2).
 - `priors.py` + `priors.json`: the categorical heads' measured marginals, their initial
   biases (queue item 25).
 - `agent.py`: how a network acts, shared by `lean.learn`'s rollout and `lean.eval`'s runner:
@@ -33,8 +32,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   next-state record of one game step (collect records it: the next-state columns, the incoming
   damage by kind, the seen label); `next_state_cross_entropy` is the loss.
 - `geometry.py`: categorical supports (`GeometryColumn`, the circular supports, `SupportTable`
-  and their HL-Gauss targets) and the pair probe's columns (`PAIR_COLUMNS`; the probe itself
-  is the learner's, `lean.learn.probe`).
+  and their HL-Gauss targets).
 
 ## Shape
 
@@ -50,20 +48,22 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 ## The pieces
 
 - **Encoder:** per kind (ship, game, field) `gelu(norm(Linear))`, then a shared Linear and norm.
-  The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 9 since 2026-11-28: the zone now
-  and at its stage's end, the time to the stage's end, the alive fractions) + the position code
+  The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 10: the zone now and at its
+  stage's end, the time to the stage's end, ln of the own and enemy alive counts and ln of
+  their ratio) + the position code
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
-  the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 21 scalars
-  since queue item 27 (author 2026-11-29): the medium at the ship (ln n and its world-frame
-  gradient) added, so the model sees the field it is in directly (until then only through
+  the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 25 scalars:
+  the last four the local counts of allies and enemies near the ship (lean.game.core
+  `local_counts`); the medium at the ship (ln n and its world-frame gradient) added in item 27, so the model sees the field it is in directly (until then only through
   attention to the field rows and its own speed), and the zone distance unclipped (symlog);
   a field row is its radius and ln n (the band width, the same on every field, dropped).
   lean/game/NOTES.md "Feature scales" has the scales.
 - **Spatial:** pre-norm attention of the trunk tokens over trunk tokens and fields in one
   softmax, an element-wise sigmoid gate after the values are rotated back, a gated MLP. No
-  biases, no null key.
+  biases, no null key. A field slot with `Obs.field_mask` False and a ship row with key_mask
+  False are -inf keys; the game token is always a key, so a query has one with no field in use.
 - **Temporal:** Griffin's recurrent block (4-tap causal convolution, RG-LRU) by
   `linear_scan` (core-decisions "The training-path fixes"), then a gated MLP. Resets and masks are folded into decay and update. A state
   starting from zero takes its first input at scale 1 (recurrentgemma's rule), which makes
@@ -119,7 +119,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 column: ln 63 = 4.143 at a uniform prediction (a fresh head starts at its measured
 marginal, below that). Bin counts per head since queue item 25 (one count per head from
 15 / 31 / 63 / 127, 2^n - 1; docs/rewrite/sections/heads-25.md): the critic and the
-next-state columns 63, the damage 31 (the pair probe's columns 127, lean.learn.probe).
+next-state columns 63, the damage 31.
 Every categorical support is uniform in its bin space s(x) = sign(x) knee
 ln(1 + |x| / knee) (`lean.model.value.symlog`; knee 0 = linear): 57 across the measured range,
 the outermost centres at the measured ends, then `BUFFER_COLUMNS` = 3 more of the same width
@@ -298,8 +298,7 @@ no GPU: not measured on one), freshly initialised weights.
   `geometry_heads`, `pair_*`, `field_column` and `edge_column` settings, their priors). The
   field side could not work: it was the raw map memory in the offset frame, and the trunk
   keeps no offset-frame position for the ship (docs/rewrite/sections/fields-26.md). The ship
-  pairs stopped being a loss term: they are now a detached probe on the diagnostics pass
-  (lean.learn.probe), which measures what the trunk holds without shaping it.
+  pairs stopped being a loss term; the detached probe that replaced them was removed too.
 - **The map-edge head:** its target (the zone distance) is an input; predicting an input
   taught nothing.
 

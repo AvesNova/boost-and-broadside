@@ -21,7 +21,7 @@ turns a game's sums into the stored style (per game and seat, small floats):
   is at most their sum). The game's `hit_damage` lumps both; `bullet_damage` and
   `collision_damage` are its parts. A collision hits both ships, each credited to the other.
 - tail_hits: bullet hits whose shooter is in the target's rear cone: the target's train angle
-  to the shooter (`lean.game.train_angle`, the one `pair_geometry` gives; from its nose to the
+  to the shooter (`lean.game.train_angle`, from its nose to the
   line to the shooter, at the start of the hit's tick) is beyond `TAIL_CHASE_ANGLE` either way.
   The tail-chase share of hits is tail_hits / bullet_hits (the `styles` view's `tail_share`).
   Collisions are not part of it (they have no shooter).

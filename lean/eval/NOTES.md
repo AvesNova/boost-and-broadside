@@ -16,8 +16,9 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
 `net:CHECKPOINT[:live|ema|uniform]` (ema by default), or an agent id in the store. Game options
-(`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions;
-evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
+(`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions
+(`--fields N`: exactly N fields in every game; without it the training game's range of
+counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
 then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`, `report`, `elo`.
 
 ## Files
@@ -49,8 +50,8 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   `bullet_hits` and `collision_hits` count each cause (shooter, target, tick; a collision hits
   both ships, each credited to the other; a pair with both in one tick counts once in each, so
   `hits` is at most their sum). `tail_hits` counts the bullet hits whose shooter is in the
-  target's rear cone: the target's train angle to the shooter (`lean.game.train_angle`, the one
-  `pair_geometry` computes, from the target's nose to the line to the shooter, geometry at the
+  target's rear cone: the target's train angle to the shooter (`lean.game.train_angle`,
+  from the target's nose to the line to the shooter, geometry at the
   start of the hit's tick) beyond `style.TAIL_CHASE_ANGLE` (120 degrees, either side: the
   shooter inside the 120-degree cone behind the tail, the target's nose more than 120 degrees
   from the shooter). Tail-chase share = tail_hits / bullet_hits (the `styles` view's

@@ -108,7 +108,12 @@ def main() -> None:
     parser.add_argument("--zone-shrink-speed", type=float, default=None)
     parser.add_argument("--arena-radius", type=float, default=None)
     parser.add_argument("--spawn", choices=("mixed", "sides"), default=None)
-    parser.add_argument("--fields", type=int, default=None)
+    parser.add_argument(
+        "--fields",
+        type=int,
+        default=None,
+        help="exactly this many fields in every game (default: the training game's range)",
+    )
     parser.add_argument("--no-fog", action="store_true")
     arguments = parser.parse_args()
 
@@ -119,6 +124,7 @@ def main() -> None:
             ("arena_radius", arguments.arena_radius),
             ("spawn", arguments.spawn),
             ("field_count", arguments.fields),
+            ("field_count_minimum", arguments.fields),
         )
         if value is not None
     }

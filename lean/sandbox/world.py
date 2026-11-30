@@ -221,11 +221,12 @@ class World:
 
 
 def field_list(state) -> list[tuple[float, float, float, float, float]]:
-    """The first environment's fields as (x, y, radius, band, level in half-octaves)."""
+    """The first environment's fields in use as (x, y, radius, band, level in half-octaves)."""
     columns = state.fields[0]  # rows x, y, radius, band, target ln n
     return [
         (float(x), float(y), float(r), float(b), float(t) / card.LN_SQRT2)
         for x, y, r, b, t in zip(*columns)
+        if float(r) > 0.0
     ]
 
 
@@ -254,9 +255,11 @@ class HitRange(World):
         self.finished_hits: list = []
         self.spreads = deque()  # (end tick, straight miss a, turned miss b, range at fire)
         self.kill_log = deque()  # (tick, time to kill)
-        # no refractive-index fields: a clean range (they are moved far off the map)
-        self.state.fields[:, 0] = 1e7
-        self.state.fields[:, 1] = 1e7
+        # no refractive-index fields: a clean range (every slot parked)
+        self.state.fields[:, core.FIELD_X] = core.PARKED_FIELD
+        self.state.fields[:, core.FIELD_Y] = core.PARKED_FIELD
+        self.state.fields[:, core.FIELD_RADIUS] = 0.0
+        self.state.fields[:, core.FIELD_TARGET] = 0.0
         self.shooter_speed = float(self.state.speed[0, 0])
         self.shooter_ground = math.hypot(
             float(self.state.velocity_x[0, 0]), float(self.state.velocity_y[0, 0])

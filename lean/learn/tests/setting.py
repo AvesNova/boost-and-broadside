@@ -15,6 +15,7 @@ SMALL = dict(
     minibatches=2,
     epochs=1,
     warmup_steps=1,
+    bc_warmup_steps=1,
     self_play_share=0.5,
     # Every slot's capacity the whole league (C = L): the tests place members on rows by hand;
     # level 2 has its own tests (test_league's member draws).

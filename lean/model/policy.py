@@ -966,9 +966,7 @@ class Policy(nn.Module):
         HIT_CLASSES) (the outcome of the bullet each ship emits on that tick), the carry
         after the last tick; the incoming-hit logits (T, E, N, incoming classes) and the damage
         logits (T, E, N, damage bins) (what hits the ship on this tick's step, and its
-        damage); the seen logits (T, E, N, 2) (in an enemy's sight after the step); and the
-        ships' trunk tokens (T, E, N, width), which the heads read (the learner's pair probe
-        reads them detached, lean.learn.probe).
+        damage); and the seen logits (T, E, N, 2) (in an enemy's sight after the step).
         """
         if position_offset is not None and position_offset.dim() == 2:
             position_offset = position_offset[None]
@@ -1044,9 +1042,9 @@ class Policy(nn.Module):
                 )
             )
 
+        # The game token is always a key, so every query has one even with no field in use.
         live = torch.cat([torch.ones_like(obs["key_mask"][..., :1]), obs["key_mask"]], -1)
-        every_field = live.new_ones(live.shape[:-1] + (field_pos.shape[-2],))  # always present
-        attendable = torch.cat([live, every_field], -1).flatten(0, 1)[:, None, None, :]
+        attendable = torch.cat([live, obs["field_mask"]], -1).flatten(0, 1)[:, None, None, :]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
@@ -1105,7 +1103,6 @@ class Policy(nn.Module):
             incoming_logits,
             damage_logits,
             seen_logits,
-            ships if with_auxiliary else None,
         )
 
 
@@ -1139,7 +1136,6 @@ class Sequence(NamedTuple):
     incoming: Tensor | None = None
     damage: Tensor | None = None
     seen: Tensor | None = None
-    ships: Tensor | None = None  # the ships' trunk tokens (T, E, N, width)
 
 
 def field_heading(field_pos: Tensor) -> Tensor:
@@ -1159,5 +1155,6 @@ OBS_FIELDS = (
     "visible",
     "since_seen",
     "pending",
+    "field_mask",
 )
 FOG_FEATURES = 2  # visible, since_seen

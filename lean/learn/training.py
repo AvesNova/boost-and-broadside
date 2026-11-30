@@ -183,22 +183,21 @@ def accumulate(summed: list | None, gradients) -> list:
 @dataclass
 class TeacherTerm:
     """RL's teacher term: weight teacher_coefficient * teacher_decay ** k at RL update k (a
-    reverse warm-up), off for good once the win rate against the scripted agent reaches
-    teacher_gate (with at least teacher_gate_games games against it ended: a few short early
-    games are no evidence) or the weight falls below teacher_cutoff. The win rate reads 0 until
-    a game against the scripted agent has been played (the policy is assumed to lose them
-    all)."""
+    reverse warm-up), off for good once the win rate in the decided games against the
+    yardstick reaches teacher_gate with at least teacher_gate_games decided games against it
+    ended, or once the weight falls below teacher_cutoff. The win rate reads 0 until a decided
+    game against the yardstick has ended."""
 
     updates: int = 0
     off: bool = False
 
-    def weight(self, config: LearnConfig, scripted_win_rate: float, scripted_games: float) -> float:
-        """The term's weight for this update; advances the schedule by one update.
-        `scripted_games`: the games ended against the scripted agent so far
-        (League.scripted_games)."""
+    def weight(self, config: LearnConfig, win_rate: float, decided_games: float) -> float:
+        """The term's weight for this update; advances the schedule by one update. `win_rate`
+        (League.yardstick_win_rate) and `decided_games` (League.yardstick_decided_games): the
+        decided games against the yardstick, draws left out."""
         weight = config.teacher_coefficient * config.teacher_decay**self.updates
-        gate = scripted_win_rate >= config.teacher_gate
-        if (gate and scripted_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
+        gate = win_rate >= config.teacher_gate
+        if (gate and decided_games >= config.teacher_gate_games) or weight < config.teacher_cutoff:
             self.off = True
         self.updates += 1
         return 0.0 if self.off else weight
@@ -322,9 +321,8 @@ def minibatch_loss(
     teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus, negative),
     value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
-    units to the measures, and the ships' trunk tokens as `trunk` (detached, as every measure:
-    the pair probe's input, lean.learn.probe). `privileged` (T, B, N, PRIVILEGED_COLUMNS):
-    the privileged critic's record (Policy.sequence; the value term then reads it), or None.
+    units to the measures. `privileged` (T, B, N, PRIVILEGED_COLUMNS): the privileged
+    critic's record (Policy.sequence; the value term then reads it), or None.
 
     The measures beyond the loss terms (logging-22; extra reductions, none written back):
     the policy's per factor (diagnostics.factor_measures), the teacher's
@@ -446,7 +444,6 @@ def minibatch_loss(
         for index, (_, rows, count) in enumerate(horizon_parts):
             extra.update(next_state_errors(policy, next_state, next_target, rows, count, index))
         extra.update(damage_errors(policy, damage_logits, damage_target, struck))
-        extra["trunk"] = outputs.ships  # the ships' trunk tokens, for the pair probe
 
     loss = (
         surrogate_weight * surrogate
@@ -634,7 +631,6 @@ def update(
     compiled: bool = False,
     gradients: bool = False,
     diagnose_heads: bool = False,
-    probe=None,
     parallel=None,
 ) -> dict[str, float]:
     """One update on the views of `data` (a RolloutStore, or one collected Rollout). Returns
@@ -650,8 +646,7 @@ def update(
     `gradients` adds the gradient decomposition's measures (lean.learn.gradients, on the
     first minibatch before its step; eager, the training's results unchanged);
     `diagnose_heads` the diagnostics pass's (lean.learn.diagnostics.diagnose: the heads' errors
-    in game units, the pair probe's, representation health; the same way; `probe` the
-    stage's lean.learn.probe.Probe, kept between passes for its warm start, None a cold one).
+    in game units, representation health; the same way).
     Every update also returns the
     logging-22 measures (docs/rewrite/sections/logging-22.md): minibatch_loss's beyond the
     terms (vectors as `<name>/<label>`, vector_labels), the critic's from the target pass
@@ -687,8 +682,9 @@ def update(
     the policy's weights are the optimiser's average before and after the update and its
     gradient point during it (the target pass and both diagnostics read that point; the
     update ratios compare the averages). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k, total_steps) (`total_steps`: the stage's Adam
-    steps, which the cosine and linear decays need); `adam_steps` reports the steps attempted.
+    is learning_rate(config, step_index + k, total_steps, cloning) (`total_steps`: the stage's
+    Adam steps, which the cosine and linear decays need); `adam_steps` reports the steps
+    attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
     at collection; with config.targets_every_epoch they are recomputed from the current
@@ -775,7 +771,7 @@ def update(
     epoch_steps = []
     usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index, total_steps)
+    rate = learning_rate(config, step_index, total_steps, cloning)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
@@ -831,7 +827,6 @@ def update(
                 blank_teacher,
                 weights,
                 support,
-                probe,
             )
             diagnostics["perf/diagnostics_seconds"] = time.perf_counter() - began
         index_device = to_device(index, device)
@@ -871,7 +866,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps, total_steps)
+                rate = learning_rate(config, step_index + steps, total_steps, cloning)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 if parallel is not None:

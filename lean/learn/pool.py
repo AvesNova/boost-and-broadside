@@ -215,8 +215,9 @@ class League:
 
     Device tensors read in the tick (no host reads there): `present` (members,) bool, `games`,
     `wins`, `draws` (members,) the tallies, `ended` (members,) the games ended against each
-    member (not decayed: the teacher gate's evidence), `dealt` (members,) the games dealt to
-    each member (not decayed: the realised shares), `scripted` (members,) bool (the scripted
+    member and `decided` (members,) those decided (a win or a loss, draws left out; the
+    teacher gate's evidence), both not decayed, `dealt` (members,) the games dealt to each
+    member (not decayed: the realised shares), `scripted` (members,) bool (the scripted
     members), `member_capacity` (members,) long (the rows a member may hold: loaded slots times
     C, L for a scripted member, 0 when absent), `member_slots` (members, S) long (a member's
     slots in routing order, padded with its last; a scripted member's its scripted entry); per
@@ -285,6 +286,7 @@ class League:
         self.wins = torch.zeros(self.members, device=device)
         self.draws = torch.zeros(self.members, device=device)
         self.ended = torch.zeros(self.members, device=device)
+        self.decided = torch.zeros(self.members, device=device)
         self.dealt = torch.zeros(self.members, device=device)
         self.scripted = torch.tensor(
             [kind in (SCRIPTED_KIND, PERSONA_KIND) for kind in self.kinds], device=device
@@ -336,17 +338,20 @@ class League:
         rate = (self.wins + 0.5 * self.draws) / self.games.clamp(min=1e-12)
         return torch.where(played, rate, torch.full_like(rate, 0.5))
 
-    def scripted_win_rate(self) -> float:
-        """Win rate against the yardstick for the BC gate; 0 until a game is played (so the BC
-        term starts at full weight), not the sampler's 0.5 prior."""
-        if float(self.games[SCRIPTED]) <= 0.0:
+    def yardstick_win_rate(self) -> float:
+        """The live policy's share of wins in its decided games against the yardstick (wins
+        over wins and losses, from the decaying tallies; draws left out), the teacher gate's
+        reading; 0 until a decided game has ended (the policy is assumed to lose them)."""
+        decided = float(self.games[SCRIPTED] - self.draws[SCRIPTED])
+        if decided <= 1e-9:
             return 0.0
-        return float(self.win_rates()[SCRIPTED])
+        return float(self.wins[SCRIPTED]) / decided
 
-    def scripted_games(self) -> float:
-        """Games ended against the yardstick so far (not decayed): the teacher gate trips only
-        with at least LearnConfig.teacher_gate_games of them (lean.learn.training.TeacherTerm)."""
-        return float(self.ended[SCRIPTED])
+    def yardstick_decided_games(self) -> float:
+        """Decided games ended against the yardstick so far (not decayed): the teacher gate
+        trips only with at least LearnConfig.teacher_gate_games of them
+        (lean.learn.training.TeacherTerm)."""
+        return float(self.decided[SCRIPTED])
 
     def probabilities(self) -> Tensor:
         """(members,) the PFSP target shares: (1 - floor) by (1 - p)^2, floor uniform, both
@@ -397,10 +402,11 @@ class League:
         per_game = added / count.clamp(min=1.0)
         self.games = self.games * factor + added
         self.ended = self.ended + count
+        self.decided = self.decided + count - draws
         self.wins = self.wins * factor + wins * per_game
         self.draws = self.draws * factor + draws * per_game
 
-    TALLIES = ("games", "wins", "draws", "ended", "dealt")
+    TALLIES = ("games", "wins", "draws", "ended", "decided", "dealt")
 
     def tallies(self) -> dict[str, Tensor]:
         """Copies of the tallies (TALLIES), for `merge` after the next collect."""
@@ -411,16 +417,17 @@ class League:
         the same on every process), on every process. Each process's new games add their
         decayed weights (its tallies less `previous` decayed by its own games, n); the
         previous tallies decay by the run's games, decay ** (sum n / processes) (the per-game
-        decay is league_decay ** processes); `ended` and `dealt` add up. `sum_many`
+        decay is league_decay ** processes); `ended`, `decided` and `dealt` add up. `sum_many`
         (lean.learn.parallel.DataParallel.sum_many) sums over the processes."""
         count = self.ended - previous["ended"]
         kept = self.decay**count
-        count, games, wins, draws, dealt = sum_many(
+        count, games, wins, draws, decided, dealt = sum_many(
             [
                 count,
                 self.games - previous["games"] * kept,
                 self.wins - previous["wins"] * kept,
                 self.draws - previous["draws"] * kept,
+                self.decided - previous["decided"],
                 self.dealt - previous["dealt"],
             ]
         )
@@ -429,6 +436,7 @@ class League:
         self.wins = previous["wins"] * factor + wins
         self.draws = previous["draws"] * factor + draws
         self.ended = previous["ended"] + count
+        self.decided = previous["decided"] + decided
         self.dealt = previous["dealt"] + dealt
 
     def membership(self) -> Tensor:
@@ -897,6 +905,7 @@ class League:
         "wins",
         "draws",
         "ended",
+        "decided",
         "dealt",
         "member_capacity",
         "member_slots",

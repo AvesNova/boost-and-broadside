@@ -94,12 +94,17 @@ class GameConfig:
     training_spawn: bool = False
     standard_spawn_share: float = 0.125
     # Fields drawn per environment at every reset (v2's random map, src/bnb/game/physics/
-    # spawning.py new_map, real-scale elimination's values): `field_count` fields in
-    # point-symmetric pairs (and one at the centre for an odd count), centres uniform in
-    # `field_disc_fraction` of the arena, radius log-normal (median, sigma) clamped to
-    # [min, max], all times the map scale (arena radius / 2,600 m), band `field_band_width`,
-    # level -2, -1, +1 or +2 half-octaves. 0: no fields (no medium).
-    field_count: int = 10
+    # spawning.py new_map, real-scale elimination's values): each environment's count uniform
+    # over the whole numbers from `field_count_minimum` (at most `field_count`) to
+    # `field_count`, in point-symmetric pairs (and one at the centre for an odd count), centres
+    # uniform in `field_disc_fraction` of the arena, radius log-normal (median, sigma) clamped
+    # to [min, max], all times the map scale (arena radius / 2,600 m), band
+    # `field_band_width`, level -2, -1, +1 or +2 half-octaves. The field slots not in use are
+    # parked (`draw_fields`): the physics and the sight test ignore them and the observation
+    # masks them (Obs.field_mask). field_count 0: no field slots (no medium). A fixed count:
+    # field_count_minimum = field_count.
+    field_count: int = 12
+    field_count_minimum: int = 0
     field_disc_fraction: float = 0.85
     field_radius_median: float = 400.0
     field_radius_log_sigma: float = 0.6
@@ -2621,22 +2626,48 @@ def _spawn_motion(
 
 
 MAP_SCALE_RADIUS = 2600.0  # m: the arena radius of map scale 1 (v2's rules.py)
+# A field slot not in use: radius 0 at this distance along both axes (no medium reaches the
+# arena, no core blocks a line of sight).
+PARKED_FIELD = 1.0e7
+
+
+def field_slots(config: GameConfig) -> int:
+    """F, the field slots of every environment: two per pair of the largest count, and one at
+    the centre when some count in the range is odd."""
+    least = min(config.field_count_minimum, config.field_count)
+    pairs = config.field_count // 2
+    odd = config.field_count % 2 == 1 or least < config.field_count
+    return 2 * pairs + int(odd)
+
+
+def field_mask(fields: Tensor) -> Tensor:
+    """(E, F) bool: the field slots in use (radius above 0; a parked slot's is 0)."""
+    return fields[:, FIELD_RADIUS] > 0.0
 
 
 def draw_fields(config: GameConfig, envs: int, generator, device) -> Tensor:
-    """Each environment's fields, (E, 5, F) (v2's new_map; rows as State.fields): point-symmetric
-    pairs,
-    field P + i is field i rotated by 180 degrees about the centre, and for an odd count the
-    last field sits at the centre."""
-    count, pairs = config.field_count, config.field_count // 2
+    """Each environment's fields, (E, 5, F) (v2's new_map; rows as State.fields), F =
+    `field_slots`: P pair slots, field P + i field i rotated by 180 degrees about the centre,
+    then the centre slot (when there is one). An environment with count k uses the first k // 2
+    pairs and, for an odd k, the centre slot; its other slots are parked (radius 0 at
+    PARKED_FIELD, level 0)."""
+    slots, pairs = field_slots(config), config.field_count // 2
+    least = min(config.field_count_minimum, config.field_count)
     scale = config.arena_radius / MAP_SCALE_RADIUS
-    uniforms = torch.rand((envs, count, 4), **random_keywords(generator, device))
+    uniforms = torch.rand((envs, slots, 4), **random_keywords(generator, device))
+    count_draw = torch.rand((envs, 1), **random_keywords(generator, device))
+    count = least + (count_draw * (config.field_count - least + 1)).long().clamp_max(
+        config.field_count - least
+    )
+    pair_used = torch.arange(pairs, device=device) < torch.div(count, 2, rounding_mode="floor")
+    centre_used = (count % 2 == 1).expand(envs, slots - 2 * pairs)
+    used = torch.cat([pair_used, pair_used, centre_used], 1)
     drawn = torch.cat([uniforms[:, :pairs], uniforms[:, :pairs], uniforms[:, 2 * pairs :]], 1)
     disc = config.field_disc_fraction * config.arena_radius
     distance = disc * torch.sqrt(uniforms[:, :pairs, 0])
     angle = 2.0 * math.pi * uniforms[:, :pairs, 1]
     x, y = distance * torch.cos(angle), distance * torch.sin(angle)
-    centre = torch.zeros((envs, count - 2 * pairs), device=device)
+    centre = torch.zeros((envs, slots - 2 * pairs), device=device)
     z = math.sqrt(2.0) * torch.erfinv(2.0 * drawn[..., 2].clamp(1e-6, 1.0 - 1e-6) - 1.0)
     radius = config.field_radius_median * torch.exp(config.field_radius_log_sigma * z)
     radius = scale * radius.clamp(config.field_radius_min, config.field_radius_max)
@@ -2646,11 +2677,11 @@ def draw_fields(config: GameConfig, envs: int, generator, device) -> Tensor:
     level = torch.tensor([-2.0, -1.0, 1.0, 2.0], device=device)[index]
     return torch.stack(
         [
-            torch.cat([x, -x, centre], 1),
-            torch.cat([y, -y, centre], 1),
-            radius,
+            torch.where(used, torch.cat([x, -x, centre], 1), PARKED_FIELD),
+            torch.where(used, torch.cat([y, -y, centre], 1), PARKED_FIELD),
+            torch.where(used, radius, 0.0),
             torch.full_like(radius, config.field_band_width),
-            level * card.LN_SQRT2,
+            torch.where(used, level * card.LN_SQRT2, 0.0),
         ],
         1,
     )
@@ -2800,14 +2831,15 @@ def deal(config: GameConfig, envs: int, slots: int, team_sizes: Tensor, generato
     )
     if not config.fog:
         return state
-    # Nothing seen yet: every row unknown and taken as alive until seen dead. Ships in sight at
-    # the spawn are seen at once (no other reveal at a spawn).
+    # The reveal at the deal: every ship is seen by the enemy team on the first observation
+    # (recorded as it spawns, ticks since seen 0); from the first tick normal fog (a ship seen
+    # on the tick before is held by the tracking circle, `sight_pairs`).
     seen = torch.zeros((envs, len(SEEN_COLUMNS), slots), device=device)
     seen[:, SEEN_ALIVE] = exists.to(torch.float32)
     state = dataclasses.replace(
         state, seen=seen, ticks_since_seen=filled((envs, slots), 0, torch.long, device)
     )
-    return perceive(state, torch.zeros_like(exists), config.fog_tracking)
+    return perceive(state, exists, config.fog_tracking)
 
 
 def reset(
@@ -3016,21 +3048,6 @@ def team_view(state: State, team: int) -> State:
 
 # --------------------------------------------------------------------------- relative geometry
 
-# The learner's pair probe reads the game through these (lean.learn.probe; one source of truth
-# for its targets). Per-ship columns of `geometry_record`, besides the position and heading the
-# observation carries.
-GEOMETRY_COLUMNS = (
-    "velocity_x",  # world velocity, m/s (the stored velocity over the refractive index)
-    "velocity_y",
-    "launch_x",  # a shot's launch velocity over the map without the spread, m/s
-    "launch_y",
-    "energy",  # the store
-    "bullet_drag",  # the ship's bullet drag, 1/m
-    "bullet_life",  # a bullet's life, s (BULLET_SLOTS ticks)
-)
-# How many fixed-point passes `pair_geometry` makes for the lead point's time of flight.
-LEAD_PASSES = 3
-
 
 def zone_circle(constants, seconds: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     """The zone at `seconds` after the deal (any shape): its centre x, y and radius, metres,
@@ -3127,12 +3144,6 @@ def bullet_reach(drag, speed, time):
     return torch.log1p(drag * speed * time) / drag
 
 
-def bullet_flight_time(drag, speed, distance):
-    """The inverse of `bullet_reach`: the time a bullet launched at `speed` takes to travel
-    `distance`, (e^(drag distance) - 1) / (drag speed)."""
-    return torch.expm1(drag * distance) / (drag * speed)
-
-
 def visible_rows(config: GameConfig, state: State, team) -> Tensor:
     """(E, N) bool, Obs.visible of team `team`'s view (an int, or (E, 1) long): its own rows and
     the enemies it sees this tick (seen on this tick and known); every row with fog off."""
@@ -3142,84 +3153,12 @@ def visible_rows(config: GameConfig, state: State, team) -> Tensor:
     return same_team | ((state.ticks_since_seen == 0) & (state.seen[:, SEEN_KNOWN] > 0.5))
 
 
-def geometry_record(config: GameConfig, state: State) -> Tensor:
-    """(E, N, GEOMETRY_COLUMNS) float32: each ship's per-ship geometry now (its true state; the
-    learner keeps only the rows a team sees). With the position and heading (Obs.pos,
-    Obs.heading) it is what `pair_geometry` reads."""
-    velocity_x, velocity_y = world_velocity(state)
-    launch_x, launch_y = launch_velocity(state)
-    inverse_index = torch.exp(-state.log_index)
-    drag = state.constants["bullet_drag"]
-    columns = {
-        "velocity_x": velocity_x,
-        "velocity_y": velocity_y,
-        "launch_x": launch_x * inverse_index,
-        "launch_y": launch_y * inverse_index,
-        "energy": state.energy,
-        "bullet_drag": drag if isinstance(drag, Tensor) else torch.full_like(state.x, drag),
-        "bullet_life": torch.full_like(state.x, BULLET_SLOTS * config.tick_length),
-    }
-    return torch.stack([columns[name].expand_as(state.x) for name in GEOMETRY_COLUMNS], -1)
-
-
 def train_angle(nose_x, nose_y, line_x, line_y):
     """The antenna train angle: from a nose direction (nose_x, nose_y) to the line of sight
-    (line_x, line_y), radians in (-pi, pi], counter-clockwise positive. `pair_geometry`'s
-    train_angle; seen from the other ship, |train angle| over the rear cone's half-angle is a
-    pursuer behind it (`lean.eval.style.TAIL_CHASE_ANGLE`)."""
+    (line_x, line_y), radians in (-pi, pi], counter-clockwise positive; seen from the other
+    ship, |train angle| over the rear cone's half-angle is a pursuer behind it
+    (`lean.eval.style.TAIL_CHASE_ANGLE`)."""
     return torch.atan2(nose_x * line_y - nose_y * line_x, nose_x * line_x + nose_y * line_y)
-
-
-def pair_geometry(first_position, first_heading, first, second_position, second):
-    """The relative geometry of ship pairs, first on second, each (...) float32: positions
-    (..., 2), headings (...) radians, `first` / `second` (..., GEOMETRY_COLUMNS) rows of
-    `geometry_record` (second's heading is not needed).
-
-    range: |d|, d = second's position - first's (m). range_rate: d . w / |d|, w = second's
-    world velocity - first's (m/s, negative closing). line_of_sight_rate: (d x w) / |d|^2
-    (rad/s, counter-clockwise positive). The three are symmetric in the order.
-    energy_difference: first's store - second's (antisymmetric).
-    train_angle: the antenna train angle, from first's nose to the line of sight to second
-    (radians in (-pi, pi], counter-clockwise positive). gun_error: from the launch direction
-    of a shot by first now (`launch_velocity` over the map, no spread) to the lead point,
-    second's position after the bullet's time of flight to it at second's world velocity
-    (`bullet_flight_time` at first's launch speed and drag, capped at the bullet's life: no
-    lead beyond what a bullet can reach; LEAD_PASSES fixed-point passes from the range),
-    radians in (-pi, pi]. Both depend on the order. The aspect angle and the
-    heading crossing angle follow from the train angles in both orders."""
-    column = {name: index for index, name in enumerate(GEOMETRY_COLUMNS)}
-
-    def read(rows, name):
-        return rows[..., column[name]]
-
-    line_x = second_position[..., 0] - first_position[..., 0]
-    line_y = second_position[..., 1] - first_position[..., 1]
-    squared = (line_x * line_x + line_y * line_y).clamp_min(1e-6)
-    distance = torch.sqrt(squared)
-    relative_x = read(second, "velocity_x") - read(first, "velocity_x")
-    relative_y = read(second, "velocity_y") - read(first, "velocity_y")
-    nose_x, nose_y = torch.cos(first_heading), torch.sin(first_heading)
-    launch_x, launch_y = read(first, "launch_x"), read(first, "launch_y")
-    launch_speed = torch.sqrt(launch_x * launch_x + launch_y * launch_y).clamp_min(1e-6)
-    drag = read(first, "bullet_drag")
-    lead_x, lead_y, reach = line_x, line_y, distance
-    for _ in range(LEAD_PASSES):
-        flight = torch.minimum(
-            bullet_flight_time(drag, launch_speed, reach), read(first, "bullet_life")
-        )
-        lead_x = line_x + read(second, "velocity_x") * flight
-        lead_y = line_y + read(second, "velocity_y") * flight
-        reach = torch.sqrt(lead_x * lead_x + lead_y * lead_y)
-    return {
-        "range": distance,
-        "range_rate": (line_x * relative_x + line_y * relative_y) / distance,
-        "line_of_sight_rate": (line_x * relative_y - line_y * relative_x) / squared,
-        "energy_difference": read(first, "energy") - read(second, "energy"),
-        "train_angle": train_angle(nose_x, nose_y, line_x, line_y),
-        "gun_error": torch.atan2(
-            launch_x * lead_y - launch_y * lead_x, launch_x * lead_x + launch_y * lead_y
-        ),
-    }
 
 
 # --------------------------------------------------------------------------- observation
@@ -3247,6 +3186,33 @@ FIELD_RADIUS_SCALE = 1000.0  # m (v2's inputs.py)
 # MEDIUM_GRADIENT_SCALE (per metre, linear). Until item 27 the field row was radius, band width
 # over 40 m (160 m on every field: a constant) and level in half-octaves over 2.
 MEDIUM_GRADIENT_SCALE = 0.004
+# The local counts on each ship row (`local_counts`): ships within these distances, metres
+# (the P-51D's gun range, and a wider ring).
+LOCAL_RADII = (697.0, 2000.0)
+
+
+def local_counts(x: Tensor, y: Tensor, team: Tensor, counted: Tensor) -> Tensor:
+    """(E, N, 2 x len(LOCAL_RADII)) float32: for each row, ln(1 + n) of the `counted` (E, N)
+    bool rows other than itself within each of LOCAL_RADII of its position (x, y) (E, N),
+    split into its own team's and the other team's: [allies, enemies] per radius, in
+    LOCAL_RADII order."""
+    line_x = x[:, :, None] - x[:, None, :]
+    line_y = y[:, :, None] - y[:, None, :]
+    squared = line_x * line_x + line_y * line_y
+    others = counted[:, None, :] & ~torch.eye(x.shape[1], dtype=torch.bool, device=x.device)
+    same = team[:, :, None] == team[:, None, :]
+    columns = []
+    for radius in LOCAL_RADII:
+        near = others & (squared <= radius * radius)
+        columns.append((near & same).sum(-1))
+        columns.append((near & ~same).sum(-1))
+    return torch.log1p(torch.stack(columns, -1).to(torch.float32))
+
+
+def log_count(count: Tensor) -> Tensor:
+    """ln of a ship count, a count below 1 read as 1 (a team with no ship left only at a
+    game's end)."""
+    return torch.log(count.to(torch.float32).clamp_min(1.0))
 
 
 def observe(config: GameConfig, state: State, team: int) -> Obs:
@@ -3254,14 +3220,17 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     from `team_view` only (enemies as last seen), so nothing in it depends on what the team
     cannot see.
 
-    ship (E, N, SHIP_FEATURES): 21 scalars [symlog of world velocity x, y and world speed over
+    ship (E, N, SHIP_FEATURES): 25 scalars [symlog of world velocity x, y and world speed over
     200 m/s and of the nose rate over 1 rad/s; angle of attack over 0.25 rad, its cos and sin;
     store and shield as fractions of the type's full values; shield over 100; shield wait over
     3 s, clipped to 1; gun cooldown in whole ticks; symlog of the signed distance inside the
     current zone's edge over ZONE_DISTANCE_SCALE (negative beyond it, no clip); the outward
     unit direction x, y from the zone's centre; heading cos, sin; the share of bullet slots in
     flight; the medium at the ship: ln n, and its world-frame
-    gradient d ln n / dx, d ln n / dy over MEDIUM_GRADIENT_SCALE], then flags [same team as
+    gradient d ln n / dx, d ln n / dy over MEDIUM_GRADIENT_SCALE; the local counts
+    (`local_counts`): ln(1 + n) of the row's allies and enemies within 697 m, then within
+    2,000 m, counting the rows this team sees now (Obs.visible) and holds alive, at the
+    positions it holds], then flags [same team as
     the viewer, alive, exists, fired last tick], then the ship-type one-hot. Rows of slots that do
     not exist are zero. Fired last tick is the step's stored flag; the share of bullet slots in
     flight counts real bullets not yet contacted (ghosts and contacted bullets are not
@@ -3270,7 +3239,12 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
 
     globals (E, GLOBAL_FEATURES), contract.GLOBAL_COLUMNS: the zone now (centre x, y,
     radius) and at its stage's end (`zone_stage_end`), each over ZONE_SCALE; the seconds to the
-    stage's end over ZONE_TIME_SCALE (0 after it); the own and enemy alive fractions.
+    stage's end over ZONE_TIME_SCALE (0 after it); ln of the own alive count, ln of the enemy
+    alive count (enemies not seen dead) and their log ratio ln(own / enemy) (`log_count`: a
+    count of 0 reads as 1).
+
+    field (E, F, FIELD_FEATURES) and field_pos (E, F, 2): the field slots, zero where
+    field_mask (E, F) is False (a slot not in use this episode).
 
     pending (E, N) long: the joint pending action (the one the next tick applies) of the
     team's own living ships, NO_PENDING for every other row.
@@ -3279,7 +3253,7 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     key_mask leaves out never-seen and seen-dead enemies; never-seen rows are zero. visible is
     True for own rows and enemies seen this tick; since_seen is symlog of the seconds since the
     last sighting (v2's time_since_seen as its model reads it), 0 for own rows. The globals'
-    enemy alive fraction counts enemies not seen dead.
+    enemy alive count counts enemies not seen dead (never-seen ones as alive).
     """
     c = state.constants
     h = config.tick_length
@@ -3353,6 +3327,8 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
         view.gradient_x / MEDIUM_GRADIENT_SCALE,
         view.gradient_y / MEDIUM_GRADIENT_SCALE,
     ]
+    visible = visible_rows(config, state, team)
+    nearby = local_counts(view.x, view.y, state.team, exists & alive & visible)
     flags = [same_team, alive, exists, fired_last & alive]
     one_hot = torch.nn.functional.one_hot(state.type, SHIP_TYPES)
     shown = (exists & known) if config.fog else exists
@@ -3361,6 +3337,7 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
             [
                 wide,
                 torch.stack(narrow, -1),
+                nearby,
                 torch.stack(flags, -1).to(torch.float32),
                 one_hot.to(torch.float32),
             ],
@@ -3370,22 +3347,16 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     )
     assert ship.shape[-1] == SHIP_FEATURES
 
-    def alive_fraction(mask: Tensor, living: Tensor) -> Tensor:
-        return (living & mask).sum(-1) / (exists & mask).sum(-1).clamp_min(1)
-
     enemy_living = counted if config.fog else alive
+    own_count = log_count((same_team & exists & alive).sum(-1, keepdim=True))
+    enemy_count = log_count((~same_team & exists & enemy_living).sum(-1, keepdim=True))
     zone = torch.cat([centre_x, centre_y, radius, next_x, next_y, next_radius], -1) / ZONE_SCALE
     globals_ = torch.cat(
-        [
-            zone,
-            time_left / ZONE_TIME_SCALE,
-            alive_fraction(same_team, alive)[:, None],
-            alive_fraction(~same_team, enemy_living)[:, None],
-        ],
-        -1,
+        [zone, time_left / ZONE_TIME_SCALE, own_count, enemy_count, own_count - enemy_count], -1
     )
     assert globals_.shape[-1] == GLOBAL_FEATURES
     fields = state.fields
+    in_use = field_mask(fields)
     field = torch.stack(
         [
             fields[:, FIELD_RADIUS] / FIELD_RADIUS_SCALE,
@@ -3394,7 +3365,7 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
         -1,
     )
     assert field.shape[-1] == FIELD_FEATURES
-    visible = visible_rows(config, state, team)
+    field_pos = torch.stack([fields[:, FIELD_X], fields[:, FIELD_Y]], -1) * in_use[..., None]
     if config.fog:
         hidden_ticks = torch.where(same_team, 0, state.ticks_since_seen)
         since_seen = torch.log1p(hidden_ticks.to(torch.float32) * h)
@@ -3407,9 +3378,10 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
         key_mask=exists & alive,
         own=same_team & alive,
         globals=globals_,
-        field=field,
-        field_pos=torch.stack([fields[:, FIELD_X], fields[:, FIELD_Y]], -1),
+        field=field * in_use[..., None],
+        field_pos=field_pos,
         visible=visible,
         since_seen=since_seen,
         pending=torch.where(same_team & alive, join_action(state.pending), NO_PENDING),
+        field_mask=in_use,
     )

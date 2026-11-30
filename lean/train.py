@@ -148,7 +148,6 @@ from lean.learn.config import LEARNING_RATE_DECAYS
 from lean.learn.diagnostics import game_metrics
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
-from lean.learn.probe import Probe
 from lean.learn.training import OPTIMISERS
 from lean.model.temporal import RECURRENCES
 
@@ -392,7 +391,7 @@ def new_stage(
     teacher term is off. `envs` this process's environments."""
     device = next(policy.parameters()).device
     league = new_league(config, device, parallel)
-    averages = WeightAverages(policy, config)
+    averages = WeightAverages(policy, config, cloning=name == "bc")
     scripted_config = scripted.ScriptedConfig()
     if target is not None:
         league.fix(policy, target)
@@ -438,7 +437,7 @@ def restored_stage(
     policy.load_state_dict(checkpoint["live"])
     optimiser = make_optimiser(config, policy)
     optimiser.load_state_dict(checkpoint["optimiser"])
-    averages = WeightAverages(policy, config)
+    averages = WeightAverages(policy, config, cloning=checkpoint["stage"] == "bc")
     averages.load({key: value for key, value in checkpoint["averages"].items()})
     league = new_league(config, device, parallel)
     if out is not None:
@@ -488,7 +487,6 @@ def run_stage(
     league = stage.league
     store = RolloutStore(config.segments_per_update, config.stream_rollout)
     checkpoints = SnapshotSchedule((config.checkpoint_every,))
-    probe = Probe(config)  # the pair probe, warm across the stage's diagnostics passes
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
     envs = stage.state.exists.shape[0]
@@ -535,12 +533,14 @@ def run_stage(
         update_steps = envs * ticks * config.segments_per_update * processes
         before = stage.steps
         stage.steps += update_steps
-        win_rate = league.scripted_win_rate()
+        win_rate = league.yardstick_win_rate()
         if stage.name == "bc":
             options = dict(cloning=True)
         else:
             options = dict(
-                teacher_weight=stage.teacher.weight(config, win_rate, league.scripted_games())
+                teacher_weight=stage.teacher.weight(
+                    config, win_rate, league.yardstick_decided_games()
+                )
             )
         every = config.gradient_diagnostics_every
         metrics = update(
@@ -556,7 +556,6 @@ def run_stage(
             diagnose_heads=main
             and config.diagnostics_every > 0
             and index % config.diagnostics_every == 0,
-            probe=probe,
             parallel=parallel,
             **options,
         )
@@ -789,9 +788,6 @@ def print_diagnostics(stage: str, index: int, metrics: dict) -> None:
                 "representation/",
                 "heads/next_state/error/",
                 "heads/next_state/baseline/",
-                "heads/pair/error/",
-                "heads/pair/baseline/",
-                "probe/",
                 "heads/damage/error/",
                 "heads/damage/baseline/",
                 "perf/diagnostics_seconds",
@@ -1003,6 +999,7 @@ def smoke_config() -> LearnConfig:
         segment_ticks=8,
         micro_batch_views=4,
         warmup_steps=2,
+        bc_warmup_steps=2,
         bc_updates=2,
         rl_updates=2,
         league_snapshot_steps=(64,),

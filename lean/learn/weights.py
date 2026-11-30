@@ -6,7 +6,7 @@ averages are updated from them once per update, under no_grad, into their own te
 - EMA: ema = decay * ema + (1 - decay) * live, from the stage's starting weights
   (LearnConfig.ema_decay per update, v2's 0.95: a half-life of about 13.5 updates).
 - Uniform: the plain mean of the live weights after every update that ends at or past the
-  learning-rate warm-up (LearnConfig.warmup_steps Adam steps), the running mean
+  stage's learning-rate warm-up (lean.learn.config.stage_warmup_steps), the running mean
   uniform += (live - uniform) / n. Empty (count 0) until then.
 
 Buffers are not averaged; a policy loaded with averaged weights keeps its own buffers.
@@ -18,15 +18,17 @@ from pathlib import Path
 import torch
 from torch import Tensor, nn
 
-from lean.learn.config import LearnConfig
+from lean.learn.config import LearnConfig, stage_warmup_steps
 
 
 class WeightAverages:
     """The EMA and the uniform average of a policy's parameters (float32, on its device)."""
 
-    def __init__(self, policy: nn.Module, config: LearnConfig):
+    def __init__(self, policy: nn.Module, config: LearnConfig, cloning: bool = False):
+        """`cloning`: the averages of a BC stage (the uniform average starts after that
+        stage's warm-up, stage_warmup_steps)."""
         self.decay = config.ema_decay
-        self.warmup_steps = config.warmup_steps
+        self.warmup_steps = stage_warmup_steps(config, cloning)
         self.ema = {
             name: parameter.detach().float().clone()
             for name, parameter in policy.named_parameters()
