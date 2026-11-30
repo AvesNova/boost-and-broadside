@@ -12,6 +12,7 @@ lean.learn.pool). Importing this module changes nothing.
 """
 
 import functools
+import os
 from types import SimpleNamespace
 
 from lean.contract import compile_graph
@@ -44,5 +45,7 @@ def graphs(shapes: str = "static") -> SimpleNamespace:
         scripted_actions=PerEnvironments(rollout.scripted_actions, shapes),
         league_networks=compile_graph(rollout.league_networks, shapes),
         minibatch_values=compile_graph(training.minibatch_values, shapes),
-        minibatch_loss=compile_graph(training.minibatch_loss, shapes),
+        minibatch_loss=compile_graph(
+            training.minibatch_loss, shapes, os.environ.get("BNB_LOSS_GRAPHS") == "1"
+        ),
     )

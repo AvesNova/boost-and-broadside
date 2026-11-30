@@ -167,7 +167,7 @@ def accumulate(summed: list | None, gradients) -> list:
     accumulation into .grad (the same additions in the same order) in one multi-tensor add;
     a parameter without a gradient (None) keeps none until one arrives."""
     if summed is None:
-        return list(gradients)
+        return [None if gradient is None else gradient.clone() for gradient in gradients]
     both = [
         index
         for index, (total, gradient) in enumerate(zip(summed, gradients, strict=True))
@@ -844,6 +844,7 @@ def update(
                 denominators = counts.index_select(0, members).sum(0)
                 if parallel is not None:
                     denominators = parallel.sum(denominators)
+            torch.compiler.cudagraph_mark_step_begin()
             loss, measures = loss_of(
                 config,
                 policy,
