@@ -36,7 +36,8 @@ def setting(envs: int = 4, **model_fields):
 def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
     """Every tick's record is the seats' state_critic_record of that tick's state (the first
     checked against the start state); streamed into a store it is kept in float32, and the
-    critic on the store's views gives the values stored at collection."""
+    critic on the store's views gives the values stored at collection (with the trunk's
+    features, to the store's float16 narrowing of the ship rows)."""
     config, game_config, policy, opponent, state, carry, generator = setting(
         state_critic_trunk_features=trunk_features
     )
@@ -67,7 +68,11 @@ def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
         )
     own = observation.own
     assert own.any()
-    torch.testing.assert_close(values[own], batch["value"][own], rtol=1e-4, atol=1e-4)
+    # The record and the globals are stored in float32, so the state alone gives the values
+    # back to rounding; the trunk's features are recomputed from the store's float16 ship
+    # rows, so with them the values agree to that narrowing.
+    tolerance = 1e-2 if trunk_features else 1e-4
+    torch.testing.assert_close(values[own], batch["value"][own], rtol=tolerance, atol=tolerance)
     # The values read the record: another record gives others.
     with torch.no_grad():
         other, _ = minibatch_values(

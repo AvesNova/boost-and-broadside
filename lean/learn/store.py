@@ -20,9 +20,9 @@ device (rows per segment: the environments as the segment starts, then the segme
 deals); each tick records only the seat's row (`deal_row`).
 
 Compact types (author 2026-11-23). `stored` narrows a record as it is written: positions,
-headings and the PPO numbers (`FLOAT32`) stay float32; every other float is float16; joint
-actions (the observation's pending actions too) and hit labels are int8 (signed: the -1
-sentinel stays); the deal row int32; masks stay bool. `widened` casts back on the device after the
+headings, the globals and the PPO numbers (`FLOAT32`) stay float32; every other float is
+float16; joint actions (the observation's pending actions too) and hit labels are int8
+(signed: the -1 sentinel stays); the deal row int32; masks stay bool. `widened` casts back on the device after the
 copy (floats to float32, integers
 to long), before anything reaches the model, so the position code and the rotary angles are
 computed from float32 positions. The deal table keeps the game's float32 (it is small).
@@ -81,12 +81,15 @@ RESIDENT = (
     "deal_row",
 )
 # Floats kept in float32: positions and headings (the position code and the rotary angles
-# read them), the privileged critic's record (it holds positions) and the PPO numbers.
+# read them), the observation's globals (the state critic reads the zone from them: float16
+# rounds a 4.2 km radius to 4 m), the privileged critic's record (it holds positions) and the
+# PPO numbers.
 FLOAT32 = frozenset(
     (
         "pos",
         "heading",
         "field_pos",
+        "globals",
         "privileged",
         "position_offset",
         "log_probability",
