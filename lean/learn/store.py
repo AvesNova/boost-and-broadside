@@ -22,9 +22,8 @@ deals); each tick records only the seat's row (`deal_row`).
 Compact types (author 2026-11-23). `stored` narrows a record as it is written: positions,
 headings, the globals and the PPO numbers (`FLOAT32`) stay float32; every other float is
 float16; joint actions (the observation's pending actions too) and hit labels are int8
-(signed: the -1 sentinel stays); the deal row int32; masks stay bool. `widened` casts back on the device after the
-copy (floats to float32, integers
-to long), before anything reaches the model, so the position code and the rotary angles are
+(signed: the -1 sentinel stays); the deal row int32; masks stay bool. `widened` casts back on
+the device after the copy (floats to float32, integers to long), before anything reaches the model, so the position code and the rotary angles are
 computed from float32 positions. The deal table keeps the game's float32 (it is small).
 
 Writing. `collect` hands each tick's records to `write_tick`. The copy stream waits for the
