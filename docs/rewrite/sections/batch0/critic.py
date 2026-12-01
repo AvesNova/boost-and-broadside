@@ -53,7 +53,7 @@ from lean.model.value import decode_value
 from lean.scripted import ScriptedConfig
 from lean.scripted.parameters import rows_of, vector
 
-FLUSH_SECONDS = 120.0
+FLUSH_SECONDS = 300.0
 # With --attention: the AttentionMass that the patched scaled_dot_product_attention feeds.
 ATTENTION = None
 
@@ -215,6 +215,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eager", action="store_true")
     parser.add_argument(
+        "--seconds", type=float, default=None,
+        help="after this, no recorded game starts (those started play to their end)",
+    )
+    parser.add_argument(
+        "--max-ticks", type=int, default=None,
+        help="stop after this many ticks (the attention runs; games in play are not recorded whole)",
+    )
+    parser.add_argument(
         "--attention", default=None, help="eager, and the attention mass written to this JSON"
     )
     arguments = parser.parse_args()
@@ -243,6 +251,8 @@ def main() -> None:
     ledger = blank_ledger(envs, slots, device)
     age = torch.zeros(envs, dtype=torch.long, device=device)
     generation = torch.zeros(envs, dtype=torch.long, device=device)
+    cap = torch.full((envs,), arguments.games_per_env, dtype=torch.long, device=device)
+    cut = False
     cumulative = torch.zeros(envs, slots, len(learn.level_names), dtype=torch.float64, device=device)
     discount_log = float(torch.tensor(learn.discount, dtype=torch.float64).log())
     global ATTENTION
@@ -283,7 +293,7 @@ def main() -> None:
                 deal_state = whole_state(game.deal(game_config, envs, slots, sizes, None, device))
                 deal_offset = draw_position_offset(policy.config, seats, None, device)
             game_id = generation * envs + torch.arange(envs, device=device)
-            recording = generation < arguments.games_per_env
+            recording = generation < cap
             (
                 state, ledger, carry, offset, age_next, cumulative,
                 value, win_probability, own, hidden, start, final, done, result,
@@ -320,9 +330,12 @@ def main() -> None:
             generation = generation + done.long()
             age = age_next
             tick += 1
+            if tick == 1:
+                began = time.time()  # the clock (cutoff, rates) starts after the compile
+                print(f"first tick (compile) done at {datetime.now():%H:%M:%S}", flush=True)
             if tick % 500 == 0:
-                finished = int(torch.clamp(generation, max=arguments.games_per_env).sum())
-                total = envs * arguments.games_per_env
+                finished = int(torch.minimum(generation, cap).sum())
+                total = int(cap.sum())
                 elapsed = time.time() - began
                 rate = finished / elapsed if finished else 0.0
                 eta = (
@@ -339,7 +352,13 @@ def main() -> None:
             if time.time() - last_flush > FLUSH_SECONDS:
                 save(True)
                 last_flush = time.time()
-            if bool((generation >= arguments.games_per_env).all()):
+            if arguments.seconds is not None and not cut and time.time() - began > arguments.seconds:
+                cap = torch.minimum(cap, generation + 1)
+                cut = True
+                print(f"cutoff at {time.time() - began:.0f} s: no new recorded games", flush=True)
+            if arguments.max_ticks is not None and tick >= arguments.max_ticks:
+                break
+            if bool((generation >= cap).all()):
                 break
     save(False)
     print(f"wrote {arguments.out}.pt, {tick} ticks, {time.time() - began:.0f} s", flush=True)
