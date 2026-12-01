@@ -241,6 +241,10 @@ class Rollout:
     carry: CollectCarry
     # (lean.learn.diagnostics.GAME_WIDTH,) the segment's game statistics (tick_game_sums).
     game_sums: Tensor | None = None
+    # (2,) long on the device: the segment's agent steps, [learner, simulated]: the ships alive
+    # at each tick's start that the live policy's seats train on (`observation.own`, summed over
+    # the seats), and all ships alive in the games (both teams, each counted once).
+    agent_steps: Tensor | None = None
     privileged: Tensor | None = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
@@ -1081,6 +1085,7 @@ def collect(
     records = {}
     hit_outcomes = []  # each tick's hit_outcomes_by_age, assembled at the segment's end
     game_sums = []  # each tick's tick_game_sums, summed at the segment's end
+    agent_steps = []  # each tick's [learner, simulated] ship counts, summed at the segment's end
     seat_environment, _ = seats(carry.learner_team, self_play)
     horizon_targets = None
     if policy.config.longer_horizons:
@@ -1090,6 +1095,9 @@ def collect(
 
     for index in range(ticks):
         decision = act_part(config, game_config, policy, opponent, state, carry, generator, support)
+        agent_steps.append(
+            torch.stack([decision.observation.own.sum(), (state.alive & state.exists).sum()])
+        )
         deal_row = carry.deal_row.index_select(0, seat_environment)
         scripted_action, teacher_record = scripted_moves(
             config, opponent, state, carry, decision, teacher, generator, scripted_call
@@ -1190,4 +1198,5 @@ def collect(
         state=state,
         carry=carry,
         game_sums=torch.stack(game_sums).sum(0),
+        agent_steps=torch.stack(agent_steps).sum(0),
     )
