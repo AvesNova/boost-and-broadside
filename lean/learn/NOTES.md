@@ -229,7 +229,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - **State critic** (branch state-critic; `ModelConfig.state_critic`, off by default, no
   flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width` and
   `state_critic_trunk_features`; `lean/model/NOTES.md` "State critic"). On: `act` builds each
-  seat's `state_critic_record` (every ship's true state, the enemy flag, the clock) and the
+  seat's `state_critic_record` (every ship's true state, the enemy flag, the clock; the
+  critic also pools each ship's view of the other ships in its own frame) and the
   values are the state critic's, so the stored values and the bootstrap are its; the record
   is kept per tick in the privileged record's place (`Rollout.privileged`, store key
   `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x

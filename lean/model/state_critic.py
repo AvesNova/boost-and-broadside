@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lean import contract
+from lean.contract import symlog
 
 # The record's columns, per ship slot of the seat's environment: the true position (metres),
 # heading, world velocity (m/s), energy and shield as fractions of the type's full values (all
@@ -50,6 +51,11 @@ ZONE_RADIUS = contract.GLOBAL_COLUMNS.index("zone_radius")
 SHIP_INPUTS = 11
 # Per-field inputs: the observation's field row, its centre 2 and the centre's distance.
 FIELD_INPUTS = contract.FIELD_FEATURES + 3
+# Per (ship, other ship) pair inputs (StateCritic.pair_features): the other's offset in the
+# ship's frame (two components and length, symlog over POSITION_SCALE), its unit direction, its
+# heading 2 and velocity 2 (symlog over SPEED_SCALE) in that frame, its energy and shield, and
+# whether it is an enemy of the ship.
+PAIR_INPUTS = 12
 # Global inputs: the zone globals, the clock, each team's living share and their log ratio.
 GLOBAL_INPUTS = ZONE_GLOBALS + 4
 
@@ -120,9 +126,11 @@ class SetEncoder(nn.Module):
 class StateCritic(nn.Module):
     """The value logits of every ship slot from the true state: the ships (one encoder, the
     enemy flag an input) pooled separately for the seat's team and the enemy team, the fields
-    pooled, the global features, a Linear to the context; then per slot an MLP on its own
-    encoding, the context and, with `trunk_width` > 0, the trunk's features of that ship
-    (detached by the caller) to `outputs` logits. The last Linear starts orthogonal with gain
+    pooled, the global features, a Linear to the context; per slot the other living ships in
+    its own frame (pair_features, an MLP of width // 2), pooled separately over its enemies
+    and its allies; then per slot an MLP on its own encoding, its pairs' pools, the context
+    and, with `trunk_width` > 0, the trunk's features of that ship (detached by the caller)
+    to `outputs` logits. The last Linear starts orthogonal with gain
     0.01 and bias 0, as the trunk's value head (a near-uniform start)."""
 
     def __init__(self, width: int, outputs: int, trunk_width: int = 0):
@@ -130,7 +138,9 @@ class StateCritic(nn.Module):
         self.ships = SetEncoder(SHIP_INPUTS, width)
         self.fields = SetEncoder(FIELD_INPUTS, width)
         self.context = nn.Linear(6 * width + GLOBAL_INPUTS, width)
-        self.first = nn.Linear(2 * width + trunk_width, width)
+        pair_width = width // 2
+        self.pairs = SetEncoder(PAIR_INPUTS, pair_width)
+        self.first = nn.Linear(2 * width + 4 * pair_width + trunk_width, width)
         self.second = nn.Linear(width, width)
         self.output = nn.Linear(width, outputs)
         with torch.no_grad():
@@ -155,6 +165,44 @@ class StateCritic(nn.Module):
                 record[..., 4:6] / SPEED_SCALE,
                 record[..., 6:8],
                 record[..., ENEMY : ENEMY + 1],
+            ],
+            -1,
+        )
+
+    @staticmethod
+    def pair_features(record: Tensor) -> Tensor:
+        """(..., N, N, PAIR_INPUTS) float32, row [i, j] ship j as ship i sees it in its own frame
+        (along its nose, then to its left): the offset's two components and length, symlog
+        over POSITION_SCALE; the offset's unit direction; j's heading (cos, sin) and world
+        velocity (symlog over SPEED_SCALE) in that frame; j's energy and shield fractions; 1
+        when j is on the other team from i. record (..., N, STATE_COLUMNS)."""
+        record = record.float()
+        columns = record.unbind(-1)
+        x, y, other_cos, other_sin, velocity_x, velocity_y, energy, shield = (
+            column[..., None, :] for column in columns[:8]
+        )
+        cos, sin = columns[2][..., None], columns[3][..., None]
+        offset_x, offset_y = x - columns[0][..., None], y - columns[1][..., None]
+        along, across = cos * offset_x + sin * offset_y, cos * offset_y - sin * offset_x
+        distance = torch.sqrt(along * along + across * across).clamp_min(1.0)
+        speed_along = cos * velocity_x + sin * velocity_y
+        speed_across = cos * velocity_y - sin * velocity_x
+        enemy = columns[ENEMY]
+        opposed = (enemy[..., :, None] - enemy[..., None, :]).abs()
+        return torch.stack(
+            [
+                symlog(along / POSITION_SCALE),
+                symlog(across / POSITION_SCALE),
+                symlog(distance / POSITION_SCALE),
+                along / distance,
+                across / distance,
+                cos * other_cos + sin * other_sin,
+                cos * other_sin - sin * other_cos,
+                symlog(speed_along / SPEED_SCALE),
+                symlog(speed_across / SPEED_SCALE),
+                energy.expand_as(along),
+                shield.expand_as(along),
+                opposed,
             ],
             -1,
         )
@@ -210,7 +258,15 @@ class StateCritic(nn.Module):
             -1,
         )
         context = F.gelu(self.context(pooled.to(ships.dtype)))
-        parts = [ships, context[..., None, :].expand_as(ships)]
+        # Each ship's view of the other living ships: its enemies and its allies apart.
+        pairs = self.pairs(self.pair_features(record))
+        slots = alive.shape[-1]
+        other = alive[..., None, :] & ~torch.eye(slots, dtype=torch.bool, device=alive.device)
+        opposed = enemy[..., :, None] != enemy[..., None, :]
+        neighbours = torch.cat(
+            [masked_pool(pairs, other & opposed), masked_pool(pairs, other & ~opposed)], -1
+        )
+        parts = [ships, neighbours.to(ships.dtype), context[..., None, :].expand_as(ships)]
         if trunk is not None:
             parts.append(trunk.to(ships.dtype))
         hidden = F.gelu(self.second(F.gelu(self.first(torch.cat(parts, -1)))))

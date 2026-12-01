@@ -216,3 +216,49 @@ def test_the_record_holds_the_true_state_whatever_the_fog():
     hidden = (state.team != 0) & state.alive & ~view.visible
     assert hidden.any()
     assert torch.equal(record[:envs, :, 0][hidden], state.x[hidden])
+
+
+def test_a_pair_reads_the_other_ship_in_the_ships_own_frame():
+    """pair_features: an enemy 1,000 m dead ahead of a ship heading +y, flying to the ship's
+    right, reads along symlog(1), across 0, unit direction (1, 0), its heading and velocity
+    to the right, its energy and shield, and the enemy flag; a team-mate reads flag 0."""
+    record = torch.zeros(3, COLUMNS)
+    record[:, ALIVE] = 1.0
+    record[0, :4] = torch.tensor([100.0, 200.0, 0.0, 1.0])  # heading +y
+    record[1, :8] = torch.tensor([100.0, 1200.0, 1.0, 0.0, 150.0, 0.0, 0.5, 0.25])  # to +x
+    record[1, ENEMY] = 1.0
+    record[2, :4] = torch.tensor([0.0, 0.0, 1.0, 0.0])
+    row = StateCritic.pair_features(record)[0, 1]
+    assert row[0].item() == pytest.approx(torch.log1p(torch.tensor(1.0)).item(), abs=1e-5)
+    assert row[1].item() == pytest.approx(0.0, abs=1e-5)
+    assert row[3:5].tolist() == pytest.approx([1.0, 0.0], abs=1e-6)
+    assert row[5:7].tolist() == pytest.approx([0.0, -1.0], abs=1e-6)  # nose to the right
+    assert row[7].item() == pytest.approx(0.0, abs=1e-6) and row[8].item() < 0
+    assert row[9:].tolist() == pytest.approx([0.5, 0.25, 1.0])
+    assert StateCritic.pair_features(record)[0, 2, -1].item() == 0.0
+
+
+def test_the_pairs_move_a_ships_value_when_another_ship_moves_relative_to_it():
+    """Moving one living enemy changes the value of a ship on the seat's team; moving a dead
+    one changes nothing."""
+    torch.manual_seed(0)
+    critic = StateCritic(32, 12)
+    with torch.no_grad():
+        critic.output.weight.normal_(std=0.1)
+    record = make_state_record((1,), 8, seed=4)
+    record[0, :, ALIVE] = 1.0
+    record[0, 7, ALIVE] = 0.0
+    record[0, 7, :8] = 0.0
+    obs = make_obs((1,), 8)
+
+    def value(record):
+        with torch.no_grad():
+            return critic(record, obs.globals, obs.field, obs.field_pos, obs.field_mask)[0, 0]
+
+    base = value(record)
+    moved = record.clone()
+    moved[0, 5, 0] += 300.0
+    assert (value(moved) - base).abs().max() > 1e-6
+    dead_moved = record.clone()
+    dead_moved[0, 7, 0] += 300.0
+    torch.testing.assert_close(value(dead_moved), base)

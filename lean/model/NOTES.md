@@ -233,16 +233,24 @@ alternative to `privileged_critic` (both on raises ValueError).
   distance), pooled over the fields in use (zeros with none: 0 fields is fine); the 11 global
   features (the 7 zone globals, the clock over 60 s, each team's living ships as a share of
   half the slots, ln of the ratio of the counts plus one); a Linear and gelu to the context;
-  then per ship slot a two-layer gelu MLP on its own encoding and the context (and, with
+  per ship slot i, every other living ship j in i's own frame (`pair_features`, 12: the
+  offset along and across i's nose and its length, symlog over 1,000 m; its unit direction;
+  j's heading and world velocity in that frame, symlog over 200 m/s; j's energy and shield;
+  whether j is i's enemy) through a two-layer gelu MLP of width / 2, pooled by mean and maximum
+  over i's living enemies and separately over its living allies (the privileged encoder's
+  pairs, on both teams; always on); then per ship slot a two-layer gelu MLP on its own
+  encoding, its pairs' pools and the context (and, with
   `state_critic_trunk_features`, the trunk's ship token, 128 wide, **detached**: state plus
   history, the unbiased baseline under partial observability, Baisero & Amato 2022) to the
   `value_levels x value_bins` logits: the same per-ship, per-level HL-Gauss outputs on the same
   supports as the trunk's head, so the losses, GAE and the decode are unchanged. The output
   Linear starts orthogonal with gain 0.01, bias 0 (the trunk value head's start). Dead and
   absent ships and masked fields are never read (masks; the maximum in float32, as the
-  privileged encoder's). **208,957 parameters** (225,341 with the trunk features), 9.4% of the
-  2,216,585 trunk model's; the per-slot work is about two 128-wide Linears and one 384-wide
-  per ship against the trunk's six residual sublayers per token.
+  privileged encoder's). **246,717 parameters** (263,101 with the trunk features), 11.1% of
+  the 2,216,585 trunk model's. About 1.50M multiply-adds per seat and tick at 4v4 (8 slots, 6
+  fields; the pairs 0.31M of it). CPU timing (10 threads, eager, float32, fresh weights, median
+  of 7; 2,048 seats x 8 slots, one tick): the critic's forward 131 ms against the acting
+  step's 749 ms (the step with the critic 851 ms, +14%). Not timed on a GPU.
 - **Plumbing:** the record rides the privileged critic's channel (`ModelConfig.critic_record`
   "state"; Policy.step's and sequence's `privileged`), so the rollout, the store (float32, 44
   bytes per ship slot and tick), the update, the fresh-target pass, the gradient
@@ -257,7 +265,8 @@ alternative to `privileged_critic` (both on raises ValueError).
   (`fresh_optional_modules`); `--resume` keeps the checkpoint's model.
 - Tests: `tests/test_state_critic.py` (no trunk gradient from the value logits, with and
   without the trunk features; the policy logits independent of the record and the critic's
-  weights; step equals sequence; dead ships and masked or absent fields not read; the ships an
+  weights; step equals sequence; a pair in the ship's own frame; a moved living enemy moves
+  a ship's value, a moved dead one does not; dead ships and masked or absent fields not read; the ships an
   unordered set; the record against the game, fog on); test_model's masked-field test with the
   option; `lean/learn/tests/test_state_critic.py`.
 
