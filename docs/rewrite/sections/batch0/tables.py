@@ -34,7 +34,7 @@ def handoff(ladder_path: str, report_path: str) -> None:
             match = NET.search(row["name"])
             if match:
                 ratings[(steps_of(match.group(1)), match.group(2))] = (
-                    float(row["rating"]), float(row["error"]), int(row["games"])
+                    float(row["rating"]), float(row["error"]), int(row["games"] or 0)
                 )
     scores = {}
     for line in Path(report_path).read_text().splitlines():
