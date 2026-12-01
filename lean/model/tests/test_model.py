@@ -339,6 +339,7 @@ MASKED_FIELD_OPTIONS = {
     "body_frame": {"body_frame": True},
     "ln_keys": {"attention_scales_with_keys": True},
     "privileged_critic": {"privileged_critic": True},
+    "state_critic": {"state_critic": True, "state_critic_trunk_features": True},
     "all": {
         "body_frame": True,
         "attention_scales_with_keys": True,
@@ -355,7 +356,7 @@ def test_masked_fields_are_absent_fields(option):
     slot far off the map), and masking every slot gives the outputs with no field slots (the
     game token keeps every query's softmax defined). With body-frame attention, with the
     attention scaled by ln(valid keys) (a masked field is not a valid key) and with the
-    privileged critic reading a record."""
+    privileged critic or the state critic reading a record."""
     from lean.model.tests.test_privileged import live_encoder, make_record
 
     options = MASKED_FIELD_OPTIONS[option]
@@ -365,6 +366,11 @@ def test_masked_fields_are_absent_fields(option):
     if options.get("privileged_critic"):
         policy = live_encoder(policy)
         privileged = make_record((envs,), slots)
+    if options.get("state_critic"):
+        from lean.model.tests.test_state_critic import live_critic, make_state_record
+
+        policy = live_critic(policy)
+        privileged = make_state_record((envs,), slots)
     obs = make_obs((envs,), slots, fields=count)
     kept = torch.tensor([0, 2, 3])
     masked = SimpleNamespace(**vars(obs))

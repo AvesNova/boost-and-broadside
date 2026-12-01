@@ -1,0 +1,217 @@
+"""The state critic's inputs and network (ModelConfig.state_critic): a separate, small,
+feed-forward critic on the true game state, which gives the value outputs in place of the
+trunk's value head.
+
+`state_critic_record` builds the per-seat ship record from the game state; the fields and the
+zone come from the seat's observation (`Obs.field`, `field_pos`, `field_mask`, `globals`),
+which the fog does not touch. `StateCritic` encodes the ships and the fields as sets (an MLP
+per item, mean and maximum over the masked items), joins them with the global features and
+gives every ship slot its value logits from its own encoding and that context.
+"""
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from lean import contract
+
+# The record's columns, per ship slot of the seat's environment: the true position (metres),
+# heading, world velocity (m/s), energy and shield as fractions of the type's full values (all
+# zero on a ship not alive), `alive`, `enemy` (1 on an existing ship of the other team) and
+# `clock` (the game's seconds since the deal, the same on every row).
+STATE_COLUMNS = (
+    "x",
+    "y",
+    "heading_cos",
+    "heading_sin",
+    "velocity_x",
+    "velocity_y",
+    "energy",
+    "shield",
+    "alive",
+    "enemy",
+    "clock",
+)
+ALIVE = STATE_COLUMNS.index("alive")
+ENEMY = STATE_COLUMNS.index("enemy")
+CLOCK = STATE_COLUMNS.index("clock")
+# Input scales: positions and distances over POSITION_SCALE metres (the globals' zone scale,
+# so a ship's distance and the zone radius compare directly), speeds over SPEED_SCALE m/s, the
+# clock over CLOCK_SCALE seconds.
+POSITION_SCALE = 1000.0
+SPEED_SCALE = 200.0
+CLOCK_SCALE = 60.0
+# The globals the critic reads from the observation: the zone now and at its stage's end and
+# the time to the stage's end (the alive counts there are fogged; the record's are used).
+ZONE_GLOBALS = contract.GLOBAL_COLUMNS.index("stage_time_left") + 1
+ZONE_RADIUS = contract.GLOBAL_COLUMNS.index("zone_radius")
+# Per-ship inputs (StateCritic.ship_features): position 2, distance from the centre, margin
+# inside the zone, heading 2, velocity 2, energy, shield, enemy.
+SHIP_INPUTS = 11
+# Per-field inputs: the observation's field row, its centre 2 and the centre's distance.
+FIELD_INPUTS = contract.FIELD_FEATURES + 3
+# Global inputs: the zone globals, the clock, each team's living share and their log ratio.
+GLOBAL_INPUTS = ZONE_GLOBALS + 4
+
+
+def state_critic_record(state, seat_environment: Tensor, seat_team: Tensor) -> Tensor:
+    """The state critic's record of S seats, (S, N, STATE_COLUMNS) float32: `state` a
+    lean.contract.State of E environments, seat s the team `seat_team[s]` of environment
+    `seat_environment[s]` (both (S,) long). Read from the true state, whatever the fog."""
+    constants = state.constants
+    inverse_index = torch.exp(-state.log_index)
+    alive = state.alive & state.exists
+    columns = torch.stack(
+        [
+            state.x,
+            state.y,
+            state.heading_cos,
+            state.heading_sin,
+            state.velocity_x * inverse_index,
+            state.velocity_y * inverse_index,
+            state.energy * constants["inverse_max_energy"],
+            state.shield / constants["max_shield"],
+        ],
+        -1,
+    ) * alive[..., None].to(torch.float32)
+    clock = (state.tick.to(torch.float32) * constants["tick_length"])[:, None].expand_as(state.x)
+    columns = torch.cat(
+        [
+            columns,
+            alive.to(torch.float32)[..., None],
+            torch.zeros_like(columns[..., :1]),
+            clock[..., None],
+        ],
+        -1,
+    ).index_select(0, seat_environment)
+    enemy = (
+        state.team.index_select(0, seat_environment) != seat_team[:, None]
+    ) & state.exists.index_select(0, seat_environment)
+    columns[..., ENEMY] = enemy.to(torch.float32)
+    return columns.float()
+
+
+def masked_pool(hidden: Tensor, mask: Tensor) -> Tensor:
+    """(..., 2 width): the mean and the maximum of `hidden` (..., K, width) over the items
+    where `mask` (..., K) is set; zeros where none is. The maximum in float32 (under bf16
+    autocast the compiled backward of a masked maximum gives non-finite gradients)."""
+    if hidden.shape[-2] == 0:  # no items (no field slots): nothing to pool
+        return hidden.new_zeros(hidden.shape[:-2] + (2 * hidden.shape[-1],), dtype=torch.float32)
+    weight = mask[..., None]
+    count = weight.sum(-2)
+    mean = (hidden * weight.to(hidden.dtype)).sum(-2) / count.clamp_min(1).to(hidden.dtype)
+    highest = hidden.float().masked_fill(~weight, -torch.inf).amax(-2)
+    highest = torch.where(count > 0, highest, torch.zeros_like(highest))
+    return torch.cat([mean.to(highest.dtype), highest], -1)
+
+
+class SetEncoder(nn.Module):
+    """A two-layer MLP per item (gelu after each layer)."""
+
+    def __init__(self, inputs: int, width: int):
+        super().__init__()
+        self.first = nn.Linear(inputs, width)
+        self.second = nn.Linear(width, width)
+
+    def forward(self, items: Tensor) -> Tensor:
+        return F.gelu(self.second(F.gelu(self.first(items))))
+
+
+class StateCritic(nn.Module):
+    """The value logits of every ship slot from the true state: the ships (one encoder, the
+    enemy flag an input) pooled separately for the seat's team and the enemy team, the fields
+    pooled, the global features, a Linear to the context; then per slot an MLP on its own
+    encoding, the context and, with `trunk_width` > 0, the trunk's features of that ship
+    (detached by the caller) to `outputs` logits. The last Linear starts orthogonal with gain
+    0.01 and bias 0, as the trunk's value head (a near-uniform start)."""
+
+    def __init__(self, width: int, outputs: int, trunk_width: int = 0):
+        super().__init__()
+        self.ships = SetEncoder(SHIP_INPUTS, width)
+        self.fields = SetEncoder(FIELD_INPUTS, width)
+        self.context = nn.Linear(6 * width + GLOBAL_INPUTS, width)
+        self.first = nn.Linear(2 * width + trunk_width, width)
+        self.second = nn.Linear(width, width)
+        self.output = nn.Linear(width, outputs)
+        with torch.no_grad():
+            nn.init.orthogonal_(self.output.weight, 0.01)
+            self.output.bias.zero_()
+
+    @staticmethod
+    def ship_features(record: Tensor, zone_radius: Tensor) -> Tensor:
+        """(..., N, SHIP_INPUTS) float32 from the record (..., N, STATE_COLUMNS) and the zone
+        radius (...) over POSITION_SCALE (the observation's global)."""
+        record = record.float()
+        position = record[..., 0:2] / POSITION_SCALE
+        distance = position.norm(dim=-1, keepdim=True)
+        margin = zone_radius.float()[..., None, None] - distance
+        alive = record[..., ALIVE : ALIVE + 1]
+        return torch.cat(
+            [
+                position,
+                distance * alive,
+                margin * alive,
+                record[..., 2:4],
+                record[..., 4:6] / SPEED_SCALE,
+                record[..., 6:8],
+                record[..., ENEMY : ENEMY + 1],
+            ],
+            -1,
+        )
+
+    @staticmethod
+    def global_features(record: Tensor, zone: Tensor) -> Tensor:
+        """(..., GLOBAL_INPUTS) float32: the zone globals (..., ZONE_GLOBALS), the clock over
+        CLOCK_SCALE, each team's living ships as a share of half the slots, and the log ratio
+        of the living counts (each plus one)."""
+        record = record.float()
+        alive = record[..., ALIVE]
+        enemy = record[..., ENEMY]
+        half = record.shape[-2] / 2
+        own_alive = (alive * (1.0 - enemy)).sum(-1)
+        enemy_alive = (alive * enemy).sum(-1)
+        return torch.cat(
+            [
+                zone.float(),
+                record[..., 0, CLOCK : CLOCK + 1] / CLOCK_SCALE,
+                (own_alive / half)[..., None],
+                (enemy_alive / half)[..., None],
+                torch.log((own_alive + 1.0) / (enemy_alive + 1.0))[..., None],
+            ],
+            -1,
+        )
+
+    def forward(
+        self,
+        record: Tensor,
+        global_row: Tensor,
+        field: Tensor,
+        field_pos: Tensor,
+        field_mask: Tensor,
+        trunk: Tensor | None = None,
+    ) -> Tensor:
+        """(..., N, outputs): record (..., N, STATE_COLUMNS) (state_critic_record),
+        global_row (..., GLOBAL_FEATURES), field (..., F, FIELD_FEATURES), field_pos (..., F,
+        2) and field_mask (..., F) the observation's; trunk (..., N, trunk_width) or None."""
+        alive = record[..., ALIVE] > 0.5
+        enemy = record[..., ENEMY] > 0.5
+        ships = self.ships(self.ship_features(record, global_row[..., ZONE_RADIUS]))
+        centre = field_pos.float() / POSITION_SCALE
+        fields = self.fields(
+            torch.cat([field.float(), centre, centre.norm(dim=-1, keepdim=True)], -1)
+        )
+        pooled = torch.cat(
+            [
+                masked_pool(ships, alive & ~enemy),
+                masked_pool(ships, alive & enemy),
+                masked_pool(fields, field_mask),
+                self.global_features(record, global_row[..., :ZONE_GLOBALS]),
+            ],
+            -1,
+        )
+        context = F.gelu(self.context(pooled.to(ships.dtype)))
+        parts = [ships, context[..., None, :].expand_as(ships)]
+        if trunk is not None:
+            parts.append(trunk.to(ships.dtype))
+        hidden = F.gelu(self.second(F.gelu(self.first(torch.cat(parts, -1)))))
+        return self.output(hidden)

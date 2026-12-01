@@ -22,6 +22,7 @@ from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
 from lean.model.priors import column_log_prior, log_prior
 from lean.model.privileged import PrivilegedEncoder
+from lean.model.state_critic import StateCritic
 from lean.model.temporal import Temporal
 from lean.model.value import buffered_centres, hl_gauss_targets
 
@@ -247,6 +248,12 @@ class ModelConfig:
     to step and sequence as `privileged`. privileged_stop_gradient: the value head then reads
     the trunk's tokens detached, so the value loss trains the value head and the privileged
     encoder only.
+    state_critic: the value logits come from a separate feed-forward network on the true
+    state (lean.model.state_critic, width state_critic_width) in place of the trunk's value
+    head, so the value loss trains that network only and none of the trunk; its record is
+    given to step and sequence as `privileged` (state_critic_record). With
+    state_critic_trunk_features the network also reads the trunk's per-ship features,
+    detached. Not with privileged_critic.
     """
 
     width: int = 128
@@ -302,6 +309,20 @@ class ModelConfig:
     privileged_critic: bool = False
     privileged_hidden: int = 64
     privileged_stop_gradient: bool = False
+    state_critic: bool = False
+    state_critic_width: int = 128
+    state_critic_trunk_features: bool = False
+
+    @property
+    def critic_record(self) -> str | None:
+        """The record the critic reads besides the observation (Policy.step's and sequence's
+        `privileged`): "privileged" (lean.model.privileged.privileged_record), "state"
+        (lean.model.state_critic.state_critic_record) or None."""
+        if self.privileged_critic:
+            return "privileged"
+        if self.state_critic:
+            return "state"
+        return None
 
     @classmethod
     def for_arena(cls, arena_radius: float, **fields) -> ModelConfig:
@@ -816,6 +837,10 @@ class Policy(nn.Module):
         horizons = config.next_state_horizons
         if not horizons or horizons[0] < 1 or list(horizons) != sorted(set(horizons)):
             raise ValueError(f"next_state_horizons {horizons} are not rising ticks from 1 up")
+        if config.privileged_critic and config.state_critic:
+            raise ValueError("privileged_critic and state_critic are alternatives")
+        if config.state_critic_trunk_features and not config.state_critic:
+            raise ValueError("state_critic_trunk_features needs state_critic")
         self.config = config
         if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
             raise ValueError("ring_directions must be even")
@@ -849,6 +874,16 @@ class Policy(nn.Module):
         self.privileged_encoder = (
             PrivilegedEncoder(config.privileged_hidden, config.width)
             if config.privileged_critic
+            else None
+        )
+        # The state critic: absent (no parameters) unless the option is on.
+        self.state_critic = (
+            StateCritic(
+                config.state_critic_width,
+                config.value_levels * config.value_bins,
+                config.width if config.state_critic_trunk_features else 0,
+            )
+            if config.state_critic
             else None
         )
         # The supports on the device, built once (a table made inside a compiled graph is a
@@ -1021,10 +1056,10 @@ class Policy(nn.Module):
         privileged=None,
         acting_only=False,
     ):
-        if privileged is None and self.privileged_encoder is not None and not acting_only:
+        if privileged is None and self.config.critic_record is not None and not acting_only:
             raise ValueError(
-                "a privileged-critic policy needs its privileged input for a value (or "
-                "acting_only=True when only the policy logits are read)"
+                "a privileged-critic or state-critic policy needs its privileged input for a "
+                "value (or acting_only=True when only the policy logits are read)"
             )
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
@@ -1100,6 +1135,18 @@ class Policy(nn.Module):
         ships = tokens[:, :, 1:]
         if privileged is None:
             logits, value_logits = self.heads(ships)
+        elif self.state_critic is not None:
+            # The policy head reads the tokens; the value logits are the state critic's, which
+            # reads the trunk only detached.
+            logits = self.heads.head(0, ships)
+            value_logits = self.state_critic(
+                privileged,
+                obs["globals"],
+                obs["field"],
+                field_pos,
+                obs["field_mask"],
+                ships.detach() if self.config.state_critic_trunk_features else None,
+            )
         else:
             if self.privileged_encoder is None:
                 raise ValueError("privileged inputs given to a policy without a privileged critic")
