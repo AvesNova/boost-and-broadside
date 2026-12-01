@@ -479,8 +479,8 @@ names are core's; the one-tick loss is the same arithmetic.
 
 ## Gradient decomposition (item 11, 2026-11-28)
 
-`lean.learn.gradients`, ported from v2 (src/bnb/learn/gradients.py), off by default:
-`LearnConfig.gradient_diagnostics_every` N > 0 (or `lean.train --gradient-diagnostics-every N`)
+`lean.learn.gradients`, ported from v2 (src/bnb/learn/gradients.py), on by default at N = 16:
+`LearnConfig.gradient_diagnostics_every` N > 0 (0 turns it off) (or `lean.train --gradient-diagnostics-every N`)
 runs it on updates 0, N, 2N, ... of each stage. On the update's first minibatch (the views of
 its first Adam step), before that step, `minibatch_loss(..., parts=True)` runs eagerly (never
 compiled: the training graphs are unchanged) and returns its weighted terms; each basic term's

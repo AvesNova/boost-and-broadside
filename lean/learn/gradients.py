@@ -1,6 +1,6 @@
 """The gradient decomposition (queue item 11, author 2026-11-28; ported from v2's
 src/bnb/learn/gradients.py): each loss term's gradient over one minibatch, on a cadence
-(LearnConfig.gradient_diagnostics_every, off by default), a diagnostic.
+(LearnConfig.gradient_diagnostics_every, every 16 updates by default), a diagnostic.
 
 `decompose` takes the first minibatch of an update's first epoch (the views of its first Adam
 step), before that step, and runs minibatch_loss eagerly (never compiled: the training graphs
