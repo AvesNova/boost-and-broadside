@@ -547,7 +547,7 @@ def diagnose(
     `config.diagnostics_views` views of the first minibatch (owner 0) of the micro-batches
     `index` (store.batch_index's, host), before its step: eager minibatch_loss with `errors`,
     the trunk tapped. Means over those views' valid rows. Draws nothing."""
-    from lean.learn.training import loss_inputs, minibatch_loss, privileged_input
+    from lean.learn.training import critic_inputs, loss_inputs, minibatch_loss
 
     device = store.device
     rows = [row for row, owner in enumerate(owners) if owner == 0]
@@ -571,7 +571,7 @@ def diagnose(
                 denominators,
                 support,
                 errors=True,
-                **privileged_input(batch),
+                **critic_inputs(batch),
             )
             for name, value in measures.items():
                 if name.startswith(RATIO) or "/error/" in name or "/baseline/" in name:

@@ -204,23 +204,35 @@ class TeacherTerm:
         return 0.0 if self.off else weight
 
 
-def privileged_names(policy, store: RolloutStore) -> tuple[str, ...]:
-    """The store record a pass that runs the critic also reads: ("privileged",) for a policy
-    with a privileged critic, else none. Raises ValueError when the store holds no such
-    record (a rollout collected with the option off)."""
-    if not policy.config.privileged_critic:
-        return ()
-    if "privileged" not in store.data:
-        raise ValueError(
-            "the policy has a privileged critic and the rollout holds no privileged record"
-        )
-    return ("privileged",)
+# The store records a critic option reads (CRITIC_INPUTS[name] is the ModelConfig flag), each
+# minibatch_loss's and minibatch_values' keyword of the same name.
+CRITIC_INPUTS = {
+    "privileged": "privileged_critic",
+    "opponent_win_rate": "opponent_win_rate_critic",
+}
 
 
-def privileged_input(batch: dict) -> dict:
-    """minibatch_loss's and minibatch_values' `privileged` keyword from a micro-batch of
-    store.batches: the record when the batch holds one, else no keyword."""
-    return {"privileged": batch["privileged"]} if "privileged" in batch else {}
+def critic_input_names(policy, store: RolloutStore) -> tuple[str, ...]:
+    """The store records a pass that runs the critic also reads: "privileged" for a policy
+    with a privileged critic, "opponent_win_rate" for one with an opponent-win-rate critic.
+    Raises ValueError when the store holds no such record (a rollout collected with the
+    option off)."""
+    names = []
+    for name, flag in CRITIC_INPUTS.items():
+        if not getattr(policy.config, flag):
+            continue
+        if name not in store.data:
+            raise ValueError(
+                f"the policy has the {flag} option and the rollout holds no {name} record"
+            )
+        names.append(name)
+    return tuple(names)
+
+
+def critic_inputs(batch: dict) -> dict:
+    """minibatch_loss's and minibatch_values' critic keywords (CRITIC_INPUTS) from a
+    micro-batch of store.batches: the records the batch holds."""
+    return {name: batch[name] for name in CRITIC_INPUTS if name in batch}
 
 
 def masked_sum(values: Tensor, mask: Tensor) -> Tensor:
@@ -266,14 +278,21 @@ def minibatch_values(
     position_offset: Tensor,
     support: ValueSupport | None = None,
     privileged: Tensor | None = None,
+    opponent_win_rate: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
     """The critic's decoded values (T, B, N, LEVELS) of one batch of views, zero outside
     `own`, and the support's centres (LEVELS, BINS). `support` (returns.value_support) the
     critic's support on the device, else built here. `privileged` (T, B, N,
-    PRIVILEGED_COLUMNS): the privileged critic's record (Policy.sequence), or None."""
+    PRIVILEGED_COLUMNS): the privileged critic's record (Policy.sequence), or None.
+    `opponent_win_rate` (T, B): the opponent-win-rate critic's input, or None."""
     with precision(carry.device, config.bf16):
         value_logits = policy.sequence(
-            observation, carry, reset, position_offset, privileged
+            observation,
+            carry,
+            reset,
+            position_offset,
+            privileged,
+            opponent_win_rate=opponent_win_rate,
         ).value_logits
     value_logits = value_logits.float()
     if support is None:
@@ -316,6 +335,7 @@ def minibatch_loss(
     parts: bool = False,
     errors: bool = False,
     privileged: Tensor | None = None,
+    opponent_win_rate: Tensor | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]] | tuple[Tensor, dict[str, Tensor], dict[str, Tensor]]:
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
@@ -335,7 +355,8 @@ def minibatch_loss(
     value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
     units to the measures. `privileged` (T, B, N, PRIVILEGED_COLUMNS): the privileged
-    critic's record (Policy.sequence; the value term then reads it), or None.
+    critic's record (Policy.sequence; the value term then reads it), or None;
+    `opponent_win_rate` (T, B) the opponent-win-rate critic's input, likewise.
 
     The measures beyond the loss terms (logging-22; extra reductions, none written back):
     the policy's per factor (diagnostics.factor_measures), the teacher's
@@ -348,7 +369,14 @@ def minibatch_loss(
     own_count, next_count, labelled_count, observed_count = denominators[:4].clamp(min=1.0).unbind()
     surrogate_weight, entropy_weight, teacher_weight = weights.unbind()
     with precision(carry.device, config.bf16):
-        outputs = policy.sequence(observation, carry, reset, position_offset, privileged)
+        outputs = policy.sequence(
+            observation,
+            carry,
+            reset,
+            position_offset,
+            privileged,
+            opponent_win_rate=opponent_win_rate,
+        )
     # The losses in float32.
     logits, value_logits, next_state, hit_logits = (output.float() for output in outputs[:4])
     log_policy = torch.log_softmax(logits, -1)
@@ -549,7 +577,7 @@ def target_pass(
     advantage, target = store.targets(levels)
     support = value_support(config, policy.config.value_bins, store.device)
     if values is not None:
-        names = store.observation_names + TARGET_NAMES + privileged_names(policy, store)
+        names = store.observation_names + TARGET_NAMES + critic_input_names(policy, store)
     else:
         names = STORED_TARGET_NAMES
     counts = paid = sums = critic = advantage_absolute = None
@@ -565,7 +593,7 @@ def target_pass(
                 batch["reset"],
                 offset,
                 support,
-                **privileged_input(batch),
+                **critic_inputs(batch),
             )
         else:
             value, centres = batch["value"], store.centres
@@ -694,8 +722,9 @@ def update(
     cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
     the rows whose bullet could not report a miss, store.unresolved_rows). With
     policy.config.privileged_critic the store's privileged record is read with every
-    micro-batch and the value term includes the privileged encoder's (privileged_names; a
-    store without the record raises ValueError).
+    micro-batch and the value term includes the privileged encoder's; likewise the
+    per-view opponent_win_rate record with policy.config.opponent_win_rate_critic
+    (critic_input_names; a store without the record raises ValueError).
 
     A minibatch is a random set of views (one seat's whole segment each), run as
     micro-batches of config.micro_batch_views views through Policy.sequence from the stored
@@ -780,7 +809,7 @@ def update(
         size if config.targets_every_epoch else max(size, STORED_TARGET_VIEWS)
     )
     counts = store.counts()
-    loss_names = store.observation_names + LOSS_NAMES + privileged_names(policy, store)
+    loss_names = store.observation_names + LOSS_NAMES + critic_input_names(policy, store)
     # The teacher's record only where its term weighs (audit finding 6): otherwise a zero
     # record of its shape (the same graph), and nothing copied.
     blank_teacher = None
@@ -882,7 +911,7 @@ def update(
                 weights,
                 denominators,
                 support,
-                **privileged_input(batch),
+                **critic_inputs(batch),
             )
             # The gradients summed over the minibatch's micro-batches as backward would, in
             # one multi-tensor add per micro-batch in place of one kernel per parameter.

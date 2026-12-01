@@ -118,7 +118,9 @@ with the rollout; `--privileged-stop-gradient` with it sets ModelConfig.privileg
 (the flags, or the same fields in `--settings`, the flags last). They apply to a fresh run and to
 one from `--start` (START_MODEL_FIELDS: a BC checkpoint without the encoder gets a fresh one; its
 other weights load as they are); `--resume` keeps its checkpoint's model, and `--exploit`
-without `--start` the target's.
+without `--start` the target's. `--opponent-win-rate-critic` (ModelConfig.opponent_win_rate_critic,
+lean.model.opponent) likewise: the value head also reads each seat's league win rate against
+its game's opponent (0.5 in self-play), collected and stored with the rollout.
 """
 
 import argparse
@@ -223,8 +225,20 @@ GENERATOR_SEED_OFFSET = 1_000_003
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
-# critic's (a checkpoint without its encoder gets a fresh one, lean.model.privileged).
-START_MODEL_FIELDS = ("privileged_critic", "privileged_hidden", "privileged_stop_gradient")
+# critic's and the opponent-win-rate critic's (a checkpoint without an encoder gets a fresh
+# one, lean.model.privileged and lean.model.opponent).
+START_MODEL_FIELDS = (
+    "privileged_critic",
+    "privileged_hidden",
+    "privileged_stop_gradient",
+    "opponent_win_rate_critic",
+)
+# Each critic option's flag and its encoder's state-dict prefix: a run from --start keeps the
+# fresh encoder when the checkpoint has none.
+CRITIC_ENCODERS = (
+    ("privileged_critic", "privileged_encoder."),
+    ("opponent_win_rate_critic", "opponent_win_rate_encoder."),
+)
 
 
 # The team size the value supports, reward scales and head priors were measured at.
@@ -959,8 +973,8 @@ def with_settings(config, changes: dict):
 
 def model_flags(arguments) -> dict:
     """The ModelConfig fields the model flags set (--privileged-critic,
-    --privileged-stop-gradient, --next-state-horizons, --attention-scales-with-keys), applied
-    after the model settings; none when not given."""
+    --privileged-stop-gradient, --opponent-win-rate-critic, --next-state-horizons,
+    --attention-scales-with-keys), applied after the model settings; none when not given."""
     flags = {}
     if arguments.next_state_horizons is not None:
         flags["next_state_horizons"] = tuple(arguments.next_state_horizons)
@@ -970,6 +984,8 @@ def model_flags(arguments) -> dict:
         flags["privileged_critic"] = True
     if arguments.privileged_stop_gradient:
         flags["privileged_stop_gradient"] = True
+    if arguments.opponent_win_rate_critic:
+        flags["opponent_win_rate_critic"] = True
     return flags
 
 
@@ -1224,6 +1240,14 @@ def main() -> None:
             "(ModelConfig.privileged_stop_gradient)"
         ),
     )
+    parser.add_argument(
+        "--opponent-win-rate-critic",
+        action="store_true",
+        help=(
+            "the value head also reads the league's win rate against the game's opponent "
+            "(ModelConfig.opponent_win_rate_critic)"
+        ),
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
         "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
@@ -1285,6 +1309,8 @@ def main() -> None:
         parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
     if arguments.privileged_critic and arguments.resume is not None:
         parser.error("--privileged-critic: a resume keeps its checkpoint's model")
+    if arguments.opponent_win_rate_critic and arguments.resume is not None:
+        parser.error("--opponent-win-rate-critic: a resume keeps its checkpoint's model")
     fresh_only = [
         name
         for name, given in (
@@ -1356,6 +1382,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     ("--recurrence", arguments.recurrence),
                     ("--recurrent-width", arguments.recurrent_width),
                     ("--privileged-critic", arguments.privileged_critic or None),
+                    ("--opponent-win-rate-critic", arguments.opponent_win_rate_critic or None),
                     ("--next-state-horizons", arguments.next_state_horizons),
                     ("--attention-scales-with-keys", arguments.attention_scales_with_keys or None),
                     ("model settings", settings["model"] or None),
@@ -1488,13 +1515,14 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         )
         policy = model.Policy(start_config).to(device)
         weights = policy_weights(checkpoint, config.handoff)
-        if start_config.privileged_critic and not checkpoint["model_config"].privileged_critic:
-            # The checkpoint has no privileged encoder: the policy's fresh one is kept.
-            weights.update(
-                (name, value)
-                for name, value in policy.state_dict().items()
-                if name.startswith("privileged_encoder.")
-            )
+        for flag, prefix in CRITIC_ENCODERS:
+            if getattr(start_config, flag) and not getattr(checkpoint["model_config"], flag):
+                # The checkpoint has no such encoder: the policy's fresh one is kept.
+                weights.update(
+                    (name, value)
+                    for name, value in policy.state_dict().items()
+                    if name.startswith(prefix)
+                )
         policy.load_state_dict(weights)
     if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:
         parser.error(

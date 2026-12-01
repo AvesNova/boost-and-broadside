@@ -9,7 +9,7 @@ view axis first.
 
 Where. The large records (the observation's per-tick fields, actions, old
 log-probabilities, stored values, rewards, next-state targets, the privileged critic's
-record when the rollout has one) and the
+record and the opponent-win-rate critic's input when the rollout has them) and the
 initial carries are in pinned host memory on a GPU. The masks and labels the update counts
 and indexes on the device (`RESIDENT`: own, observed, done, reset, next_valid, horizon_valid,
 fallen, hit_label, deal_row), the per-view bootstrap values (only the last segment's are read), and
@@ -81,13 +81,15 @@ RESIDENT = (
     "deal_row",
 )
 # Floats kept in float32: positions and headings (the position code and the rotary angles
-# read them), the privileged critic's record (it holds positions) and the PPO numbers.
+# read them), the privileged critic's record (it holds positions), the opponent-win-rate
+# critic's input (the value must see the rate the rollout saw) and the PPO numbers.
 FLOAT32 = frozenset(
     (
         "pos",
         "heading",
         "field_pos",
         "privileged",
+        "opponent_win_rate",
         "position_offset",
         "log_probability",
         "value",

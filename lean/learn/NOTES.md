@@ -214,7 +214,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   critic's; `collect` keeps the record per tick (`Rollout.privileged`, float32 in the store,
   9 floats = 36 bytes per ship slot and tick); the update's loss, the fresh-target pass
   (`targets_every_epoch`), the gradient decomposition and the diagnostics read it
-  (`training.privileged_names`, `privileged_input`). Off: no record is built, stored or read,
+  (`training.critic_input_names`, `critic_inputs`). Off: no record is built, stored or read,
   and the calls are the ones made before the option existed.
   Cost, measured on the CPU, eager, float32 (4 threads, 2026-11-30), option on against off:
   the store 6.13 -> 7.04 MB at 32 environments x 64 ticks (+14.7%; at the default update,
@@ -225,6 +225,24 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   updates spreading about 5%; at the default shapes the live step of one 512-seat chunk 109 ->
   113 ms (+4%) and one micro-batch's forward and backward 849 -> 864 ms (+2%). Not measured on
   a GPU; the compile tripwire (`docs/rewrite/sections/scoreboard/compile_check.py`) needs one.
+- **Opponent-win-rate critic** (branch opponent-critic; `ModelConfig.opponent_win_rate_critic`,
+  off by default; `--opponent-win-rate-critic` or `--settings` {"model":
+  {"opponent_win_rate_critic": true}}; `lean/model/NOTES.md`). On: `collect` copies the
+  league's per-member win rates (`League.win_rates`, the decaying tallies PFSP reads) once at
+  the segment's start into `CollectCarry.win_rate_table`, so a seat's rate is constant over
+  the segment while `League.record` moves the tallies in the tick; `act` gives each seat its
+  rate (`rollout.seat_win_rates`: both seats of a self-play game 0.5; a league seat its
+  member's rate from the table, re-read when a re-deal draws a new member; a RETIRED member's
+  0.5) and the live step adds its term, so the stored values and the bootstrap are this
+  critic's. In BC the league holds only the scripted agent and tallies the BC games against
+  it, so the league seats read the BC stage's rate against scripted; without a league (tests)
+  every seat reads 0.5. `collect` keeps the rate per tick and seat (`Rollout.opponent_win_rate`,
+  float32 in the store, 4 bytes per view and tick) and the update's loss, the fresh-target
+  pass, the gradient decomposition and the diagnostics read it (`training.CRITIC_INPUTS`,
+  `critic_input_names`, `critic_inputs`, shared with the privileged record). The table is a
+  device tensor of fixed shape (members,): new rates are new data for the compiled tick, no
+  host read. A run from `--start` without the encoder gets a fresh one (`train.CRITIC_ENCODERS`).
+  Off: nothing is built, stored or read.
 
 ## The league
 
@@ -591,7 +609,11 @@ exact resume also with every option on,
 `test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
 stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
 update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
-does; slow: the compiled path), `test_diagnostics.py` (explained variance and calibration
+does; slow: the compiled path), `test_opponent_win_rate_critic.py` (off: nothing collected;
+on: self-play seats 0.5 and league seats their member's rate, read once per segment, the
+values the rollout stored recomputed from the stored rates, float32 per view in the store, the
+loss's value term alone reads it, an update trains the encoder, a fresh encoder collects what
+the plain critic does; slow: the compiled path), `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training
 unchanged with the pass on), `test_wandb_views.py` (every panel's series logged by a smoke

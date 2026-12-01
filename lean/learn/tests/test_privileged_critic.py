@@ -194,7 +194,7 @@ def test_stop_gradient_shows_in_the_gradient_decomposition(stop):
 def test_the_value_loss_reads_the_record():
     """minibatch_loss with the store's record against the same call without it: the value term
     differs, the policy's terms do not."""
-    from lean.learn.training import LOSS_NAMES, loss_inputs, minibatch_loss, privileged_input
+    from lean.learn.training import LOSS_NAMES, critic_inputs, loss_inputs, minibatch_loss
 
     config, game_config, policy, opponent, state, carry, generator = setting()
     rollout = collect(config, game_config, policy, opponent, state, carry, TICKS, generator)
@@ -203,16 +203,16 @@ def test_the_value_loss_reads_the_record():
     index, _ = store.batch_index(torch.arange(store.views), store.views)
     names = store.observation_names + LOSS_NAMES + ("privileged",)
     (batch,) = list(store.batches(names, index))
-    assert privileged_input(batch)["privileged"].shape == rollout.privileged.shape
+    assert critic_inputs(batch)["privileged"].shape == rollout.privileged.shape
     arguments = (
         *loss_inputs(store, batch, None),
         torch.tensor([1.0, config.entropy_coefficient, 0.5]),
         store.counts()[: store.views].sum(0),
     )
     with torch.no_grad():
-        _, given = minibatch_loss(config, policy, *arguments, **privileged_input(batch))
+        _, given = minibatch_loss(config, policy, *arguments, **critic_inputs(batch))
         # Another record in place of none (a value without the record raises).
-        other = {"privileged": privileged_input(batch)["privileged"] + 1.0}
+        other = {"privileged": critic_inputs(batch)["privileged"] + 1.0}
         _, plain = minibatch_loss(config, policy, *arguments, **other)
         with pytest.raises(ValueError):
             minibatch_loss(config, policy, *arguments)
