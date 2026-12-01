@@ -215,6 +215,11 @@ class ModelConfig:
     number per head and spatial sublayer, starting at 1 (the scalable softmax, Nakanishi
     2025: the attention's sharpness does not fall as the keys grow in number). Off (the
     default): the plain softmax, and no such parameter.
+    attention_dilution_reference: inference only (no weights, never set by training): when
+    a number R, every spatial attention adds ln(max(S, R) / R) to the logits of the game
+    token and of the field keys, S the ship keys that may be attended in the query's
+    environment and tick (living ships), so those keys keep the share they would have among
+    R ship keys. None (the default): no change.
     body_frame: attention in each receiver's body frame (lean.model.position.BodyFrame) in
     place of the rotary angles: headings snapped to a ring of ring_directions directions (an
     even count), ring_bands position bands with periods spaced evenly in the logarithm from
@@ -289,6 +294,7 @@ class ModelConfig:
     heading_harmonics: tuple[float, ...] = (1.0, 2.0)
     rotate_values: bool = True
     attention_scales_with_keys: bool = False
+    attention_dilution_reference: float | None = None
     body_frame: bool = False
     ring_directions: int = 12
     ring_bands: int = 4
@@ -1079,6 +1085,17 @@ class Policy(nn.Module):
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
         )
+        reference = self.config.attention_dilution_reference
+        if reference is not None:
+            # The game token (key 0) and the fields (keys past the ship slots) gain
+            # ln(max(S, R) / R); the ship keys are unchanged.
+            ship_keys = obs["key_mask"].sum(-1).flatten(0, 1).float()
+            correction = torch.log(ship_keys.clamp(min=reference) / reference)
+            is_ship = torch.zeros(attendable.shape[-1], dtype=torch.bool, device=attendable.device)
+            is_ship[1 : 1 + slots] = True
+            attention_mask = attention_mask + torch.where(
+                is_ship, 0.0, correction[:, None, None, None]
+            )
         log_keys = None
         if self.config.attention_scales_with_keys:
             log_keys = attendable.sum(-1, keepdim=True).float().log()

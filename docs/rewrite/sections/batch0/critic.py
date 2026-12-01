@@ -35,6 +35,7 @@ written every FLUSH_SECONDS.
 
 import argparse
 import dataclasses
+import json
 import time
 from datetime import datetime, timedelta
 
@@ -53,6 +54,66 @@ from lean.scripted import ScriptedConfig
 from lean.scripted.parameters import rows_of, vector
 
 FLUSH_SECONDS = 120.0
+# With --attention: the AttentionMass that the patched scaled_dot_product_attention feeds.
+ATTENTION = None
+
+
+class AttentionMass:
+    """Attention mass per spatial layer and head on the game token (key 0) and on the field
+    keys (past the ship slots), averaged over the network's own living ships as queries; read
+    from torch.nn.functional.scaled_dot_product_attention (the spatial sublayers' only call),
+    eager. Also the mass the same queries would give with the mask's finite entries at 0
+    (without an attention_dilution_reference correction), and the ship keys' count."""
+
+    def __init__(self, layers: int, heads: int):
+        import torch.nn.functional as functional
+
+        self.layers = layers
+        self.original = functional.scaled_dot_product_attention
+        self.own = None
+        self.calls = 0
+        zeros = lambda *shape: torch.zeros(*shape, dtype=torch.float64)  # noqa: E731
+        self.mass = zeros(2, 2, layers, heads)  # [as run, without correction][game, fields]
+        self.queries = zeros(layers)
+        self.ship_keys = zeros(layers)
+        self.correction = zeros(layers)
+        functional.scaled_dot_product_attention = self
+
+    def __call__(self, query, key, value, attn_mask=None, *rest, **keywords):
+        out = self.original(query, key, value, attn_mask, *rest, **keywords)
+        if self.own is None or attn_mask is None:
+            return out
+        layer = self.calls % self.layers
+        self.calls += 1
+        rows, heads, count, width = query.shape
+        slots = count - 1
+        mask = attn_mask.float()
+        scores = (query.float() @ key.float().transpose(-1, -2)) / width**0.5
+        plain = torch.where(torch.isfinite(mask), 0.0, -torch.inf)
+        weight = own_queries = self.own.to(torch.float64)[:, None, :]  # (rows, 1, N)
+        for index, applied in enumerate((mask, plain)):
+            attention = torch.softmax(scores + applied, -1)[:, :, 1:, :].double()
+            game_mass = attention[..., 0]
+            field_mass = attention[..., 1 + slots :].sum(-1)
+            self.mass[index, 0, layer] += (game_mass * weight).sum((0, 2)).cpu()
+            self.mass[index, 1, layer] += (field_mass * weight).sum((0, 2)).cpu()
+        ship_keys = torch.isfinite(mask[:, 0, 0, 1 : 1 + slots]).sum(-1).double()
+        self.queries[layer] += own_queries.sum().cpu()
+        self.ship_keys[layer] += (own_queries.sum((1, 2)) * ship_keys).sum().cpu()
+        self.correction[layer] += (own_queries.sum((1, 2)) * mask[:, 0, 0, 0].double()).sum().cpu()
+        return out
+
+    def summary(self) -> dict:
+        queries = self.queries.clamp(min=1)
+        return {
+            "queries": self.queries.tolist(),
+            "mean_ship_keys": (self.ship_keys / queries).tolist(),
+            "mean_correction": (self.correction / queries).tolist(),
+            "game_mass": (self.mass[0, 0] / queries[:, None]).tolist(),
+            "field_mass": (self.mass[0, 1] / queries[:, None]).tolist(),
+            "game_mass_without_correction": (self.mass[1, 0] / queries[:, None]).tolist(),
+            "field_mass_without_correction": (self.mass[1, 1] / queries[:, None]).tolist(),
+        }
 SEGMENT = 32  # ticks per deal draw
 
 
@@ -96,6 +157,8 @@ def tick_function(
         seat_environment, seat_team = environments, team_a
     view = seat_view(views, seat_environment, seat_team)
     fresh = (age == 0).index_select(0, seat_environment)
+    if ATTENTION is not None:
+        ATTENTION.own = view.own
     step = network_step(net, view, reset_carry(carry, fresh), offset, None)
     moves = split_joint(step.joint)
     if self_play:
@@ -151,6 +214,9 @@ def main() -> None:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eager", action="store_true")
+    parser.add_argument(
+        "--attention", default=None, help="eager, and the attention mass written to this JSON"
+    )
     arguments = parser.parse_args()
     device = torch.device(arguments.device)
     torch.manual_seed(arguments.seed)
@@ -179,7 +245,12 @@ def main() -> None:
     generation = torch.zeros(envs, dtype=torch.long, device=device)
     cumulative = torch.zeros(envs, slots, len(learn.level_names), dtype=torch.float64, device=device)
     discount_log = float(torch.tensor(learn.discount, dtype=torch.float64).log())
-    function = tick_function if arguments.eager else compile_dynamic(tick_function)
+    global ATTENTION
+    if arguments.attention is not None:
+        config = policy.config
+        ATTENTION = AttentionMass(config.blocks * config.spatial_per_block, config.heads)
+    eager = arguments.eager or arguments.attention is not None
+    function = tick_function if eager else compile_dynamic(tick_function)
 
     samples = {name: [] for name in ("game", "seat", "slot", "tick", "value", "win_probability", "start", "hidden")}
     finals = {name: [] for name in ("game", "final", "length", "result")}
@@ -196,6 +267,12 @@ def main() -> None:
             partial=partial,
         )  # fmt: skip
         torch.save(record, arguments.out + ".pt")
+        if ATTENTION is not None:
+            summary = {"checkpoint": arguments.checkpoint, "size": size, "partial": partial,
+                       "games": len(finals["game"]) and int(torch.cat(finals["game"]).numel()),
+                       **ATTENTION.summary()}  # fmt: skip
+            with open(arguments.attention, "w") as file:
+                json.dump(summary, file, indent=1)
 
     began = last_flush = time.time()
     tick = 0
