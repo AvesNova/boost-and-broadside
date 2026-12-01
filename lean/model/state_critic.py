@@ -9,6 +9,8 @@ per item, mean and maximum over the masked items), joins them with the global fe
 gives every ship slot its value logits from its own encoding and that context.
 """
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -111,16 +113,33 @@ def masked_pool(hidden: Tensor, mask: Tensor) -> Tensor:
     return torch.cat([mean.to(highest.dtype), highest], -1)
 
 
-class SetEncoder(nn.Module):
-    """A two-layer MLP per item (gelu after each layer)."""
+class Layer(nn.Module):
+    """gelu(norm(Linear x)), the trunk heads' hidden layer: the Linear orthogonal with gain
+    sqrt 2 and bias 0, an RMSNorm, so every hidden layer's output has a unit scale whatever
+    its inputs' scale."""
 
     def __init__(self, inputs: int, width: int):
         super().__init__()
-        self.first = nn.Linear(inputs, width)
-        self.second = nn.Linear(width, width)
+        self.linear = nn.Linear(inputs, width)
+        self.norm = nn.RMSNorm(width)
+        with torch.no_grad():
+            nn.init.orthogonal_(self.linear.weight, math.sqrt(2.0))
+            self.linear.bias.zero_()
+
+    def forward(self, inputs: Tensor) -> Tensor:
+        return F.gelu(self.norm(self.linear(inputs)))
+
+
+class SetEncoder(nn.Module):
+    """Two Layers per item."""
+
+    def __init__(self, inputs: int, width: int):
+        super().__init__()
+        self.first = Layer(inputs, width)
+        self.second = Layer(width, width)
 
     def forward(self, items: Tensor) -> Tensor:
-        return F.gelu(self.second(F.gelu(self.first(items))))
+        return self.second(self.first(items))
 
 
 class StateCritic(nn.Module):
@@ -130,18 +149,18 @@ class StateCritic(nn.Module):
     its own frame (pair_features, an MLP of width // 2), pooled separately over its enemies
     and its allies; then per slot an MLP on its own encoding, its pairs' pools, the context
     and, with `trunk_width` > 0, the trunk's features of that ship (detached by the caller)
-    to `outputs` logits. The last Linear starts orthogonal with gain
-    0.01 and bias 0, as the trunk's value head (a near-uniform start)."""
+    to `outputs` logits. Every hidden layer is a Layer (normalised). The last Linear starts
+    orthogonal with gain 0.01 and bias 0, as the trunk's value head (a near-uniform start)."""
 
     def __init__(self, width: int, outputs: int, trunk_width: int = 0):
         super().__init__()
         self.ships = SetEncoder(SHIP_INPUTS, width)
         self.fields = SetEncoder(FIELD_INPUTS, width)
-        self.context = nn.Linear(6 * width + GLOBAL_INPUTS, width)
+        self.context = Layer(6 * width + GLOBAL_INPUTS, width)
         pair_width = width // 2
         self.pairs = SetEncoder(PAIR_INPUTS, pair_width)
-        self.first = nn.Linear(2 * width + 4 * pair_width + trunk_width, width)
-        self.second = nn.Linear(width, width)
+        self.first = Layer(2 * width + 4 * pair_width + trunk_width, width)
+        self.second = Layer(width, width)
         self.output = nn.Linear(width, outputs)
         with torch.no_grad():
             nn.init.orthogonal_(self.output.weight, 0.01)
@@ -257,7 +276,7 @@ class StateCritic(nn.Module):
             ],
             -1,
         )
-        context = F.gelu(self.context(pooled.to(ships.dtype)))
+        context = self.context(pooled.to(ships.dtype))
         # Each ship's view of the other living ships: its enemies and its allies apart.
         pairs = self.pairs(self.pair_features(record))
         slots = alive.shape[-1]
@@ -269,5 +288,5 @@ class StateCritic(nn.Module):
         parts = [ships, neighbours.to(ships.dtype), context[..., None, :].expand_as(ships)]
         if trunk is not None:
             parts.append(trunk.to(ships.dtype))
-        hidden = F.gelu(self.second(F.gelu(self.first(torch.cat(parts, -1)))))
+        hidden = self.second(self.first(torch.cat(parts, -1)))
         return self.output(hidden)

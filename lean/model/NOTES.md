@@ -246,10 +246,15 @@ alternative to `privileged_critic` (both on raises ValueError).
   supports as the trunk's head, so the losses, GAE and the decode are unchanged. The output
   Linear starts orthogonal with gain 0.01, bias 0 (the trunk value head's start). Dead and
   absent ships and masked fields are never read (masks; the maximum in float32, as the
-  privileged encoder's). **246,717 parameters** (263,101 with the trunk features), 11.1% of
-  the 2,216,585 trunk model's. About 1.50M multiply-adds per seat and tick at 4v4 (8 slots, 6
+  privileged encoder's). Every hidden layer is `Layer`, gelu(RMSNorm(Linear)) with the Linear
+  orthogonal at gain sqrt 2 (the trunk heads' hidden layer): unnormalised MLPs at PyTorch's
+  default init shrank the activations to RMS 0.06 at the last layer, so a fresh critic's
+  per-state logits differed by about 5e-5 and under bf16 it learned a state-dependent value
+  about twice as slowly (`test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16`:
+  explained variance 0.004 against 0.4 after 60 steps). **247,741 parameters** (264,125 with
+  the trunk features), 11.2% of the 2,216,585 trunk model's. About 1.50M multiply-adds per seat and tick at 4v4 (8 slots, 6
   fields; the pairs 0.31M of it). CPU timing (10 threads, eager, float32, fresh weights, median
-  of 7; 2,048 seats x 8 slots, one tick): the critic's forward 131 ms against the acting
+  of 7; 2,048 seats x 8 slots, one tick; measured before the norms): the critic's forward 131 ms against the acting
   step's 749 ms (the step with the critic 851 ms, +14%). Not timed on a GPU.
 - **Plumbing:** the record rides the privileged critic's channel (`ModelConfig.critic_record`
   "state"; Policy.step's and sequence's `privileged`), so the rollout, the store (float32, 44

@@ -262,3 +262,36 @@ def test_the_pairs_move_a_ships_value_when_another_ship_moves_relative_to_it():
     dead_moved = record.clone()
     dead_moved[0, 7, 0] += 300.0
     torch.testing.assert_close(value(dead_moved), base)
+
+
+def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
+    """From the model's start (the output layer orthogonal with gain 0.01), 60 Adam steps at
+    the learner's rate under bf16 autocast fit a value that depends on the state (the living
+    count difference plus the ship's x in km) to an explained variance above 0.05. Catches
+    hidden layers whose scale shrinks, so the start's per-state logits are too small to move
+    (an unnormalised MLP took about 100 steps to reach 0.05 here)."""
+    from lean.learn.config import LearnConfig
+    from lean.model.value import buffered_centres, decode_value, hl_gauss_targets
+
+    torch.manual_seed(0)
+    critic = StateCritic(ModelConfig().state_critic_width, 63)
+    seats, slots = 256, 8
+    record = make_state_record((seats,), slots, seed=1)
+    obs = make_obs((seats,), slots, seed=1)
+    alive, enemy = record[..., ALIVE] > 0.5, record[..., ENEMY] > 0.5
+    difference = (alive & ~enemy).sum(-1, keepdim=True) - (alive & enemy).sum(-1, keepdim=True)
+    target = difference.float() + record[..., 0] / 1000.0
+    rows = alive & ~enemy
+    centres = buffered_centres(-8.0, 8.0)
+    goal = hl_gauss_targets(target, centres)
+    optimiser = torch.optim.Adam(critic.parameters(), lr=LearnConfig().learning_rate)
+    for _ in range(60):
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            logits = critic(record, obs.globals, obs.field, obs.field_pos, obs.field_mask)
+        loss = -(goal * torch.log_softmax(logits.float(), -1)).sum(-1)[rows].mean()
+        optimiser.zero_grad()
+        loss.backward()
+        optimiser.step()
+    value = decode_value(logits.float().detach(), centres)[rows]
+    explained = 1.0 - (target[rows] - value).var() / target[rows].var()
+    assert explained > 0.05
