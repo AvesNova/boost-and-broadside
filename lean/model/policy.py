@@ -19,9 +19,9 @@ from torch import Tensor, nn
 
 from lean import contract
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
+from lean.model.opponent import OpponentWinRateEncoder
 from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
 from lean.model.priors import column_log_prior, log_prior
-from lean.model.opponent import OpponentWinRateEncoder
 from lean.model.privileged import PrivilegedEncoder
 from lean.model.temporal import Temporal
 from lean.model.value import buffered_centres, hl_gauss_targets

@@ -102,9 +102,7 @@ def test_step_and_sequence_agree_with_a_win_rate():
     obs = make_obs((1, 3), 5)
     rate = torch.tensor([[0.3, 0.5, 0.7]])
     carry = torch.randn(policy.initial_carry(3, 5, "cpu").shape)
-    whole = policy.sequence(
-        obs, carry, torch.zeros(1, 3, dtype=torch.bool), opponent_win_rate=rate
-    )
+    whole = policy.sequence(obs, carry, torch.zeros(1, 3, dtype=torch.bool), opponent_win_rate=rate)
     tick = type(obs)(**{name: value[0] for name, value in vars(obs).items()})
     _, value_logits, _ = policy.step(tick, carry, opponent_win_rate=rate[0])
     torch.testing.assert_close(value_logits, whole.value_logits[0], rtol=1e-5, atol=1e-6)
