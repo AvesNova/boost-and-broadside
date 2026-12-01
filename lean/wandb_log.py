@@ -221,9 +221,13 @@ def update_record(
     rate: float,
     metrics: dict,
     peak_allocated_gib: float | None = None,
+    learner_agent_steps: int | None = None,
+    simulated_agent_steps: int | None = None,
 ) -> dict:
     """One update's W&B record: every number the update's line shows (the league's under the
-    same names, lists by position), and every metric (the gradient decomposition's too)."""
+    same names, lists by position), and every metric (the gradient decomposition's too).
+    `learner_agent_steps` and `simulated_agent_steps` are the stage's cumulative agent steps
+    (ship-ticks: the ships trained on, and all ships alive in the games)."""
     summary = league.summary()
     record = {
         STEP: steps,
@@ -243,6 +247,9 @@ def update_record(
     rates = league.win_rates()[league.present].tolist()
     for position, value in enumerate(rates):
         record[f"league_win_rates/{position}"] = value
+    if learner_agent_steps is not None:
+        record["learner_agent_steps"] = learner_agent_steps
+        record["simulated_agent_steps"] = simulated_agent_steps
     if peak_allocated_gib is not None:
         record["peak_allocated_gib"] = peak_allocated_gib
     record.update(numbers(metrics))

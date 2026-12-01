@@ -220,6 +220,9 @@ def test_game_sums_agree_with_the_rollout():
     assert 0 < live["shots"] <= live["ship_ticks"]
     opponent_ticks = sums[len(d.SIDE_SUMS)]
     assert opponent_ticks > 0  # league games' scripted side
+    learner, simulated = rollout.agent_steps.tolist()
+    assert learner == live["ship_ticks"]
+    assert simulated == live["ship_ticks"] + opponent_ticks
     metrics = d.game_metrics(sums, game_config.tick_length)
     minutes = live["ship_ticks"] * game_config.tick_length / 60.0
     assert metrics["game/shots_per_ship_minute"] == pytest.approx(live["shots"] / minutes)
