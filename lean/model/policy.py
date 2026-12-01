@@ -21,6 +21,7 @@ from lean import contract
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
 from lean.model.priors import column_log_prior, log_prior
+from lean.model.opponent import OpponentWinRateEncoder
 from lean.model.privileged import PrivilegedEncoder
 from lean.model.temporal import Temporal
 from lean.model.value import buffered_centres, hl_gauss_targets
@@ -247,6 +248,9 @@ class ModelConfig:
     to step and sequence as `privileged`. privileged_stop_gradient: the value head then reads
     the trunk's tokens detached, so the value loss trains the value head and the privileged
     encoder only.
+    opponent_win_rate_critic: the value head also reads, per seat, the league's estimate of the
+    live policy's win probability against the game's opponent (lean.model.opponent: its logit
+    through one zero-initialised Linear), given to step and sequence as `opponent_win_rate`.
     """
 
     width: int = 128
@@ -302,6 +306,7 @@ class ModelConfig:
     privileged_critic: bool = False
     privileged_hidden: int = 64
     privileged_stop_gradient: bool = False
+    opponent_win_rate_critic: bool = False
 
     @classmethod
     def for_arena(cls, arena_radius: float, **fields) -> ModelConfig:
@@ -851,6 +856,10 @@ class Policy(nn.Module):
             if config.privileged_critic
             else None
         )
+        # The opponent-win-rate critic's encoder: absent (no parameters) unless the option is on.
+        self.opponent_win_rate_encoder = (
+            OpponentWinRateEncoder(config.width) if config.opponent_win_rate_critic else None
+        )
         # The supports on the device, built once (a table made inside a compiled graph is a
         # host-to-device copy at every call); not in the state dict.
         families = {"damage": (config.damage_column,)}
@@ -933,6 +942,7 @@ class Policy(nn.Module):
         reset: Tensor | None = None,
         privileged: Tensor | None = None,
         acting_only: bool = False,
+        opponent_win_rate: Tensor | None = None,
     ):
         """One tick.
 
@@ -944,7 +954,9 @@ class Policy(nn.Module):
         include the privileged encoder's term (config.privileged_critic). A privileged-critic
         policy without it raises ValueError (its value would lack the term it was trained
         with) unless `acting_only` (the caller reads the policy logits only: the value logits
-        are then the trunk's alone, not a calibrated value).
+        are then the trunk's alone, not a calibrated value). opponent_win_rate: optional (E,)
+        probability (lean.model.opponent), the opponent-win-rate critic's input
+        (config.opponent_win_rate_critic), required as `privileged` is.
         Returns policy logits (E, N, 42), value logits (E, N, value_levels, BINS) and the new
         carry. Outputs of rows with key_mask False are meaningless and their carry is zero.
         """
@@ -956,6 +968,7 @@ class Policy(nn.Module):
             with_auxiliary=False,
             privileged=None if privileged is None else privileged[None],
             acting_only=acting_only,
+            opponent_win_rate=None if opponent_win_rate is None else opponent_win_rate[None],
         )
         return logits[0], value_logits[0], carry
 
@@ -967,13 +980,14 @@ class Policy(nn.Module):
         position_offset: Tensor | None = None,
         privileged: Tensor | None = None,
         acting_only: bool = False,
+        opponent_win_rate: Tensor | None = None,
     ) -> Sequence:
         """T ticks for the learner; equal to T calls of step.
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
         0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
-        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS), and
-        acting_only, as step's.
+        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS),
+        opponent_win_rate: optional (T, E), and acting_only, as step's.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, HORIZONS x NEXT_STATE, BINS) (a categorical per
         column of ModelConfig.next_state_head_columns, over the bins of next_state_centres),
@@ -993,6 +1007,7 @@ class Policy(nn.Module):
             with_auxiliary=True,
             privileged=privileged,
             acting_only=acting_only,
+            opponent_win_rate=opponent_win_rate,
         )
 
     def _frames(self, pos: Tensor, heading: Tensor, field_pos: Tensor) -> tuple[Frame, Frame]:
@@ -1020,11 +1035,21 @@ class Policy(nn.Module):
         with_auxiliary,
         privileged=None,
         acting_only=False,
+        opponent_win_rate=None,
     ):
         if privileged is None and self.privileged_encoder is not None and not acting_only:
             raise ValueError(
                 "a privileged-critic policy needs its privileged input for a value (or "
                 "acting_only=True when only the policy logits are read)"
+            )
+        if (
+            opponent_win_rate is None
+            and self.opponent_win_rate_encoder is not None
+            and not acting_only
+        ):
+            raise ValueError(
+                "an opponent-win-rate-critic policy needs its opponent_win_rate input for a "
+                "value (or acting_only=True when only the policy logits are read)"
             )
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
@@ -1098,17 +1123,27 @@ class Policy(nn.Module):
             tokens = tokens.view(ticks, envs, 1 + slots, -1)
 
         ships = tokens[:, :, 1:]
-        if privileged is None:
-            logits, value_logits = self.heads(ships)
-        else:
+        # The critic's own terms, added to the tokens the value head reads and nothing else.
+        critic_terms = []
+        if privileged is not None:
             if self.privileged_encoder is None:
                 raise ValueError("privileged inputs given to a policy without a privileged critic")
+            critic_terms.append(self.privileged_encoder(pos, obs["heading"], privileged))
+        if opponent_win_rate is not None:
+            if self.opponent_win_rate_encoder is None:
+                raise ValueError(
+                    "opponent_win_rate given to a policy without an opponent-win-rate critic"
+                )
+            critic_terms.append(self.opponent_win_rate_encoder(opponent_win_rate))
+        if not critic_terms:
+            logits, value_logits = self.heads(ships)
+        else:
             # The value head reads the tokens (detached under privileged_stop_gradient) plus
-            # the encoder's term; the policy head reads the tokens alone.
+            # the critic's terms; the policy head reads the tokens alone.
             valued = ships.detach() if self.config.privileged_stop_gradient else ships
-            extra = self.privileged_encoder(pos, obs["heading"], privileged)
+            extra = sum(term.to(valued.dtype) for term in critic_terms)
             logits = self.heads.head(0, ships)
-            value_logits = self.heads.head(1, valued + extra.to(valued.dtype))
+            value_logits = self.heads.head(1, valued + extra)
         value_logits = value_logits.view(
             ticks, envs, slots, self.config.value_levels, self.config.value_bins
         )
