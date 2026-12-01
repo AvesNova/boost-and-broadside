@@ -119,6 +119,11 @@ with the rollout; `--privileged-stop-gradient` with it sets ModelConfig.privileg
 one from `--start` (START_MODEL_FIELDS: a BC checkpoint without the encoder gets a fresh one; its
 other weights load as they are); `--resume` keeps its checkpoint's model, and `--exploit`
 without `--start` the target's.
+
+ModelConfig.state_critic (no flag: `--settings` with {"model": {"state_critic": true}}, and
+`state_critic_width`, `state_critic_trunk_features`) gives the values from a separate network on
+the true state (lean.model.state_critic); the same fields may change from `--start`, a
+checkpoint without the network getting a fresh one.
 """
 
 import argparse
@@ -223,8 +228,23 @@ GENERATOR_SEED_OFFSET = 1_000_003
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
-# critic's (a checkpoint without its encoder gets a fresh one, lean.model.privileged).
-START_MODEL_FIELDS = ("privileged_critic", "privileged_hidden", "privileged_stop_gradient")
+# critic's and the state critic's (a checkpoint without the module, or with it built
+# otherwise, gets a fresh one: OPTIONAL_MODULES).
+START_MODEL_FIELDS = (
+    "privileged_critic",
+    "privileged_hidden",
+    "privileged_stop_gradient",
+    "state_critic",
+    "state_critic_width",
+    "state_critic_trunk_features",
+)
+# The policy's optional modules and the ModelConfig fields that shape each: from --start, a
+# module whose fields differ from the checkpoint's takes the new policy's fresh weights (or
+# none, when the new policy has no such module).
+OPTIONAL_MODULES = {
+    "privileged_encoder.": ("privileged_critic", "privileged_hidden"),
+    "state_critic.": ("state_critic", "state_critic_width", "state_critic_trunk_features"),
+}
 
 
 # The team size the value supports, reward scales and head priors were measured at.
@@ -994,6 +1014,22 @@ def fresh_model_config(arguments, game_config, config: LearnConfig, model_settin
     return dataclasses.replace(fresh, **model_flags(arguments))
 
 
+def fresh_optional_modules(weights: dict, checkpoint_config, policy) -> dict:
+    """`weights` (a checkpoint's, of `checkpoint_config`) for `policy`: each optional module
+    (OPTIONAL_MODULES) whose fields differ between the two configs loses the checkpoint's
+    weights and takes the policy's own (fresh) ones, if the policy has the module."""
+    weights = dict(weights)
+    for prefix, fields in OPTIONAL_MODULES.items():
+        if all(getattr(checkpoint_config, name) == getattr(policy.config, name) for name in fields):
+            continue
+        for name in [name for name in weights if name.startswith(prefix)]:
+            del weights[name]
+        weights.update(
+            (name, value) for name, value in policy.state_dict().items() if name.startswith(prefix)
+        )
+    return weights
+
+
 def start_model_config(start_config, arguments, model_settings: dict):
     """The model of a run from --start: the checkpoint's `start_config` with the model
     settings' START_MODEL_FIELDS and then the model flags (model_flags)."""
@@ -1487,14 +1523,9 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             checkpoint["model_config"], arguments, plan["settings"]["model"]
         )
         policy = model.Policy(start_config).to(device)
-        weights = policy_weights(checkpoint, config.handoff)
-        if start_config.privileged_critic and not checkpoint["model_config"].privileged_critic:
-            # The checkpoint has no privileged encoder: the policy's fresh one is kept.
-            weights.update(
-                (name, value)
-                for name, value in policy.state_dict().items()
-                if name.startswith("privileged_encoder.")
-            )
+        weights = fresh_optional_modules(
+            policy_weights(checkpoint, config.handoff), checkpoint["model_config"], policy
+        )
         policy.load_state_dict(weights)
     if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:
         parser.error(

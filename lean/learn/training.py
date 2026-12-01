@@ -56,6 +56,8 @@ from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
 from lean.model.policy import incoming_targets, next_state_cross_entropy, seen_targets
+from lean.model.privileged import PRIVILEGED_COLUMNS
+from lean.model.state_critic import STATE_COLUMNS
 from lean.model.value import decode_value, hl_gauss_targets
 
 # What each pass reads from the store besides the carry and the observation's per-tick fields
@@ -206,13 +208,21 @@ class TeacherTerm:
 
 def privileged_names(policy, store: RolloutStore) -> tuple[str, ...]:
     """The store record a pass that runs the critic also reads: ("privileged",) for a policy
-    with a privileged critic, else none. Raises ValueError when the store holds no such
-    record (a rollout collected with the option off)."""
-    if not policy.config.privileged_critic:
+    with a privileged critic or a state critic (ModelConfig.critic_record; the record is that
+    critic's), else none. Raises ValueError when the store holds no such record (a rollout
+    collected with the option off) or one of another critic's width."""
+    record = policy.config.critic_record
+    if record is None:
         return ()
     if "privileged" not in store.data:
         raise ValueError(
-            "the policy has a privileged critic and the rollout holds no privileged record"
+            f"the policy has a {record} critic and the rollout holds no privileged record"
+        )
+    width = len(STATE_COLUMNS if record == "state" else PRIVILEGED_COLUMNS)
+    if store.data["privileged"].shape[-1] != width:
+        raise ValueError(
+            f"the policy's {record} critic reads {width} columns, the rollout's privileged "
+            f"record has {store.data['privileged'].shape[-1]}"
         )
     return ("privileged",)
 
@@ -694,8 +704,10 @@ def update(
     cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
     the rows whose bullet could not report a miss, store.unresolved_rows). With
     policy.config.privileged_critic the store's privileged record is read with every
-    micro-batch and the value term includes the privileged encoder's (privileged_names; a
-    store without the record raises ValueError).
+    micro-batch and the value term includes the privileged encoder's; with
+    policy.config.state_critic the record is the state critic's and the value term is the
+    state critic's alone, so no value gradient reaches the trunk (privileged_names; a store
+    without the record raises ValueError).
 
     A minibatch is a random set of views (one seat's whole segment each), run as
     micro-batches of config.micro_batch_views views through Policy.sequence from the stored

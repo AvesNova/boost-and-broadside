@@ -209,6 +209,58 @@ not a value (`agent.Stepper`, the league's networks and the evaluation runner, c
 way). With the option off the policy has no encoder and its state dict is unchanged, so
 earlier checkpoints load.
 
+## State critic (branch state-critic; off by default)
+
+`ModelConfig.state_critic`: the value logits come from a separate small feed-forward network on
+the true game state (`state_critic.py`, `StateCritic`) instead of the trunk's value head, so
+the value loss trains that network alone and no value gradient reaches the trunk (the trunk's
+value head stays in the model, unused and untrained, so checkpoints keep their layout). An
+alternative to `privileged_critic` (both on raises ValueError).
+
+- **Inputs, per seat and tick:** `state_critic_record(state, seat_environment, seat_team)` gives
+  (S, N, 11) float32 (`STATE_COLUMNS`): every ship slot's true x, y, heading cos and sin, world
+  velocity x and y, energy and shield fractions (zero on a ship not alive), then `alive`,
+  `enemy` (an existing ship of the other team: the seat's frame is its team against the
+  other) and `clock` (the game's seconds since the deal, the same on every row). Unfogged. The
+  fields (`Obs.field`, `field_pos`, `field_mask`) and the zone (the first 7 `Obs.globals`: the
+  zone now and at its stage's end, the time to its end) come from the seat's observation,
+  which the fog does not touch; the observation's alive counts (fogged) are not read. Bullets
+  are left out. No recurrence.
+- **Network** (width `state_critic_width`, 128): one two-layer gelu MLP per ship (11 inputs:
+  position and its distance from the centre over 1,000 m, the margin inside the zone, heading,
+  velocity over 200 m/s, energy, shield, the enemy flag), pooled by mean and maximum over the
+  living ships of each team separately; one per field (its row, centre and the centre's
+  distance), pooled over the fields in use (zeros with none: 0 fields is fine); the 11 global
+  features (the 7 zone globals, the clock over 60 s, each team's living ships as a share of
+  half the slots, ln of the ratio of the counts plus one); a Linear and gelu to the context;
+  then per ship slot a two-layer gelu MLP on its own encoding and the context (and, with
+  `state_critic_trunk_features`, the trunk's ship token, 128 wide, **detached**: state plus
+  history, the unbiased baseline under partial observability, Baisero & Amato 2022) to the
+  `value_levels x value_bins` logits: the same per-ship, per-level HL-Gauss outputs on the same
+  supports as the trunk's head, so the losses, GAE and the decode are unchanged. The output
+  Linear starts orthogonal with gain 0.01, bias 0 (the trunk value head's start). Dead and
+  absent ships and masked fields are never read (masks; the maximum in float32, as the
+  privileged encoder's). **208,957 parameters** (225,341 with the trunk features), 9.4% of the
+  2,216,585 trunk model's; the per-slot work is about two 128-wide Linears and one 384-wide
+  per ship against the trunk's six residual sublayers per token.
+- **Plumbing:** the record rides the privileged critic's channel (`ModelConfig.critic_record`
+  "state"; Policy.step's and sequence's `privileged`), so the rollout, the store (float32, 44
+  bytes per ship slot and tick), the update, the fresh-target pass, the gradient
+  decomposition and the diagnostics read it as they read the privileged record. Without it a
+  value raises ValueError unless `acting_only` (the league's and evaluation's Stepper: the
+  policy logits never read the critic). Its parameters are in the policy, so they share the
+  model's optimiser (one parameter group), its averages and its checkpoints; the league's
+  networks carry them unused.
+- **Checkpoints:** off, the policy has no `state_critic` module and core's checkpoints load
+  unchanged. From `--start`, the three fields may change (lean/train.py START_MODEL_FIELDS):
+  a checkpoint without the critic (or with one of another width) gets a fresh one
+  (`fresh_optional_modules`); `--resume` keeps the checkpoint's model.
+- Tests: `tests/test_state_critic.py` (no trunk gradient from the value logits, with and
+  without the trunk features; the policy logits independent of the record and the critic's
+  weights; step equals sequence; dead ships and masked or absent fields not read; the ships an
+  unordered set; the record against the game, fog on); test_model's masked-field test with the
+  option; `lean/learn/tests/test_state_critic.py`.
+
 ## Next-state horizons (llm-options-46, off by default)
 
 `ModelConfig.next_state_horizons` (default `(1,)`; e.g. `(1, 4, 16, 32)`): the next-state head

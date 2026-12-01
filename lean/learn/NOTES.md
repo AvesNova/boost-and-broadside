@@ -226,6 +226,21 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   113 ms (+4%) and one micro-batch's forward and backward 849 -> 864 ms (+2%). Not measured on
   a GPU; the compile tripwire (`docs/rewrite/sections/scoreboard/compile_check.py`) needs one.
 
+- **State critic** (branch state-critic; `ModelConfig.state_critic`, off by default, no
+  flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width` and
+  `state_critic_trunk_features`; `lean/model/NOTES.md` "State critic"). On: `act` builds each
+  seat's `state_critic_record` (every ship's true state, the enemy flag, the clock) and the
+  values are the state critic's, so the stored values and the bootstrap are its; the record
+  is kept per tick in the privileged record's place (`Rollout.privileged`, store key
+  `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
+  512 ticks at 4v4, 3,073 views x 8 slots, 554 MB of pinned host memory) and every pass that
+  runs the critic reads it (`training.privileged_names` checks the record's width against
+  the policy's critic). The value term trains the critic only: the gradient decomposition's
+  `gradient/norm/trunk/value` and `share/trunk/value` read 0 (`critic_norm` 0, its cosines
+  NaN). Its parameters are in the policy and the one optimiser (`optimiser/update_ratio/
+  state_critic`). Tested on the CPU (quick tier, the compiled slow test with dynamic shapes,
+  the smoke run with --resume and --start); not run on a GPU or under the loss CUDA graphs.
+
 ## The league
 
 Every member resident (`pool.py`; option 3, author 2026-11-29: the queue's item 24;
@@ -591,7 +606,10 @@ exact resume also with every option on,
 `test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
 stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
 update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
-does; slow: the compiled path), `test_diagnostics.py` (explained variance and calibration
+does; slow: the compiled path), `test_state_critic.py` (the stored record gives back the
+rollout's values, with and without the trunk features; the update trains the critic and the
+value term's trunk gradient is 0; a record of no or another critic raises; slow: the compiled
+path), `test_diagnostics.py` (explained variance and calibration
 on constructed data, decoding against known targets, factor and teacher measures,
 representation, game sums against the rollout's own rows, league per member, the training
 unchanged with the pass on), `test_wandb_views.py` (every panel's series logged by a smoke
