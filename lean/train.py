@@ -708,7 +708,7 @@ def run_stage(
                     f"{stage.name} update {index} WARNING value support: {' '.join(warnings)}",
                     flush=True,
                 )
-            if metrics["kl_warning"] > 0:
+            if metrics["kl_warning"] > 0 and stage.name == "rl":
                 epochs = " ".join(
                     f"{value:.4f}"
                     for name, value in metrics.items()
