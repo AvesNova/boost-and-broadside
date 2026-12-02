@@ -1,0 +1,71 @@
+"""Run codes: B<number><seed letter> for a BC run, B<n><s>R<m><s> for an RL run.
+
+The number is a configuration state (lean.runcodes.registry); the seed letter is the seed
+integer (A is 0, B is 1, ... Z is 25).
+"""
+
+import re
+import string
+from dataclasses import dataclass
+
+SEED_LETTERS = string.ascii_uppercase
+SEPARATORS = re.compile(r"[\s,\-_.]+")
+PATTERN = re.compile(r"^B(\d+)([A-Z])(?:R(\d+)([A-Z]))?$")
+
+
+def seed_letter(seed: int) -> str:
+    """The letter of a seed: 0 -> A. Seeds beyond Z have no letter."""
+    if not 0 <= seed < len(SEED_LETTERS):
+        raise ValueError(f"seed {seed} has no letter (seeds 0 to {len(SEED_LETTERS) - 1} do)")
+    return SEED_LETTERS[seed]
+
+
+def letter_seed(letter: str) -> int:
+    return SEED_LETTERS.index(letter)
+
+
+@dataclass(frozen=True)
+class RunCode:
+    """A BC stage (bc_number, bc_seed) and, for an RL run, the RL stage after it."""
+
+    bc_number: int
+    bc_seed: int
+    rl_number: int | None = None
+    rl_seed: int | None = None
+
+    def __post_init__(self):
+        if (self.rl_number is None) != (self.rl_seed is None):
+            raise ValueError("an RL stage needs both its number and its seed")
+
+    @property
+    def is_rl(self) -> bool:
+        return self.rl_number is not None
+
+    @property
+    def bc_code(self) -> RunCode:
+        """The BC run this code starts from (itself for a BC run)."""
+        return RunCode(self.bc_number, self.bc_seed)
+
+    def __str__(self) -> str:
+        text = f"B{self.bc_number}{seed_letter(self.bc_seed)}"
+        if self.is_rl:
+            text += f"R{self.rl_number}{seed_letter(self.rl_seed)}"
+        return text
+
+
+def parse(text: str) -> RunCode:
+    """A run code from tolerant input: case-insensitive, with spaces, hyphens, commas,
+    underscores or dots between the parts ('b 7 a, r 7 b' is B7AR7B)."""
+    squeezed = SEPARATORS.sub("", text).upper()
+    match = PATTERN.match(squeezed)
+    if match is None:
+        raise ValueError(
+            f"{text!r} is not a run code (B<number><seed letter>[R<number><seed letter>])"
+        )
+    bc_number, bc_letter, rl_number, rl_letter = match.groups()
+    return RunCode(
+        int(bc_number),
+        letter_seed(bc_letter),
+        None if rl_number is None else int(rl_number),
+        None if rl_letter is None else letter_seed(rl_letter),
+    )

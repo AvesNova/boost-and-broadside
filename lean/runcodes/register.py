@@ -1,0 +1,68 @@
+"""Assigning codes to runs: the lookup of a resolved config's numbers, and its manifest rows."""
+
+from dataclasses import dataclass
+
+from lean.runcodes.codes import RunCode, parse
+from lean.runcodes.manifest import Row
+from lean.runcodes.registry import Registry
+
+
+@dataclass
+class Plan:
+    """The codes of a run: the BC code (a stage the run trains) and/or the RL code, and whether
+    a number was allocated."""
+
+    bc: RunCode | None
+    rl: RunCode | None
+    numbers_new: bool
+
+
+def stage_states(resolved: dict, registry: Registry) -> tuple[dict | None, dict | None]:
+    """The BC and RL states of a run (None for the stage it does not train)."""
+    flat = registry.flat(resolved)
+    stage = resolved["meta"]["stage"]
+    return (flat if stage in ("bc", "all") else None, flat if stage in ("rl", "all") else None)
+
+
+def plan_codes(resolved: dict, registry: Registry, rows: list[Row], bc_code: str | None) -> Plan:
+    """The codes of a run, allocating a number in `registry` for a stage whose state has none
+    (the caller saves it, or works on a copy to look only). An RL-only run names the BC run it
+    starts from (`bc_code`, in the manifest). Never gives a used number to a different state:
+    a number comes from the registry's match or is new."""
+    meta = resolved["meta"]
+    seed = meta["seed"]
+    bc_flat, rl_flat = stage_states(resolved, registry)
+    before = len(registry.states)
+    bc_number, rl_number = registry.assign(bc_flat, rl_flat)
+    bc = None if bc_flat is None else RunCode(bc_number, seed)
+    rl = None
+    if rl_flat is not None:
+        source = bc
+        if source is None:
+            if bc_code is None:
+                raise ValueError("an RL-only run needs the BC run it starts from (--bc)")
+            source = parse(bc_code).bc_code
+            if str(source) not in {row.code for row in rows}:
+                raise KeyError(f"{source} is not in the manifest")
+        rl = RunCode(source.bc_number, source.bc_seed, rl_number, seed)
+    return Plan(bc, rl, len(registry.states) > before)
+
+
+def verify(row: Row, resolved: dict, registry: Registry) -> list[str]:
+    """Problems of a row against its resolved config: a stage whose registry state does not
+    match the config on the stage's settings."""
+    code = parse(row.code)
+    bc_flat, rl_flat = stage_states(resolved, registry)
+    problems = []
+    for stage, flat, number in (
+        ("bc", bc_flat if not code.is_rl else None, code.bc_number),
+        ("rl", rl_flat, code.rl_number),
+    ):
+        if flat is None or number is None:
+            continue
+        found = registry.find(flat, stage)
+        if found != number:
+            problems.append(
+                f"{row.code}: {stage} state gives number {found}, the code has {number}"
+            )
+    return problems
