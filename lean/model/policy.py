@@ -248,8 +248,9 @@ class ModelConfig:
     to step and sequence as `privileged`. privileged_stop_gradient: the value head then reads
     the trunk's tokens detached, so the value loss trains the value head and the privileged
     encoder only.
-    state_critic: the value logits come from a separate feed-forward network on the true
-    state (lean.model.state_critic, width state_critic_width) in place of the trunk's value
+    state_critic: the value logits come from a separate FFN on the true state in each ship's
+    body frame (lean.model.state_critic, width state_critic_width, sized for teams of at most
+    state_critic_team_size and state_critic_fields field slots) in place of the trunk's value
     head, so the value loss trains that network only and none of the trunk; its record is
     given to step and sequence as `privileged` (state_critic_record). With
     state_critic_trunk_features the network also reads the trunk's per-ship features,
@@ -310,7 +311,9 @@ class ModelConfig:
     privileged_hidden: int = 64
     privileged_stop_gradient: bool = False
     state_critic: bool = False
-    state_critic_width: int = 128
+    state_critic_width: int = 256
+    state_critic_team_size: int = 4
+    state_critic_fields: int = 13  # the default game's field slots (lean.game.field_slots)
     state_critic_trunk_features: bool = False
 
     @property
@@ -881,6 +884,8 @@ class Policy(nn.Module):
             StateCritic(
                 config.state_critic_width,
                 config.value_levels * config.value_bins,
+                config.state_critic_team_size,
+                config.state_critic_fields,
                 config.width if config.state_critic_trunk_features else 0,
             )
             if config.state_critic

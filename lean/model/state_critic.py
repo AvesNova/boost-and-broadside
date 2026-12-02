@@ -1,22 +1,23 @@
-"""The state critic's inputs and network (ModelConfig.state_critic): a separate, small,
-feed-forward critic on the true game state, which gives the value outputs in place of the
-trunk's value head.
+"""The state critic's inputs and network (ModelConfig.state_critic): a separate feed-forward
+critic on the true game state, which gives the value outputs in place of the trunk's value
+head.
 
 `state_critic_record` builds the per-seat ship record from the game state; the fields and the
 zone come from the seat's observation (`Obs.field`, `field_pos`, `field_mask`, `globals`),
-which the fog does not touch. `StateCritic` encodes the ships and the fields as sets (an MLP
-per item, mean and maximum over the masked items), joins them with the global features and
-gives every ship slot its value logits from its own encoding and that context.
+which the fog does not touch. `StateCritic.ego_inputs` gives every ship slot one flat input
+vector in that ship's body frame (`ego_layout`); `StateCritic` runs the same FFN on every
+slot's vector to its value logits.
 """
 
+import functools
 import math
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from lean import contract
 from lean.contract import symlog
+from lean.game.core import FIELD_RADIUS_SCALE, ZONE_SCALE
 
 # The record's columns, per ship slot of the seat's environment: the true position (metres),
 # heading, world velocity (m/s), energy and shield as fractions of the type's full values (all
@@ -38,28 +39,50 @@ STATE_COLUMNS = (
 ALIVE = STATE_COLUMNS.index("alive")
 ENEMY = STATE_COLUMNS.index("enemy")
 CLOCK = STATE_COLUMNS.index("clock")
-# Input scales: positions and distances over POSITION_SCALE metres (the globals' zone scale,
-# so a ship's distance and the zone radius compare directly), speeds over SPEED_SCALE m/s, the
-# clock over CLOCK_SCALE seconds.
-POSITION_SCALE = 1000.0
-SPEED_SCALE = 200.0
-CLOCK_SCALE = 60.0
-# The globals the critic reads from the observation: the zone now and at its stage's end and
-# the time to the stage's end (the alive counts there are fogged; the record's are used).
-ZONE_GLOBALS = contract.GLOBAL_COLUMNS.index("stage_time_left") + 1
-ZONE_RADIUS = contract.GLOBAL_COLUMNS.index("zone_radius")
-# Per-ship inputs (StateCritic.ship_features): position 2, distance from the centre, margin
-# inside the zone, heading 2, velocity 2, energy, shield, enemy.
-SHIP_INPUTS = 11
-# Per-field inputs: the observation's field row, its centre 2 and the centre's distance.
-FIELD_INPUTS = contract.FIELD_FEATURES + 3
-# Per (ship, other ship) pair inputs (StateCritic.pair_features): the other's offset in the
-# ship's frame (two components and length, symlog over POSITION_SCALE), its unit direction, its
-# heading 2 and velocity 2 (symlog over SPEED_SCALE) in that frame, its energy and shield, and
-# whether it is an enemy of the ship.
-PAIR_INPUTS = 12
-# Global inputs: the zone globals, the clock, each team's living share and their log ratio.
-GLOBAL_INPUTS = ZONE_GLOBALS + 4
+# The observation's globals the critic reads (lean.contract.GLOBAL_COLUMNS): the zone now and
+# at its stage's end (centre and radius over ZONE_SCALE), the stage's time left.
+ZONE, NEXT_ZONE, STAGE_TIME_LEFT = slice(0, 3), slice(3, 6), 6
+# The ship's own inputs: its velocity in its frame (2), energy, shield, alive, the zone (offset
+# 2, radius, margin) and the next zone likewise, the stage's time left, the clock.
+OWN_INPUTS = 15
+# Per other ship: offset 2 and distance, unit bearing 2, relative heading 2, velocity 2,
+# energy, shield, alive.
+SHIP_INPUTS = 12
+# Per field: offset 2 and distance, unit bearing 2, radius, level, present.
+FIELD_INPUTS = 8
+# Each team's living share and their log ratio.
+GLOBAL_INPUTS = 3
+CLOCK_SCALE = 60.0  # s, linear
+# The sort key of a slot that is not read: after every real distance.
+ABSENT_KEY = 1e9
+
+
+@functools.cache
+def lineup_scales(lineup: tuple[str, ...] | None = None) -> tuple[float, float]:
+    """(gun_range, speed_scale) in metres and m/s: the gun range and the cruise speed (the top
+    level speed) of the lineup's ship types (the largest of each), from the default game's
+    card (lean.game.GameConfig; `lineup` None: its lineup)."""
+    from lean import game
+    from lean.game import card
+    from lean.game.core import per_type_constants
+
+    config = game.GameConfig()
+    names = config.lineup if lineup is None else lineup
+    types = torch.tensor([card.TYPE_NAMES.index(name) for name in names])
+    constants = per_type_constants(config, types)
+    return float(constants.gun_range.max()), float(constants.cruise_speed.max())
+
+
+def ego_layout(team_size: int, fields: int) -> dict[str, int]:
+    """The input vector's blocks in order and their widths: the ship's own inputs, its
+    team_size - 1 allies, its team_size enemies, the `fields` field slots, the globals."""
+    return {
+        "own": OWN_INPUTS,
+        "allies": (team_size - 1) * SHIP_INPUTS,
+        "enemies": team_size * SHIP_INPUTS,
+        "fields": fields * FIELD_INPUTS,
+        "globals": GLOBAL_INPUTS,
+    }
 
 
 def state_critic_record(state, seat_environment: Tensor, seat_team: Tensor) -> Tensor:
@@ -99,24 +122,28 @@ def state_critic_record(state, seat_environment: Tensor, seat_team: Tensor) -> T
     return columns.float()
 
 
-def masked_pool(hidden: Tensor, mask: Tensor) -> Tensor:
-    """(..., 2 width): the mean and the maximum of `hidden` (..., K, width) over the items
-    where `mask` (..., K) is set; zeros where none is. The maximum in float32 (under bf16
-    autocast the compiled backward of a masked maximum gives non-finite gradients)."""
-    if hidden.shape[-2] == 0:  # no items (no field slots): nothing to pool
-        return hidden.new_zeros(hidden.shape[:-2] + (2 * hidden.shape[-1],), dtype=torch.float32)
-    weight = mask[..., None]
-    count = weight.sum(-2)
-    mean = (hidden * weight.to(hidden.dtype)).sum(-2) / count.clamp_min(1).to(hidden.dtype)
-    highest = hidden.float().masked_fill(~weight, -torch.inf).amax(-2)
-    highest = torch.where(count > 0, highest, torch.zeros_like(highest))
-    return torch.cat([mean.to(highest.dtype), highest], -1)
+def nearest(features: Tensor, member: Tensor, distance: Tensor, count: int) -> Tensor:
+    """(..., count, C): the rows of `features` (..., K, C) where `member` (..., K) is set,
+    nearest (`distance`, (..., K)) first, then zero rows (the other rows and, when fewer than
+    `count`, padding)."""
+    short = count - member.shape[-1]
+    if short > 0:
+        member = F.pad(member, (0, short))
+        distance = F.pad(distance, (0, short))
+        features = F.pad(features, (0, 0, 0, short))
+    key = torch.where(member, distance, ABSENT_KEY)
+    order = torch.sort(key, dim=-1, stable=True).indices[..., :count]
+    rows = features * member[..., None].to(features.dtype)
+    return rows.gather(-2, order[..., None].expand(*order.shape, features.shape[-1]))
+
+
+def rotate(world_x: Tensor, world_y: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor]:
+    """A world vector's components along and across the frame whose x axis is (cos, sin)."""
+    return cos * world_x + sin * world_y, cos * world_y - sin * world_x
 
 
 class Layer(nn.Module):
-    """gelu(norm(Linear x)), the trunk heads' hidden layer: the Linear orthogonal with gain
-    sqrt 2 and bias 0, an RMSNorm, so every hidden layer's output has a unit scale whatever
-    its inputs' scale."""
+    """gelu(RMSNorm(Linear x)), the Linear orthogonal with gain sqrt 2 and bias 0."""
 
     def __init__(self, inputs: int, width: int):
         super().__init__()
@@ -130,122 +157,185 @@ class Layer(nn.Module):
         return F.gelu(self.norm(self.linear(inputs)))
 
 
-class SetEncoder(nn.Module):
-    """Two Layers per item."""
-
-    def __init__(self, inputs: int, width: int):
-        super().__init__()
-        self.first = Layer(inputs, width)
-        self.second = Layer(width, width)
-
-    def forward(self, items: Tensor) -> Tensor:
-        return self.second(self.first(items))
-
-
 class StateCritic(nn.Module):
-    """The value logits of every ship slot from the true state: the ships (one encoder, the
-    enemy flag an input) pooled separately for the seat's team and the enemy team, the fields
-    pooled, the global features, a Linear to the context; per slot the other living ships in
-    its own frame (pair_features, an MLP of width // 2), pooled separately over its enemies
-    and its allies; then per slot an MLP on its own encoding, its pairs' pools, the context
-    and, with `trunk_width` > 0, the trunk's features of that ship (detached by the caller)
-    to `outputs` logits. Every hidden layer is a Layer (normalised). The last Linear starts
-    orthogonal with gain 0.01 and bias 0, as the trunk's value head (a near-uniform start)."""
+    """The value logits of every ship slot: an FFN of three Layers of `width` and an output
+    Linear (orthogonal with gain 0.01, bias 0) on the slot's ego input (`ego_inputs`, laid out
+    by ego_layout(team_size, fields)) and, with `trunk_width` > 0, the trunk's features of that
+    ship (detached by the caller). One network for every slot. The record holds at most 2
+    team_size slots and the observation at most `fields` field slots (fewer are read as
+    absent). gun_range and speed_scale (metres, m/s) default to lineup_scales()."""
 
-    def __init__(self, width: int, outputs: int, trunk_width: int = 0):
+    def __init__(
+        self,
+        width: int,
+        outputs: int,
+        team_size: int,
+        fields: int,
+        trunk_width: int = 0,
+        gun_range: float | None = None,
+        speed_scale: float | None = None,
+    ):
         super().__init__()
-        self.ships = SetEncoder(SHIP_INPUTS, width)
-        self.fields = SetEncoder(FIELD_INPUTS, width)
-        self.context = Layer(6 * width + GLOBAL_INPUTS, width)
-        pair_width = width // 2
-        self.pairs = SetEncoder(PAIR_INPUTS, pair_width)
-        self.first = Layer(2 * width + 4 * pair_width + trunk_width, width)
-        self.second = Layer(width, width)
+        if team_size < 1 or fields < 0:
+            raise ValueError(f"team_size {team_size} and fields {fields}")
+        default_range, default_speed = lineup_scales()
+        self.gun_range = default_range if gun_range is None else gun_range
+        self.speed_scale = default_speed if speed_scale is None else speed_scale
+        self.team_size, self.fields = team_size, fields
+        self.inputs = sum(ego_layout(team_size, fields).values())
+        self.hidden = nn.Sequential(
+            Layer(self.inputs + trunk_width, width), Layer(width, width), Layer(width, width)
+        )
         self.output = nn.Linear(width, outputs)
         with torch.no_grad():
             nn.init.orthogonal_(self.output.weight, 0.01)
             self.output.bias.zero_()
 
-    @staticmethod
-    def ship_features(record: Tensor, zone_radius: Tensor) -> Tensor:
-        """(..., N, SHIP_INPUTS) float32 from the record (..., N, STATE_COLUMNS) and the zone
-        radius (...) over POSITION_SCALE (the observation's global)."""
-        record = record.float()
-        position = record[..., 0:2] / POSITION_SCALE
-        distance = position.norm(dim=-1, keepdim=True)
-        margin = zone_radius.float()[..., None, None] - distance
-        alive = record[..., ALIVE : ALIVE + 1]
-        return torch.cat(
-            [
-                position,
-                distance * alive,
-                margin * alive,
-                record[..., 2:4],
-                record[..., 4:6] / SPEED_SCALE,
-                record[..., 6:8],
-                record[..., ENEMY : ENEMY + 1],
-            ],
-            -1,
-        )
+    def ego_inputs(
+        self,
+        record: Tensor,
+        global_row: Tensor,
+        field: Tensor,
+        field_pos: Tensor,
+        field_mask: Tensor,
+    ) -> Tensor:
+        """(..., N, self.inputs) float32: per ship slot i, the world in i's body frame (x along
+        its nose, y to its left; a dead ship takes the frame of its team's first living slot,
+        or the world frame at the origin when none lives). Lengths are symlog over the gun
+        range, velocities symlog over the speed scale. The ego_layout blocks:
 
-    @staticmethod
-    def pair_features(record: Tensor) -> Tensor:
-        """(..., N, N, PAIR_INPUTS) float32, row [i, j] ship j as ship i sees it in its own frame
-        (along its nose, then to its left): the offset's two components and length, symlog
-        over POSITION_SCALE; the offset's unit direction; j's heading (cos, sin) and world
-        velocity (symlog over SPEED_SCALE) in that frame; j's energy and shield fractions; 1
-        when j is on the other team from i. record (..., N, STATE_COLUMNS)."""
-        record = record.float()
-        columns = record.unbind(-1)
-        x, y, other_cos, other_sin, velocity_x, velocity_y, energy, shield = (
-            column[..., None, :] for column in columns[:8]
+        - own: i's velocity (2), energy, shield, alive; the zone's centre offset (2), radius
+          and margin (radius - distance) and the next zone's likewise; the stage's time left
+          (over 60 s, the observation's) and the clock (over 60 s);
+        - allies, then enemies: every other living ship j of i's team, then of the other,
+          nearest first: offset (2) and distance, unit bearing (2), j's heading relative to
+          i's (cos, sin), j's velocity (2), energy, shield, alive 1; then zero rows;
+        - fields: the fields in use, nearest centre first: offset (2) and distance, unit
+          bearing (2), radius, level (ln n), present 1; then zero rows;
+        - globals: i's team's and the other team's living shares of team_size, and ln of the
+          ratio of the counts plus one.
+
+        record (..., N, STATE_COLUMNS) (state_critic_record), global_row (..., GLOBAL_FEATURES),
+        field (..., F, FIELD_FEATURES), field_pos (..., F, 2) and field_mask (..., F)."""
+        slots, field_slots = record.shape[-2], field.shape[-2]
+        if slots > 2 * self.team_size or field_slots > self.fields:
+            raise ValueError(
+                f"{slots} ship slots and {field_slots} field slots; the critic reads at most "
+                f"{2 * self.team_size} and {self.fields}"
+            )
+        record, global_row = record.float(), global_row.float()
+        gun_range, speed_scale = self.gun_range, self.speed_scale
+        x, y, cos, sin, velocity_x, velocity_y, energy, shield, alive, enemy, clock = record.unbind(
+            -1
         )
-        cos, sin = columns[2][..., None], columns[3][..., None]
-        offset_x, offset_y = x - columns[0][..., None], y - columns[1][..., None]
-        along, across = cos * offset_x + sin * offset_y, cos * offset_y - sin * offset_x
-        distance = torch.sqrt(along * along + across * across).clamp_min(1.0)
-        speed_along = cos * velocity_x + sin * velocity_y
-        speed_across = cos * velocity_y - sin * velocity_x
-        enemy = columns[ENEMY]
-        opposed = (enemy[..., :, None] - enemy[..., None, :]).abs()
-        return torch.stack(
-            [
-                symlog(along / POSITION_SCALE),
-                symlog(across / POSITION_SCALE),
-                symlog(distance / POSITION_SCALE),
+        living = alive > 0.5
+        same_team = enemy[..., :, None] == enemy[..., None, :]  # (..., i, j)
+        own_slot = torch.eye(slots, dtype=torch.bool, device=record.device)
+        # The frame's anchor: i itself when alive, else its team's first living slot.
+        choice = torch.where(living[..., :, None], own_slot, same_team & living[..., None, :])
+        first = (choice & (choice.long().cumsum(-1) == 1)).float()
+        anchored = choice.any(-1)
+
+        def at_anchor(column: Tensor) -> Tensor:
+            return (first * column[..., None, :]).sum(-1)
+
+        origin_x, origin_y = at_anchor(x), at_anchor(y)
+        frame_cos = torch.where(anchored, at_anchor(cos), torch.ones_like(x))
+        frame_sin = torch.where(anchored, at_anchor(sin), torch.zeros_like(x))
+
+        def relation(world_x: Tensor, world_y: Tensor, cos: Tensor, sin: Tensor):
+            """An offset in the frame: its symlog components and distance and its unit
+            bearing (a list of five), and its distance in metres."""
+            along, across = rotate(world_x, world_y, cos, sin)
+            distance = torch.sqrt(along * along + across * across + 1e-6)
+            features = [
+                symlog(along / gun_range),
+                symlog(across / gun_range),
+                symlog(distance / gun_range),
                 along / distance,
                 across / distance,
-                cos * other_cos + sin * other_sin,
-                cos * other_sin - sin * other_cos,
-                symlog(speed_along / SPEED_SCALE),
-                symlog(speed_across / SPEED_SCALE),
-                energy.expand_as(along),
-                shield.expand_as(along),
-                opposed,
+            ]
+            return features, distance
+
+        # Own block.
+        own_velocity = rotate(velocity_x, velocity_y, frame_cos, frame_sin)
+        own = [symlog(component / speed_scale) for component in own_velocity]
+        own += [energy, shield, alive]
+        for block in (ZONE, NEXT_ZONE):
+            zone = global_row[..., block] * ZONE_SCALE
+            along, across = rotate(
+                zone[..., None, 0] - origin_x, zone[..., None, 1] - origin_y, frame_cos, frame_sin
+            )
+            distance = torch.sqrt(along * along + across * across)
+            radius = zone[..., None, 2].expand_as(distance)
+            own += [
+                symlog(along / gun_range),
+                symlog(across / gun_range),
+                symlog(radius / gun_range),
+                symlog((radius - distance) / gun_range),
+            ]
+        own += [global_row[..., None, STAGE_TIME_LEFT].expand_as(x), clock / CLOCK_SCALE]
+        own = torch.stack(own, -1)
+
+        # Other ships, (..., i, j).
+        pair_cos, pair_sin = frame_cos[..., :, None], frame_sin[..., :, None]
+        geometry, distance = relation(
+            x[..., None, :] - origin_x[..., :, None],
+            y[..., None, :] - origin_y[..., :, None],
+            pair_cos,
+            pair_sin,
+        )
+        heading = rotate(cos[..., None, :], sin[..., None, :], pair_cos, pair_sin)
+        velocity = rotate(velocity_x[..., None, :], velocity_y[..., None, :], pair_cos, pair_sin)
+        read = living[..., None, :] & ~own_slot
+        ships = torch.stack(
+            geometry
+            + list(heading)
+            + [symlog(component / speed_scale) for component in velocity]
+            + [
+                energy[..., None, :].expand_as(distance),
+                shield[..., None, :].expand_as(distance),
+                torch.ones_like(distance),
             ],
             -1,
         )
+        allies = nearest(ships, read & same_team, distance, self.team_size - 1)
+        enemies = nearest(ships, read & ~same_team, distance, self.team_size)
 
-    @staticmethod
-    def global_features(record: Tensor, zone: Tensor) -> Tensor:
-        """(..., GLOBAL_INPUTS) float32: the zone globals (..., ZONE_GLOBALS), the clock over
-        CLOCK_SCALE, each team's living ships as a share of half the slots, and the log ratio
-        of the living counts (each plus one)."""
-        record = record.float()
-        alive = record[..., ALIVE]
-        enemy = record[..., ENEMY]
-        half = record.shape[-2] / 2
-        own_alive = (alive * (1.0 - enemy)).sum(-1)
-        enemy_alive = (alive * enemy).sum(-1)
-        return torch.cat(
-            [
-                zone.float(),
-                record[..., 0, CLOCK : CLOCK + 1] / CLOCK_SCALE,
-                (own_alive / half)[..., None],
-                (enemy_alive / half)[..., None],
-                torch.log((own_alive + 1.0) / (enemy_alive + 1.0))[..., None],
+        # Fields, (..., i, k).
+        field, field_pos = field.float(), field_pos.float()
+        geometry, distance = relation(
+            field_pos[..., None, :, 0] - origin_x[..., :, None],
+            field_pos[..., None, :, 1] - origin_y[..., :, None],
+            pair_cos,
+            pair_sin,
+        )
+        present = field_mask[..., None, :].expand_as(distance)
+        radius = field[..., None, :, 0].expand_as(distance) * FIELD_RADIUS_SCALE
+        field_rows = torch.stack(
+            geometry
+            + [
+                symlog(radius / gun_range),
+                field[..., None, :, 1].expand_as(distance),
+                torch.ones_like(distance),
             ],
             -1,
+        )
+        fields = nearest(field_rows, present, distance, self.fields)
+
+        # Globals.
+        team_alive = (same_team & living[..., None, :]).float().sum(-1)
+        other_alive = (~same_team & living[..., None, :]).float().sum(-1)
+        shares = torch.stack(
+            [
+                team_alive / self.team_size,
+                other_alive / self.team_size,
+                torch.log((team_alive + 1.0) / (other_alive + 1.0)),
+            ],
+            -1,
+        )
+        return torch.cat(
+            [own, allies.flatten(-2), enemies.flatten(-2), fields.flatten(-2), shares], -1
         )
 
     def forward(
@@ -257,36 +347,9 @@ class StateCritic(nn.Module):
         field_mask: Tensor,
         trunk: Tensor | None = None,
     ) -> Tensor:
-        """(..., N, outputs): record (..., N, STATE_COLUMNS) (state_critic_record),
-        global_row (..., GLOBAL_FEATURES), field (..., F, FIELD_FEATURES), field_pos (..., F,
-        2) and field_mask (..., F) the observation's; trunk (..., N, trunk_width) or None."""
-        alive = record[..., ALIVE] > 0.5
-        enemy = record[..., ENEMY] > 0.5
-        ships = self.ships(self.ship_features(record, global_row[..., ZONE_RADIUS]))
-        centre = field_pos.float() / POSITION_SCALE
-        fields = self.fields(
-            torch.cat([field.float(), centre, centre.norm(dim=-1, keepdim=True)], -1)
-        )
-        pooled = torch.cat(
-            [
-                masked_pool(ships, alive & ~enemy),
-                masked_pool(ships, alive & enemy),
-                masked_pool(fields, field_mask),
-                self.global_features(record, global_row[..., :ZONE_GLOBALS]),
-            ],
-            -1,
-        )
-        context = self.context(pooled.to(ships.dtype))
-        # Each ship's view of the other living ships: its enemies and its allies apart.
-        pairs = self.pairs(self.pair_features(record))
-        slots = alive.shape[-1]
-        other = alive[..., None, :] & ~torch.eye(slots, dtype=torch.bool, device=alive.device)
-        opposed = enemy[..., :, None] != enemy[..., None, :]
-        neighbours = torch.cat(
-            [masked_pool(pairs, other & opposed), masked_pool(pairs, other & ~opposed)], -1
-        )
-        parts = [ships, neighbours.to(ships.dtype), context[..., None, :].expand_as(ships)]
+        """(..., N, outputs): the arguments as ego_inputs'; trunk (..., N, trunk_width) or
+        None."""
+        inputs = self.ego_inputs(record, global_row, field, field_pos, field_mask)
         if trunk is not None:
-            parts.append(trunk.to(ships.dtype))
-        hidden = self.second(self.first(torch.cat(parts, -1)))
-        return self.output(hidden)
+            inputs = torch.cat([inputs, trunk.float()], -1)
+        return self.output(self.hidden(inputs))
