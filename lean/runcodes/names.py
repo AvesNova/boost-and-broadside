@@ -128,6 +128,9 @@ def names(code: RunCode, registry: Registry, slug: str | None = None) -> Names:
                 f"BC: {words_text(bc_terms)}, seed {code.bc_seed} · "
                 f"RL: {rl_words}, seed {code.rl_seed}"
             )
+    if code.repeat > 1:
+        medium = f"{medium} (repeat {code.repeat})"
+        words = f"{words}, repeat {code.repeat}"
     if slug is None:
         slug = re.sub(r"[^a-z0-9_.-]", "", last_tags.lower().replace("+", "-"))
     return Names(

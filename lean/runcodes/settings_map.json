@@ -152,5 +152,6 @@
  "model.state_critic_trunk_features": "both",
  "run.environments": "both",
  "run.bc_updates": "bc",
- "run.rl_updates": "rl"
+ "run.rl_updates": "rl",
+ "run.code_epoch": "both"
 }

@@ -34,13 +34,8 @@ scales).
 | B9A | bc:ns010+ego-s0 | Next state 010, state critic, seed 0 | data/runs/sc-full-s0-2026-12-02 | state-critic@fd414a2d (pulled at launch) | docs/rewrite/run-configs/B9AR9A.json |  | BC 96, RL 96 |  |  |  | rated as B9AR9A | queued (bnb-scfull, after ns010-s2 and its rating) | unverified: not started; state from settings-input.json over the state-critic branch defaults (fd414a2d), re-check with verify after the run writes its W&B config |
 | B9AR9A | ns010+ego · bc s0 → rl s0 | Next state 010, state critic, seed 0 | data/runs/sc-full-s0-2026-12-02 | state-critic@fd414a2d (pulled at launch) | docs/rewrite/run-configs/B9AR9A.json | same run | BC 96, RL 96 |  |  |  |  | queued (bnb-scfull, after ns010-s2 and its rating) | unverified: not started; state from settings-input.json over the state-critic branch defaults (fd414a2d), re-check with verify after the run writes its W&B config |
 | B4AR6C | bc:ns010-s0 → rl:ns010+opp-s2 | BC: Next state 010, seed 0 · RL: win-rate critic, seed 2 | data/runs/oppcritic-s2-2026-12-02 | core (at launch) | docs/rewrite/run-configs/B4AR6C.json | B4A data/remote/server4/runs61/ns010-s0/bc.pt | RL 96 |  |  |  |  | queued (bnb-oppcritic2, after bnb-scfull) | unverified: not started; state from settings-input.json over the core defaults at 5db1b249, re-check with verify after the run writes its W&B config |
+| B4AR4A.2 | ns010 · bc s0 → rl s0 (repeat 2) | Next state 010, seed 0, repeat 2 | data/runs/epochs-ns010-2026-12-01/e4m32 | core@d291e458 | docs/rewrite/run-configs/B4AR4A.2.json | B4A data/remote/server4/runs61/ns010-s0/bc.pt | RL 96 | 2026-12-01 10:35 | 2026-12-01 13:43 | data/runs/bc01-rl002-2026-12-01/ladder; data/ratings/out-oppcritic | repeat of B4AR4A (same BC, state, seed); ladder 12-01: 1625/1863/2182/1934; out-oppcritic: 1758/1957/2129/2085 (vs ns010-s0 1621/1835/2178/2062 and 1728/1926/2195/2205) | done | verified |
 <!-- runs:end -->
-
-## Same code as an existing run
-
-| Run | Code it would get | Why it has no row |
-|---|---|---|
-| `data/runs/epochs-ns010-2026-12-01/e4m32` (RL from B4A's BC, seed 0, 96 updates; done 2026-12-01 13:43; ladder 12-01: 1625/1863/2182/1934, out-oppcritic 1758/1957/2129/2085) | B4AR4A | Its RL state equals ns010-s0's, from the same BC and seed: the same code as B4AR4A (a repeat, not a new state). The generator refuses the second row; the author decides how repeats are named. |
 
 ## Checks (no code)
 

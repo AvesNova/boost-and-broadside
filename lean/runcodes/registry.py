@@ -5,6 +5,9 @@ of lean.runcodes.settings.flatten. A number, once used, means exactly that state
 A stage's number is the lowest whose state agrees with the run's on the settings that matter
 to the stage (BC: classes bc and both; RL: rl and both); a stage with no such number gets
 the next unused one. The baseline gives the value of a setting that a state predates.
+The code epoch (EPOCH_KEY in a state) is an integer bumped by hand when a change that is not a
+setting alters results; "epochs" lists each with its commit and reason. A state belongs to one
+epoch, so the same settings under a new epoch are a new state.
 """
 
 import json
@@ -13,6 +16,7 @@ from pathlib import Path
 from lean.runcodes.settings import flatten, load_map, stage_keys
 
 REGISTRY_PATH = Path(__file__).with_name("states.json")
+EPOCH_KEY = "run.code_epoch"
 
 
 class MissingBaselineError(ValueError):
@@ -20,20 +24,33 @@ class MissingBaselineError(ValueError):
 
 
 class Registry:
-    def __init__(self, baseline: dict, states: dict[int, dict], mapping: dict[str, str]):
+    def __init__(
+        self,
+        baseline: dict,
+        states: dict[int, dict],
+        mapping: dict[str, str],
+        epochs: list[dict] | None = None,
+    ):
         self.baseline = baseline
         self.states = states
         self.mapping = mapping
+        self.epochs = epochs or [{"epoch": 0, "commit": None, "reason": "first registrations"}]
 
     @classmethod
     def load(cls, path: Path = REGISTRY_PATH, mapping: dict[str, str] | None = None) -> Registry:
         data = json.loads(Path(path).read_text())
         states = {int(number): state for number, state in data["states"].items()}
-        return cls(data["baseline"], states, load_map() if mapping is None else mapping)
+        return cls(
+            data["baseline"],
+            states,
+            load_map() if mapping is None else mapping,
+            data.get("epochs"),
+        )
 
     def save(self, path: Path = REGISTRY_PATH) -> None:
         data = {
             "baseline": self.baseline,
+            "epochs": self.epochs,
             "states": {str(number): self.states[number] for number in sorted(self.states)},
         }
         Path(path).write_text(json.dumps(data, indent=1) + "\n")
@@ -42,8 +59,20 @@ class Registry:
         """State `number` with the baseline's value for each setting the state predates."""
         return {**self.baseline, **self.states[number]}
 
-    def flat(self, resolved: dict) -> dict:
-        return flatten(resolved, self.mapping)
+    @property
+    def current_epoch(self) -> int:
+        return self.epochs[-1]["epoch"]
+
+    def bump_epoch(self, commit: str, reason: str) -> int:
+        """Start the next code epoch (a change that is not a setting alters results)."""
+        self.epochs.append({"epoch": self.current_epoch + 1, "commit": commit, "reason": reason})
+        return self.current_epoch
+
+    def flat(self, resolved: dict, epoch: int | None = None) -> dict:
+        """The state of a resolved config under `epoch` (default: the current code epoch)."""
+        flat = flatten(resolved, self.mapping)
+        flat[EPOCH_KEY] = self.current_epoch if epoch is None else epoch
+        return flat
 
     def find(self, flat: dict, stage: str) -> int | None:
         """The lowest number whose state matches `flat` on the settings that matter to `stage`."""

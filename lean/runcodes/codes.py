@@ -1,7 +1,8 @@
 """Run codes: B<number><seed letter> for a BC run, B<n><s>R<m><s> for an RL run.
 
 The number is a configuration state (lean.runcodes.registry); the seed letter is the seed
-integer (A is 0, B is 1, ... Z is 25).
+integer (A is 0, B is 1, ... Z is 25). A repeat of a run with the same state and seed has the
+suffix .2, .3, ... (B4AR4A.2).
 """
 
 import re
@@ -9,7 +10,8 @@ import string
 from dataclasses import dataclass
 
 SEED_LETTERS = string.ascii_uppercase
-SEPARATORS = re.compile(r"[\s,\-_.]+")
+SEPARATORS = re.compile(r"[\s,\-_]+")
+REPEAT = re.compile(r"\s*\.\s*(\d+)\s*$")
 PATTERN = re.compile(r"^B(\d+)([A-Z])(?:R(\d+)([A-Z]))?$")
 
 
@@ -32,10 +34,13 @@ class RunCode:
     bc_seed: int
     rl_number: int | None = None
     rl_seed: int | None = None
+    repeat: int = 1
 
     def __post_init__(self):
         if (self.rl_number is None) != (self.rl_seed is None):
             raise ValueError("an RL stage needs both its number and its seed")
+        if self.repeat < 1:
+            raise ValueError(f"repeat {self.repeat} must be 1 or more")
 
     @property
     def is_rl(self) -> bool:
@@ -43,19 +48,22 @@ class RunCode:
 
     @property
     def bc_code(self) -> RunCode:
-        """The BC run this code starts from (itself for a BC run)."""
+        """The BC run this code starts from (itself for a BC run), without a repeat."""
         return RunCode(self.bc_number, self.bc_seed)
 
     def __str__(self) -> str:
         text = f"B{self.bc_number}{seed_letter(self.bc_seed)}"
         if self.is_rl:
             text += f"R{self.rl_number}{seed_letter(self.rl_seed)}"
-        return text
+        return text if self.repeat == 1 else f"{text}.{self.repeat}"
 
 
 def parse(text: str) -> RunCode:
-    """A run code from tolerant input: case-insensitive, with spaces, hyphens, commas,
-    underscores or dots between the parts ('b 7 a, r 7 b' is B7AR7B)."""
+    """A run code from tolerant input: case-insensitive, with spaces, hyphens, commas or
+    underscores between the parts ('b 7 a, r 7 b' is B7AR7B) and an optional '.N' repeat."""
+    repeat = REPEAT.search(text)
+    if repeat is not None:
+        text = text[: repeat.start()]
     squeezed = SEPARATORS.sub("", text).upper()
     match = PATTERN.match(squeezed)
     if match is None:
@@ -68,4 +76,5 @@ def parse(text: str) -> RunCode:
         letter_seed(bc_letter),
         None if rl_number is None else int(rl_number),
         None if rl_letter is None else letter_seed(rl_letter),
+        1 if repeat is None else int(repeat.group(1)),
     )

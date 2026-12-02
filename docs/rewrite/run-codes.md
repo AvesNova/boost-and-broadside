@@ -19,8 +19,14 @@ generated from one manifest row ([runs.md](runs.md)) and the state registry
   RL-only setting. A stage with no such number gets the next unused one (a full run new to
   both stages gets one number for both). The same number is in both stages of a code (B7A R7A)
   only when the stage-relevant settings are identical.
-- Code differences that are not settings (a changed training rule at the same defaults) do not
-  change a number; the manifest keeps the commit of each run.
+- A repeat of a run with the same state and seed has the suffix `.2`, `.3`: `B4AR4A.2`
+  (directory `B4AR4A.2_<slug>`, unit `bnb-B4AR4A.2`, rating `out-B4AR4A.2`; names end with
+  "(repeat 2)"). `register ... --repeat 2` adds it; the first run's row must exist.
+- Code epoch: a change that is not a setting but alters results (a training rule at the same
+  defaults) is recorded by hand with `bump-epoch --commit HASH --reason TEXT`. The epoch is part
+  of a state (`run.code_epoch`), so the same settings under a new epoch get a new number; new runs
+  take the current epoch (`--epoch N` overrides). `states.json` lists each epoch with its
+  commit and reason. Every state so far is epoch 0.
 
 ## The settings map
 
@@ -33,7 +39,9 @@ guessed: add it to the map (a test fails until every field of LearnConfig, Model
 GameConfig has an entry). `states.json` also holds a baseline (the defaults of the first
 registration), which gives the value of a setting a state predates and is what the tags are
 measured against; after a new setting lands, run `python -m lean.runcodes extend-baseline` with
-the tree that has it (new defaults are taken to be the setting's off value).
+the tree that has it (new defaults are taken to be the setting's off value). After the state-critic branch merges,
+rerun `extend-baseline` and then `check` (its settings are in the map and the baseline already
+holds them, but the merged tree's defaults must be confirmed).
 
 ## Name forms
 
@@ -79,8 +87,7 @@ Run from the repository root with `uv run --no-sync python -m lean.runcodes`:
 
 `--bc` names the BC run an RL-only run starts from (it must be in the manifest). A stage-`all`
 run (BC then RL in one process) gets a BC row and an RL row. `register` refuses a code that is
-already in the manifest: the same state and seed is a repeat of a run, which needs a
-decision (see the repeat table in runs.md). A resolved config is `{meta, run, learn, model,
+already in the manifest unless `--repeat N` is given (the same state and seed is a repeat). A resolved config is `{meta, run, learn, model,
 game}`; the generator drops the seed, paths and `none` settings. It is copied to
 `docs/rewrite/run-configs/<code>.json` and referenced from the row. A row's State is
 `verified` (resolved from the run's own checkpoint or W&B record) or `unverified: <reason>`

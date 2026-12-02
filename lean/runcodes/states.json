@@ -731,8 +731,16 @@
   "model.state_critic_fields": 13,
   "model.state_critic_team_size": 4,
   "model.state_critic_trunk_features": false,
-  "model.state_critic_width": 256
+  "model.state_critic_width": 256,
+  "run.code_epoch": 0
  },
+ "epochs": [
+  {
+   "epoch": 0,
+   "commit": null,
+   "reason": "first registrations: every state registered before epochs existed"
+  }
+ ],
  "states": {
   "1": {
    "run.environments": 2048,
@@ -1458,7 +1466,8 @@
    "game.fog": true,
    "game.fog_tracking": true,
    "game.deflector": "circle",
-   "game.near_targets": 8
+   "game.near_targets": 8,
+   "run.code_epoch": 0
   },
   "2": {
    "run.environments": 2048,
@@ -2186,7 +2195,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "3": {
    "run.environments": 2048,
@@ -2915,7 +2925,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "4": {
    "run.environments": 2048,
@@ -3644,7 +3655,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "5": {
    "run.environments": 2048,
@@ -4372,7 +4384,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "6": {
    "run.environments": 2048,
@@ -5101,7 +5114,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "7": {
    "run.environments": 2048,
@@ -5829,7 +5843,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "8": {
    "run.environments": 512,
@@ -6557,7 +6572,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   },
   "9": {
    "run.environments": 2048,
@@ -7290,7 +7306,8 @@
    "game.fog_tracking": true,
    "game.deflector": "circle",
    "game.near_targets": 8,
-   "game.count_encoding": "fractions"
+   "game.count_encoding": "fractions",
+   "run.code_epoch": 0
   }
  }
 }

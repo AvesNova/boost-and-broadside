@@ -15,6 +15,7 @@ from lean.runcodes.resolve import read_wandb_record
 from lean.runcodes.settings import UnmappedSettingError, flatten, load_map
 
 MAPPING = {
+    "run.code_epoch": "both",
     "run.bc_updates": "bc",
     "run.rl_updates": "rl",
     "learn.next_state_coefficient": "both",
@@ -29,6 +30,7 @@ MAPPING = {
     "game.arena_radius": "both",
 }
 BASELINE = {
+    "run.code_epoch": 0,
     "run.bc_updates": 96,
     "run.rl_updates": 96,
     "learn.next_state_coefficient": 0.02,
@@ -323,3 +325,49 @@ def test_the_repository_manifest_is_consistent_and_its_names_are_generated():
     rows = manifest.read_rows()
     assert manifest.check(rows, registry) == []
     assert manifest.render_table(rows, registry) in manifest.MANIFEST_PATH.read_text()
+
+
+def test_repeat_suffix_parses_prints_and_names(registry):
+    code = parse("b 1 a r 1 a .2")
+    assert str(code) == "B1AR1A.2" and code.repeat == 2
+    assert str(parse("B1A.3")) == "B1A.3"
+    assert str(parse("B1AR1A")) == "B1AR1A"
+    assert str(code.bc_code) == "B1A"
+    registry.assign(*(registry.flat(resolved()),) * 2)
+    generated = names(code, registry)
+    assert generated.medium == "ns002 · bc s0 → rl s0 (repeat 2)"
+    assert (generated.directory, generated.unit, generated.rating) == (
+        "B1AR1A.2_ns002",
+        "bnb-B1AR1A.2",
+        "out-B1AR1A.2",
+    )
+    rows = [manifest.Row(code="B1A"), manifest.Row(code="B1AR1A"), manifest.Row(code="B1AR1A.2")]
+    assert manifest.check(rows, registry) == []
+    assert manifest.check([rows[0], rows[1], manifest.Row(code="B1AR1A.3")], registry) == []
+    assert manifest.check(rows[:1] + rows[2:], registry) == [
+        "B1AR1A.2: the run it repeats has no row"
+    ]
+    assert manifest.canonical("b1ar1a .2", rows) == "B1AR1A.2"
+
+
+def test_plan_codes_gives_a_repeat_the_same_numbers(registry):
+    first = plan_codes(resolved(), registry, [], None)
+    again = plan_codes(resolved(), registry, [], None, repeat=2)
+    assert str(first.rl) == "B1AR1A" and str(again.rl) == "B1AR1A.2"
+    assert str(again.bc) == "B1A.2"
+    assert len(registry.states) == 1
+
+
+def test_a_new_code_epoch_makes_the_same_settings_a_new_state(registry):
+    first = plan_codes(resolved(), registry, [], None)
+    assert str(first.bc) == "B1A" and registry.states[1]["run.code_epoch"] == 0
+    assert registry.bump_epoch("abc1234", "a training rule changed") == 1
+    after = plan_codes(resolved(), registry, [], None)
+    assert (str(after.bc), str(after.rl)) == ("B2A", "B2AR2A")
+    assert registry.epochs[-1] == {
+        "epoch": 1,
+        "commit": "abc1234",
+        "reason": "a training rule changed",
+    }
+    old = plan_codes(resolved(), registry, [], None, epoch=0)
+    assert str(old.bc) == "B1A"

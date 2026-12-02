@@ -6,7 +6,7 @@ output, verdict, status). Its name columns are written from the code and the reg
 """
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from lean.runcodes.codes import RunCode, parse
@@ -123,6 +123,8 @@ def check(rows: list[Row], registry: Registry) -> list[str]:
         for number in (code.bc_number, code.rl_number):
             if number is not None and number not in registry.states:
                 problems.append(f"{row.code}: number {number} is not in the registry")
+        if code.repeat > 1 and str(replace(code, repeat=1)) not in codes:
+            problems.append(f"{row.code}: the run it repeats has no row")
         if code.is_rl and str(code.bc_code) not in codes:
             problems.append(f"{row.code}: its BC run {code.bc_code} has no row")
         if not re.fullmatch(r"verified|unverified: .+", row.state):

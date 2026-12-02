@@ -51,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help_text)
         command.add_argument("config", type=Path)
         command.add_argument("--bc", help="the BC run an RL-only run starts from")
+        command.add_argument(
+            "--repeat",
+            type=int,
+            default=1,
+            help="2, 3, ...: a repeat of a run (same state and seed)",
+        )
+        command.add_argument("--epoch", type=int, help="code epoch (default: the current one)")
         if name == "register":
             command.add_argument("--directory", required=True)
             command.add_argument("--slug")
@@ -62,6 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("text", nargs="+")
     for name in ("render", "check", "verify", "extend-baseline"):
         commands.add_parser(name)
+    bump = commands.add_parser("bump-epoch", help="start a new code epoch")
+    bump.add_argument("--commit", required=True)
+    bump.add_argument("--reason", required=True)
     return parser
 
 
@@ -106,13 +116,16 @@ def lookup_or_register(arguments, registering: bool) -> int:
     resolved = json.loads(arguments.config.read_text())
     registry = Registry.load()
     rows = manifest.read_rows()
-    plan = plan_codes(resolved, registry, rows, arguments.bc)
+    plan = plan_codes(resolved, registry, rows, arguments.bc, arguments.repeat, arguments.epoch)
     codes = [code for code in (plan.bc, plan.rl) if code is not None]
     if registering:
         taken = {row.code for row in rows}
         for code in codes:
             if str(code) in taken:
-                raise ValueError(f"{code} is already in the manifest: use another seed")
+                raise ValueError(
+                    f"{code} is already in the manifest: use another seed, or --repeat N for a "
+                    "repeat of the same state and seed"
+                )
     for code in codes:
         print(describe(code, registry))
     if plan.numbers_new:
@@ -190,6 +203,14 @@ def verify_command() -> int:
     return 1 if problems else 0
 
 
+def bump_epoch_command(arguments) -> int:
+    registry = Registry.load()
+    epoch = registry.bump_epoch(arguments.commit, arguments.reason)
+    registry.save()
+    print(f"code epoch {epoch}: new states from here")
+    return 0
+
+
 def extend_baseline_command() -> int:
     registry = Registry.load()
     added = registry.extend_baseline(
@@ -218,6 +239,8 @@ def main(argv=None) -> int:
                 return check_command()
             case "verify":
                 return verify_command()
+            case "bump-epoch":
+                return bump_epoch_command(arguments)
             case "extend-baseline":
                 return extend_baseline_command()
     except (ValueError, KeyError, LookupError) as error:
