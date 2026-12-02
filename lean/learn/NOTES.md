@@ -331,15 +331,12 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   ones, the range and KL monitors, per-epoch KL, advantage shares, the gradient decomposition's
   `gradient/...` when measured), the league's numbers (`league_slots/<kind>`,
   `league_win_rates/<i>` by present member, scripted_win_rate, scripted_dealt, ...),
-  steps_per_second and peak memory, and the stage's cumulative agent steps. Agent steps count
-  ship-ticks, so runs at different team sizes compare: `learner_agent_steps` = the ships alive at
-  each tick's start that the live policy's seats train on (`observation.own` summed over the
-  seats: both teams of a self-play game, the learner team of a league game);
-  `simulated_agent_steps` = every ship alive in the games, both teams, each counted once
-  (`steps`, the x-axis, stays environment ticks). Both are in the update line, the W&B record,
-  the checkpoints (a resume continues them) and the stage's `saved` line. Speed the same three ways:
-  `steps_per_second`, `learner_agent_steps_per_second` and `simulated_agent_steps_per_second`
-  (the update's; W&B `perf/...`); agent steps per second compares across team sizes. Config: LearnConfig, ModelConfig, GameConfig, seed, commit
+  steps_per_second and peak memory, and the stage's cumulative `agent_steps` = `steps` x the
+  ships in a game at the deal, both teams (2 x team_size_maximum; computed on the host, no
+  device counting), so runs at different team sizes compare (`steps`, the x-axis, stays
+  environment ticks). `agent_steps` is in the update line, the W&B record, the checkpoints and
+  the stage's `saved` line; `agent_steps_per_second` = `steps_per_second` x ships per game (the
+  update's; W&B `perf/agent_steps_per_second`). Config: LearnConfig, ModelConfig, GameConfig, seed, commit
   (`-dirty` when the tree has uncommitted changes), stage, plan (paths as directory names).
   Online without credentials, or a failed online start (60 s), falls back to offline (files in
   `DIR/wandb`, `wandb sync` later); any W&B failure is a warning and training goes on. W&B's

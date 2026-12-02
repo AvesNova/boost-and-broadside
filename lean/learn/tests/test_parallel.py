@@ -69,7 +69,7 @@ def test_summed_gradients_whole_batch_and_same_weights():
 def update_lines(text: str, numbers) -> list[str]:
     """The RL update lines of `numbers` without the wall-clock numbers."""
     return [
-        re.sub(r" perf/\S+=\S+", "", re.sub(r" steps_per_second \d+", "", line))
+        re.sub(r" perf/\S+=\S+", "", re.sub(r" (?:agent_)?steps_per_second \d+", "", line))
         for line in text.splitlines()
         if any(line.startswith(f"rl update {number} steps ") for number in numbers)
         or any(line.startswith(f"rl update {number} detail ") for number in numbers)
