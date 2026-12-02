@@ -179,3 +179,14 @@ def test_a_start_checkpoint_without_the_critic_gets_a_fresh_one():
     off.load_state_dict(fresh_optional_modules(on.state_dict(), on.config, off))
     wider = model.Policy(model.ModelConfig(state_critic=True, state_critic_width=48))
     wider.load_state_dict(fresh_optional_modules(on.state_dict(), on.config, wider))
+
+
+def test_the_store_keeps_the_globals_in_float32_only_with_the_state_critic():
+    """The state critic reads the zone from the globals, so a rollout with its record stores
+    them in float32; without it (the option off) they stay float16."""
+    config, game_config, policy, opponent, state, carry, generator = setting()
+    off = model.Policy(dataclasses.replace(policy.config, state_critic=False))
+    for network, dtype in ((policy, torch.float32), (off, torch.float16)):
+        store = RolloutStore(1, stream=False)
+        collect(config, game_config, network, opponent, state, carry, 4, generator, store=store)
+        assert store.data["globals"].dtype == dtype

@@ -20,7 +20,8 @@ device (rows per segment: the environments as the segment starts, then the segme
 deals); each tick records only the seat's row (`deal_row`).
 
 Compact types (author 2026-11-23). `stored` narrows a record as it is written: positions,
-headings, the globals and the PPO numbers (`FLOAT32`) stay float32; every other float is
+headings and the PPO numbers (`FLOAT32`; the globals too in a rollout with the state
+critic's record) stay float32; every other float is
 float16; joint actions (the observation's pending actions too) and hit labels are int8
 (signed: the -1 sentinel stays); the deal row int32; masks stay bool. `widened` casts back
 on the device after the copy (floats to float32, integers to long), before anything reaches
@@ -67,6 +68,7 @@ import torch
 from torch import Tensor
 
 from lean.contract import BULLET_SLOTS, EPISODE_CONSTANT, SEAT_AXIS, Obs
+from lean.model.state_critic import STATE_COLUMNS
 
 # Per-tick records kept on the device: one byte per token, counted and indexed there.
 RESIDENT = (
@@ -81,15 +83,12 @@ RESIDENT = (
     "deal_row",
 )
 # Floats kept in float32: positions and headings (the position code and the rotary angles
-# read them), the observation's globals (the state critic reads the zone from them: float16
-# rounds a 4.2 km radius to 4 m), the privileged critic's record (it holds positions) and the
-# PPO numbers.
+# read them), the privileged critic's record (it holds positions) and the PPO numbers.
 FLOAT32 = frozenset(
     (
         "pos",
         "heading",
         "field_pos",
-        "globals",
         "privileged",
         "position_offset",
         "log_probability",
@@ -103,10 +102,11 @@ FLOAT32 = frozenset(
 INT8 = frozenset(("action", "pending", "hit_label"))
 
 
-def stored(name: str, value: Tensor) -> Tensor:
-    """`value` in its storage type (module docstring, "Compact types")."""
+def stored(name: str, value: Tensor, float32: frozenset = FLOAT32) -> Tensor:
+    """`value` in its storage type (module docstring, "Compact types"); `float32` the float
+    records kept in float32."""
     if value.is_floating_point():
-        return value.to(torch.float32 if name in FLOAT32 else torch.float16)
+        return value.to(torch.float32 if name in float32 else torch.float16)
     if name in INT8:
         return value.to(torch.int8)
     if name == "deal_row":
@@ -260,9 +260,15 @@ class RolloutStore:
             if name not in ("observation", "position_offset")
         )
         items["deal_row"] = records["deal_row"] + segment * self.rows
+        # A tick with the state critic's record keeps the globals in float32 too: the critic
+        # reads the zone from them (float16 rounds a 4.2 km radius to 4 m).
+        state_critic = "privileged" in records and records["privileged"].shape[-1] == len(
+            STATE_COLUMNS
+        )
+        float32 = FLOAT32 | {"globals"} if state_critic else FLOAT32
         pairs = []
         for name, value in items.items():
-            value = stored(name, value).contiguous()
+            value = stored(name, value, float32).contiguous()
             if name in RESIDENT:
                 if name not in self.resident:
                     self.resident[name] = self._resident(name, value.shape[1:], value.dtype)

@@ -203,7 +203,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   at most 3,934 ticks, so |outcome return| >= 10 x 0.9997^3,934 = 3.1 except draws. The range
   monitoring counts bins in bin space (`usage_counts` takes the knees); its thresholds
   (`range_narrow_bins` 8, `range_bin_share`) are unchanged.
-- **Store:** positions, the globals and PPO numbers float32, other floats float16, actions int8;
+- **Store:** positions and PPO numbers float32 (the globals too with the state critic), other floats float16, actions int8;
   `observed` is resident (counted on the device). The
   counts per view are own, next_valid, labelled and observed tokens (the pair counts went
   with the pair losses).
@@ -235,8 +235,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   is kept per tick in the privileged record's place (`Rollout.privileged`, store key
   `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
   512 ticks at 4v4, 3,073 views x 8 slots, 554 MB of pinned host memory; the observation's
-  globals are now float32 in the store for every run, +31 MB at that size, as the critic reads
-  the zone from them) and every pass that
+  globals are float32 in the store when the rollout holds the state critic's record, +31 MB at
+  that size, as the critic reads the zone from them; float16 otherwise, as before) and every pass that
   runs the critic reads it (`training.privileged_names` checks the record's width against
   the policy's critic). The value term trains the critic only: the gradient decomposition's
   `gradient/norm/trunk/value` and `share/trunk/value` read 0 (`critic_norm` 0, its cosines
