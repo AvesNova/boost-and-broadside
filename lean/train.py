@@ -642,6 +642,8 @@ def run_stage(
         stage.index += 1
         elapsed = time.perf_counter() - began
         rate = update_steps / elapsed
+        metrics["perf/learner_agent_steps_per_second"] = update_learner / elapsed
+        metrics["perf/simulated_agent_steps_per_second"] = update_simulated / elapsed
         collect_seconds = timing.collect_seconds(began)
         metrics["perf/update_seconds"] = elapsed
         metrics["perf/collect_seconds"] = collect_seconds
@@ -683,7 +685,11 @@ def run_stage(
                 f"league_slots [{loaded}] closing {summary['closing']} draining "
                 f"{summary['draining']} unhoused {summary['unhoused']} scripted_dealt "
                 f"{summary['scripted_dealt']:.3f} "
-                f"league_win_rates [{rates}] steps_per_second {rate:.0f}{memory} {shown} "
+                f"league_win_rates [{rates}] steps_per_second {rate:.0f} "
+                f"learner_agent_steps_per_second "
+                f"{metrics['perf/learner_agent_steps_per_second']:.0f} "
+                f"simulated_agent_steps_per_second "
+                f"{metrics['perf/simulated_agent_steps_per_second']:.0f}{memory} {shown} "
                 f"advantage_shares [{shares}]",
                 flush=True,
             )

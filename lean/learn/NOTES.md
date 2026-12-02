@@ -337,7 +337,9 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   seats: both teams of a self-play game, the learner team of a league game);
   `simulated_agent_steps` = every ship alive in the games, both teams, each counted once
   (`steps`, the x-axis, stays environment ticks). Both are in the update line, the W&B record,
-  the checkpoints (a resume continues them) and the stage's `saved` line. Config: LearnConfig, ModelConfig, GameConfig, seed, commit
+  the checkpoints (a resume continues them) and the stage's `saved` line. Speed the same three ways:
+  `steps_per_second`, `learner_agent_steps_per_second` and `simulated_agent_steps_per_second`
+  (the update's; W&B `perf/...`); agent steps per second compares across team sizes. Config: LearnConfig, ModelConfig, GameConfig, seed, commit
   (`-dirty` when the tree has uncommitted changes), stage, plan (paths as directory names).
   Online without credentials, or a failed online start (60 s), falls back to offline (files in
   `DIR/wandb`, `wandb sync` later); any W&B failure is a warning and training goes on. W&B's
