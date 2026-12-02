@@ -21,9 +21,9 @@ command: python -m lean.eval. `--exploit` (lean.exploit) trains a fresh learner 
 stage against one frozen target agent and scores it against the target at every checkpoint.
 
 Progress is counted in environment steps (`steps`: environments x ticks) and in agent steps
-(ship-ticks): `learner_agent_steps`, the ships alive that the live policy's seats train on, and
-`simulated_agent_steps`, every ship alive in the games (Rollout.agent_steps). Each update line
-shows all three, cumulative over the stage.
+(`agent_steps`: steps x the ships in a game at the deal, both teams: 2 x
+LearnConfig.team_size_maximum). Each update line shows both, cumulative over the stage, and
+the rates `steps_per_second` and `agent_steps_per_second`.
 
 Checkpoints: with `--out`, every LearnConfig.checkpoint_every environment steps of a stage
 DIR/checkpoints/<stage>_<steps>.pt holds everything a resume needs (none is deleted; each
@@ -312,10 +312,6 @@ class Stage:
     # The updates the learning rate's decay falls over: the plan at the stage's start, kept
     # when a resume extends `updates`, so the rate never rises again (past it, the floor).
     decay_updates: int
-    # Cumulative agent steps (ship-ticks, summed over processes): the ships the live policy's
-    # seats train on, and every ship alive in the games (see Rollout.agent_steps).
-    learner_agent_steps: int = 0
-    simulated_agent_steps: int = 0
 
 
 def random_states(generator, device, deals=None) -> dict:
@@ -385,8 +381,7 @@ def save_run(
         stage=stage.name,
         updates=stage.index,
         steps=stage.steps,
-        learner_agent_steps=stage.learner_agent_steps,
-        simulated_agent_steps=stage.simulated_agent_steps,
+        agent_steps=stage.steps * ships_per_game(config),
         adam_steps=stage.adam_steps,
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
@@ -503,9 +498,12 @@ def restored_stage(
         checkpoint["game_state"],
         checkpoint["carry"],
         decay_updates,
-        checkpoint.get("learner_agent_steps", 0),
-        checkpoint.get("simulated_agent_steps", 0),
     )
+
+
+def ships_per_game(config: LearnConfig) -> int:
+    """The ships in a game at the deal, both teams (the largest team size the run deals)."""
+    return 2 * config.team_size_maximum
 
 
 def run_stage(
@@ -550,7 +548,6 @@ def run_stage(
         began = time.perf_counter()
         timing = CollectTiming(device)
         game_sums = None
-        agent_steps = None
         # The scripted teacher runs and is recorded only while its term can weigh (BC; RL
         # until the term is off for good): then only the league's scripted games need it.
         teacher = stage.name == "bc" or not stage.teacher.off
@@ -581,16 +578,12 @@ def run_stage(
             )
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums
-            agent_steps = (
-                rollout.agent_steps if agent_steps is None else agent_steps + rollout.agent_steps
-            )
         del rollout
         if acting_point:
             stage.optimiser.eval()
         if parallel is not None:
             league.merge(tallies, parallel.sum_many)
             game_sums = parallel.sum(game_sums)
-            agent_steps = parallel.sum(agent_steps)
         timing.collected()
         update_steps = envs * ticks * config.segments_per_update * processes
         before = stage.steps
@@ -623,10 +616,6 @@ def run_stage(
         )
         # The host reads below come after the update's own (no wait in the hot path).
         metrics.update(game_metrics(game_sums.tolist(), game_config.tick_length))
-        # Read with the game statistics' host read, after the update's work was queued.
-        update_learner, update_simulated = agent_steps.tolist()
-        stage.learner_agent_steps += update_learner
-        stage.simulated_agent_steps += update_simulated
         stage.adam_steps += metrics["adam_steps"]
         stage.averages.update(policy, stage.adam_steps)
         if stage.name == "rl":
@@ -642,8 +631,7 @@ def run_stage(
         stage.index += 1
         elapsed = time.perf_counter() - began
         rate = update_steps / elapsed
-        metrics["perf/learner_agent_steps_per_second"] = update_learner / elapsed
-        metrics["perf/simulated_agent_steps_per_second"] = update_simulated / elapsed
+        metrics["perf/agent_steps_per_second"] = rate * ships_per_game(config)
         collect_seconds = timing.collect_seconds(began)
         metrics["perf/update_seconds"] = elapsed
         metrics["perf/collect_seconds"] = collect_seconds
@@ -678,18 +666,16 @@ def run_stage(
                 metrics["perf/peak_resident_gib"] = host_memory.peak() / 2**30
                 memory = f" peak_resident_gib {metrics['perf/peak_resident_gib']:.2f}"
             print(
-                f"{stage.name} update {index} steps {stage.steps} learner_agent_steps "
-                f"{stage.learner_agent_steps} simulated_agent_steps {stage.simulated_agent_steps} "
+                f"{stage.name} update {index} steps {stage.steps} agent_steps "
+                f"{stage.steps * ships_per_game(config)} "
                 f"scripted_win_rate {win_rate:.3f} "
                 f"league_members {league.present_count()} snapshots {league.snapshots} "
                 f"league_slots [{loaded}] closing {summary['closing']} draining "
                 f"{summary['draining']} unhoused {summary['unhoused']} scripted_dealt "
                 f"{summary['scripted_dealt']:.3f} "
                 f"league_win_rates [{rates}] steps_per_second {rate:.0f} "
-                f"learner_agent_steps_per_second "
-                f"{metrics['perf/learner_agent_steps_per_second']:.0f} "
-                f"simulated_agent_steps_per_second "
-                f"{metrics['perf/simulated_agent_steps_per_second']:.0f}{memory} {shown} "
+                f"agent_steps_per_second "
+                f"{metrics['perf/agent_steps_per_second']:.0f}{memory} {shown} "
                 f"advantage_shares [{shares}]",
                 flush=True,
             )
@@ -750,8 +736,7 @@ def run_stage(
                         rate,
                         metrics,
                         peak,
-                        stage.learner_agent_steps,
-                        stage.simulated_agent_steps,
+                        stage.steps * ships_per_game(config),
                     )
                 )
         path = None if out is None else out / CHECKPOINTS / f"{stage.name}_{stage.steps:012d}.pt"
@@ -796,15 +781,13 @@ def run_stage(
             stage=stage.name,
             updates=stage.index,
             steps=stage.steps,
-            learner_agent_steps=stage.learner_agent_steps,
-            simulated_agent_steps=stage.simulated_agent_steps,
+            agent_steps=stage.steps * ships_per_game(config),
             adam_steps=stage.adam_steps,
             teacher=dataclasses.asdict(stage.teacher),
         )
         print(
             f"{stage.name}: saved {out / f'{stage.name}.pt'} ({stage.steps} environment steps, "
-            f"{stage.learner_agent_steps} learner agent steps, "
-            f"{stage.simulated_agent_steps} simulated agent steps)",
+            f"{stage.steps * ships_per_game(config)} agent steps)",
             flush=True,
         )
         if score is not None and scored_steps != stage.steps:
