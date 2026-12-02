@@ -423,3 +423,29 @@ def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
     value = decode_value(logits.float().detach(), centres)[rows]
     explained = 1.0 - (target[rows] - value).var() / target[rows].var()
     assert explained > 0.3
+
+
+@pytest.mark.slow
+def test_the_critic_compiles_fullgraph_with_static_shapes_under_bf16():
+    """torch.compile(fullgraph=True, dynamic=False) of the critic's forward and backward under
+    bf16 autocast (no graph break, so no host read) gives the eager values and gradients."""
+    critic = make_critic(trunk_width=16)
+    record = make_state_record((4, 3), 8)
+    obs = make_obs((4, 3), 8, fields=6)
+    trunk = torch.randn(4, 3, 8, 16)
+
+    def loss(module):
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            logits = module(record, obs.globals, obs.field, obs.field_pos, obs.field_mask, trunk)
+        return logits.float().square().mean()
+
+    compiled = torch.compile(critic, fullgraph=True, dynamic=False)
+    eager_loss = loss(critic)
+    eager_loss.backward()
+    eager = [parameter.grad.clone() for parameter in critic.parameters()]
+    critic.zero_grad()
+    compiled_loss = loss(compiled)
+    compiled_loss.backward()
+    torch.testing.assert_close(compiled_loss, eager_loss, rtol=2e-2, atol=1e-4)
+    for parameter, gradient in zip(critic.parameters(), eager, strict=True):
+        torch.testing.assert_close(parameter.grad, gradient, rtol=5e-2, atol=1e-3)

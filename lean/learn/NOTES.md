@@ -230,7 +230,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width` and
   `state_critic_trunk_features`; `lean/model/NOTES.md` "State critic"). On: `act` builds each
   seat's `state_critic_record` (every ship's true state, the enemy flag, the clock; the
-  critic also pools each ship's view of the other ships in its own frame) and the
+  critic turns it, the zone and the fields into one flat input per ship in that ship's body
+  frame and runs a three-layer FFN, sized for the run by lean.train's `run_sized`) and the
   values are the state critic's, so the stored values and the bootstrap are its; the record
   is kept per tick in the privileged record's place (`Rollout.privileged`, store key
   `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
@@ -240,8 +241,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   the policy's critic). The value term trains the critic only: the gradient decomposition's
   `gradient/norm/trunk/value` and `share/trunk/value` read 0 (`critic_norm` 0, its cosines
   NaN). Its parameters are in the policy and the one optimiser (`optimiser/update_ratio/
-  state_critic`). Tested on the CPU (quick tier, the compiled slow test with dynamic shapes,
-  the smoke run with --resume and --start); not run on a GPU or under the loss CUDA graphs.
+  state_critic`). Tested on the CPU (quick tier, the compiled slow tests: the learner's
+  with dynamic shapes, the critic's fullgraph with static shapes under bf16; the smoke run
+  with --resume); not run on a GPU or under the loss CUDA graphs (no host read in the
+  critic: static shapes, the slot sort on the device).
 
 ## The league
 

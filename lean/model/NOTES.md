@@ -211,51 +211,54 @@ earlier checkpoints load.
 
 ## State critic (branch state-critic; off by default)
 
-`ModelConfig.state_critic`: the value logits come from a separate small feed-forward network on
-the true game state (`state_critic.py`, `StateCritic`) instead of the trunk's value head, so
-the value loss trains that network alone and no value gradient reaches the trunk (the trunk's
-value head stays in the model, unused and untrained, so checkpoints keep their layout). An
-alternative to `privileged_critic` (both on raises ValueError).
+`ModelConfig.state_critic`: the value logits come from a separate FFN on the true game state
+(`state_critic.py`, `StateCritic`) instead of the trunk's value head, so the value loss trains
+that network alone and no value gradient reaches the trunk (the trunk's value head stays in
+the model, unused and untrained, so checkpoints keep their layout). An alternative to
+`privileged_critic` (both on raises ValueError). The critic serves the run's own team size
+only: fixed-size input, no pooling.
 
-- **Inputs, per seat and tick:** `state_critic_record(state, seat_environment, seat_team)` gives
-  (S, N, 11) float32 (`STATE_COLUMNS`): every ship slot's true x, y, heading cos and sin, world
-  velocity x and y, energy and shield fractions (zero on a ship not alive), then `alive`,
-  `enemy` (an existing ship of the other team: the seat's frame is its team against the
-  other) and `clock` (the game's seconds since the deal, the same on every row). Unfogged. The
-  fields (`Obs.field`, `field_pos`, `field_mask`) and the zone (the first 7 `Obs.globals`: the
-  zone now and at its stage's end, the time to its end) come from the seat's observation,
-  which the fog does not touch; the observation's alive counts (fogged) are not read. Bullets
-  are left out. No recurrence.
-- **Network** (width `state_critic_width`, 128): one two-layer gelu MLP per ship (11 inputs:
-  position and its distance from the centre over 1,000 m, the margin inside the zone, heading,
-  velocity over 200 m/s, energy, shield, the enemy flag), pooled by mean and maximum over the
-  living ships of each team separately; one per field (its row, centre and the centre's
-  distance), pooled over the fields in use (zeros with none: 0 fields is fine); the 11 global
-  features (the 7 zone globals, the clock over 60 s, each team's living ships as a share of
-  half the slots, ln of the ratio of the counts plus one); a Linear and gelu to the context;
-  per ship slot i, every other living ship j in i's own frame (`pair_features`, 12: the
-  offset along and across i's nose and its length, symlog over 1,000 m; its unit direction;
-  j's heading and world velocity in that frame, symlog over 200 m/s; j's energy and shield;
-  whether j is i's enemy) through a two-layer gelu MLP of width / 2, pooled by mean and maximum
-  over i's living enemies and separately over its living allies (the privileged encoder's
-  pairs, on both teams; always on); then per ship slot a two-layer gelu MLP on its own
-  encoding, its pairs' pools and the context (and, with
-  `state_critic_trunk_features`, the trunk's ship token, 128 wide, **detached**: state plus
-  history, the unbiased baseline under partial observability, Baisero & Amato 2022) to the
-  `value_levels x value_bins` logits: the same per-ship, per-level HL-Gauss outputs on the same
-  supports as the trunk's head, so the losses, GAE and the decode are unchanged. The output
-  Linear starts orthogonal with gain 0.01, bias 0 (the trunk value head's start). Dead and
-  absent ships and masked fields are never read (masks; the maximum in float32, as the
-  privileged encoder's). Every hidden layer is `Layer`, gelu(RMSNorm(Linear)) with the Linear
-  orthogonal at gain sqrt 2 (the trunk heads' hidden layer): unnormalised MLPs at PyTorch's
-  default init shrank the activations to RMS 0.06 at the last layer, so a fresh critic's
-  per-state logits differed by about 5e-5 and under bf16 it learned a state-dependent value
-  about twice as slowly (`test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16`:
-  explained variance 0.004 against 0.4 after 60 steps). **247,741 parameters** (264,125 with
-  the trunk features), 11.2% of the 2,216,585 trunk model's. About 1.50M multiply-adds per seat and tick at 4v4 (8 slots, 6
-  fields; the pairs 0.31M of it). CPU timing (10 threads, eager, float32, fresh weights, median
-  of 7; 2,048 seats x 8 slots, one tick; measured before the norms): the critic's forward 131 ms against the acting
-  step's 749 ms (the step with the critic 851 ms, +14%). Not timed on a GPU.
+- **Record, per seat and tick:** `state_critic_record(state, seat_environment, seat_team)`
+  gives (S, N, 11) float32 (`STATE_COLUMNS`): every ship slot's true x, y, heading cos and
+  sin, world velocity x and y (over the medium's index), energy and shield fractions (zero on
+  a ship not alive), then `alive`, `enemy` (an existing ship of the other team) and `clock`
+  (seconds since the deal). Unfogged. The fields (`Obs.field`, `field_pos`, `field_mask`) and
+  the zone (`Obs.globals` 0-6: the zone now and at its stage's end, the stage's time left)
+  come from the seat's observation, which the fog does not touch. Bullets are left out. No
+  recurrence.
+- **Ego input** (`StateCritic.ego_inputs`, float32, built before the network so bf16
+  autocast never touches it): per ship slot i one flat vector in i's body frame (x along the
+  nose, y to its left; a dead ship takes its team's first living slot's frame, the world
+  frame at the origin when none lives, so the fallen ships' team-wide values still read the
+  state). Lengths are symlog(length / gun_range), velocities symlog(v / speed_scale);
+  gun_range 696.8 m and speed_scale 372.1 m/s, the lineup's gun range and cruise speed
+  (`lineup_scales`, from the default game's card, computed once). Blocks
+  (`ego_layout(team_size, fields)`), in order:
+  - own, 15: velocity (2), energy, shield, alive; zone centre offset (2), radius, margin
+    (radius - distance); the next zone likewise (4); stage time left (over 60 s, the
+    observation's), clock (over 60 s);
+  - allies, (team_size - 1) x 12, then enemies, team_size x 12: every other living ship j of
+    i's team, then of the other, nearest first (`torch.sort` on the device); offset (2) and
+    distance, unit bearing (2), heading relative to i's (cos, sin), velocity (2), energy,
+    shield, alive 1; unused rows zero (alive 0) and last;
+  - fields, fields x 8: the fields in use nearest centre first; offset (2) and distance, unit
+    bearing (2), radius, level (ln n), present 1; masked and absent rows zero and last;
+  - globals, 3: i's team's and the other team's living counts over team_size, ln((own + 1) /
+    (other + 1)).
+  Width 206 at 4v4 with the default game's 13 field slots (494 at 16v16). The sizes are
+  `state_critic_team_size` and `state_critic_fields` (defaults 4, 13); lean.train sets them
+  from the run (`run_sized`: team_size_maximum, `lean.game.core.field_slots`). A record with
+  more than 2 team_size slots or more field slots raises; fewer are read as absent.
+- **Network:** three hidden layers of `state_critic_width` (256), each Linear -> RMSNorm ->
+  GELU with the Linear orthogonal at gain sqrt 2, bias 0; output Linear orthogonal at gain
+  0.01, bias 0, to the `value_levels x value_bins` HL-Gauss logits (the same per-ship,
+  per-level outputs and supports as the trunk's head, so the losses, GAE and the decode are
+  unchanged). One network shared by every slot. With `state_critic_trunk_features` the input
+  also carries the trunk's ship token, 128 wide, **detached**. **233,917 parameters** at 4v4
+  (266,685 with the trunk features; 307,645 at 16v16), 10.6% of the 2,216,585 trunk model's.
+  1.86M multiply-adds per seat and tick at 4v4. CPU (10 threads, eager, float32, median of
+  9; 2,048 seats x 8 slots, one tick): forward 110 ms, 53 us per seat-tick, of which the ego
+  input 38 ms. Not timed on a GPU.
 - **Plumbing:** the record rides the privileged critic's channel (`ModelConfig.critic_record`
   "state"; Policy.step's and sequence's `privileged`), so the rollout, the store (float32, 44
   bytes per ship slot and tick), the update, the fresh-target pass, the gradient
@@ -265,15 +268,18 @@ alternative to `privileged_critic` (both on raises ValueError).
   model's optimiser (one parameter group), its averages and its checkpoints; the league's
   networks carry them unused.
 - **Checkpoints:** off, the policy has no `state_critic` module and core's checkpoints load
-  unchanged. From `--start`, the three fields may change (lean/train.py START_MODEL_FIELDS):
-  a checkpoint without the critic (or with one of another width) gets a fresh one
+  unchanged. From `--start`, the critic's fields may change (lean/train.py START_MODEL_FIELDS):
+  a checkpoint without the critic, or with one shaped otherwise, gets a fresh one
   (`fresh_optional_modules`); `--resume` keeps the checkpoint's model.
-- Tests: `tests/test_state_critic.py` (no trunk gradient from the value logits, with and
-  without the trunk features; the policy logits independent of the record and the critic's
-  weights; step equals sequence; a pair in the ship's own frame; a moved living enemy moves
-  a ship's value, a moved dead one does not; dead ships and masked or absent fields not read; the ships an
-  unordered set; the record against the game, fog on); test_model's masked-field test with the
-  option; `lean/learn/tests/test_state_critic.py`.
+- Tests: `tests/test_state_critic.py` (the layout's widths; the input unchanged under a
+  rotation and translation of the whole world, dead ships included; allies, enemies and fields
+  nearest first, unread rows zero and last; one ship's row in another's frame; no trunk
+  gradient from the value logits, with and without the trunk features; the policy logits
+  independent of the record and the critic's weights; step equals sequence; dead ships and
+  masked or absent fields not read; living ships' values independent of the slot order; the
+  record against the game, fog on; a fit under bf16 autocast to explained variance > 0.3 in
+  60 Adam steps; slow: fullgraph static-shape compile under bf16 equals eager);
+  test_model's masked-field test with the option; `lean/learn/tests/test_state_critic.py`.
 
 ## Next-state horizons (llm-options-46, off by default)
 
