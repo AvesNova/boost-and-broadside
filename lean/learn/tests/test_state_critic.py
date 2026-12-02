@@ -36,8 +36,8 @@ def setting(envs: int = 4, **model_fields):
 def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
     """Every tick's record is the seats' state_critic_record of that tick's state (the first
     checked against the start state); streamed into a store it is kept in float32, and the
-    critic on the store's views gives the values stored at collection (with the trunk's
-    features, to the store's float16 narrowing of the ship rows)."""
+    critic on the store's views gives the values stored at collection, to the store's
+    float16 narrowing of the observation."""
     config, game_config, policy, opponent, state, carry, generator = setting(
         state_critic_trunk_features=trunk_features
     )
@@ -68,10 +68,10 @@ def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
         )
     own = observation.own
     assert own.any()
-    # The record and the globals are stored in float32, so the state alone gives the values
-    # back to rounding; the trunk's features are recomputed from the store's float16 ship
-    # rows, so with them the values agree to that narrowing.
-    tolerance = 1e-2 if trunk_features else 1e-4
+    # The record is stored in float32; the observation's globals (the zone the critic reads)
+    # and ship rows (the trunk's features) are float16 in the store, so the values agree to
+    # that narrowing.
+    tolerance = 1e-2
     torch.testing.assert_close(values[own], batch["value"][own], rtol=tolerance, atol=tolerance)
     # The values read the record: another record gives others.
     with torch.no_grad():
@@ -179,14 +179,3 @@ def test_a_start_checkpoint_without_the_critic_gets_a_fresh_one():
     off.load_state_dict(fresh_optional_modules(on.state_dict(), on.config, off))
     wider = model.Policy(model.ModelConfig(state_critic=True, state_critic_width=48))
     wider.load_state_dict(fresh_optional_modules(on.state_dict(), on.config, wider))
-
-
-def test_the_store_keeps_the_globals_in_float32_only_with_the_state_critic():
-    """The state critic reads the zone from the globals, so a rollout with its record stores
-    them in float32; without it (the option off) they stay float16."""
-    config, game_config, policy, opponent, state, carry, generator = setting()
-    off = model.Policy(dataclasses.replace(policy.config, state_critic=False))
-    for network, dtype in ((policy, torch.float32), (off, torch.float16)):
-        store = RolloutStore(1, stream=False)
-        collect(config, game_config, network, opponent, state, carry, 4, generator, store=store)
-        assert store.data["globals"].dtype == dtype
