@@ -38,6 +38,8 @@ scales).
 | B4AR4C | ns010 · bc s0 → rl s2 | Next state 010, BC seed 0, RL seed 2 | data/runs/B4AR4C_ns010 |  | docs/rewrite/run-configs/B4AR4C.json | B4A /home/vizia/avesnova/boost-and-broadside/data/remote/server4/runs61/ns010-s0/bc.pt | RL 96 |  |  |  |  | queued (bnb-B4AR4C, after bnb-oppcritic2) | verified |
 | B4AR6B | bc:ns010-s0 → rl:ns010+opp-s1 | BC: Next state 010, seed 0 · RL: win-rate critic, seed 1 | data/runs/B4AR6B_ns010-opp |  | docs/rewrite/run-configs/B4AR6B.json | B4A /home/vizia/avesnova/boost-and-broadside/data/remote/server4/runs61/ns010-s0/bc.pt | RL 96 |  |  |  |  | queued (bnb-B4AR6B) | verified |
 | B4AR4B | ns010 · bc s0 → rl s1 | Next state 010, BC seed 0, RL seed 1 | data/runs/B4AR4B_ns010 |  | docs/rewrite/run-configs/B4AR4B.json | B4A /home/vizia/avesnova/boost-and-broadside/data/remote/server4/runs61/ns010-s0/bc.pt | RL 96 |  |  |  |  | queued (bnb-B4AR4B) | verified |
+| B4D | bc:ns010-s3 | Next state 010, seed 3 | data/runs/B4D_ns010 |  | docs/rewrite/run-configs/B4DR10D.json |  | BC 96 |  |  |  |  | queued (bnb-B4DR10D) | verified |
+| B4DR10D | bc:ns010-s3 → rl:ns010+rl_updates=382-s3 | BC: Next state 010, seed 3 · RL: rl updates 382, seed 3 | data/runs/B4DR10D_ns010-u382 |  | docs/rewrite/run-configs/B4DR10D.json | same run | BC 96 + RL 382 |  |  |  |  | queued (bnb-B4DR10D) | verified |
 <!-- runs:end -->
 
 ## Checks (no code)
