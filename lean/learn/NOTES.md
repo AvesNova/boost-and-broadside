@@ -244,6 +244,26 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   host read. A run from `--start` without the encoder gets a fresh one (`train.CRITIC_ENCODERS`).
   Off: nothing is built, stored or read.
 
+- **State critic** (branch state-critic; `ModelConfig.state_critic`, off by default, no
+  flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width` and
+  `state_critic_trunk_features`; `lean/model/NOTES.md` "State critic"). On: `act` builds each
+  seat's `state_critic_record` (every ship's true state, the enemy flag, the clock; the
+  critic turns it, the zone and the fields into one flat input per ship in that ship's body
+  frame and runs a three-layer FFN, sized for the run by lean.train's `run_sized`) and the
+  values are the state critic's, so the stored values and the bootstrap are its; the record
+  is kept per tick in the privileged record's place (`Rollout.privileged`, store key
+  `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
+  512 ticks at 4v4, 3,073 views x 8 slots, 554 MB of pinned host memory; the observation's
+  globals, which the critic reads the zone from, stay float16 as in every run) and every pass that
+  runs the critic reads it (`training.critic_input_names` checks the record's width against
+  the policy's critic). The value term trains the critic only: the gradient decomposition's
+  `gradient/norm/trunk/value` and `share/trunk/value` read 0 (`critic_norm` 0, its cosines
+  NaN). Its parameters are in the policy and the one optimiser (`optimiser/update_ratio/
+  state_critic`). Tested on the CPU (quick tier, the compiled slow tests: the learner's
+  with dynamic shapes, the critic's fullgraph with static shapes under bf16; the smoke run
+  with --resume); not run on a GPU or under the loss CUDA graphs (no host read in the
+  critic: static shapes, the slot sort on the device).
+
 ## The league
 
 Every member resident (`pool.py`; option 3, author 2026-11-29: the queue's item 24;
@@ -608,7 +628,10 @@ exact resume also with every option on,
 `test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
 stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
 update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
-does; slow: the compiled path), `test_opponent_win_rate_critic.py` (off: nothing collected;
+does; slow: the compiled path), `test_state_critic.py` (the stored record gives back the
+rollout's values, with and without the trunk features; the update trains the critic and the
+value term's trunk gradient is 0; a record of no or another critic raises; slow: the compiled
+path), `test_opponent_win_rate_critic.py` (off: nothing collected;
 on: self-play seats 0.5 and league seats their member's rate, read once per segment, the
 values the rollout stored recomputed from the stored rates, float32 per view in the store, the
 loss's value term alone reads it, an update trains the encoder, a fresh encoder collects what

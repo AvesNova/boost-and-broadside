@@ -121,6 +121,12 @@ other weights load as they are); `--resume` keeps its checkpoint's model, and `-
 without `--start` the target's. `--opponent-win-rate-critic` (ModelConfig.opponent_win_rate_critic,
 lean.model.opponent) likewise: the value head also reads each seat's league win rate against
 its game's opponent (0.5 in self-play), collected and stored with the rollout.
+
+ModelConfig.state_critic (no flag: `--settings` with {"model": {"state_critic": true}}, and
+`state_critic_width`, `state_critic_trunk_features`) gives the values from a separate FFN on
+the true state in each ship's body frame (lean.model.state_critic), sized for the run's
+team_size_maximum and field slots (run_sized); the same fields may change from `--start`, a
+checkpoint without the network (or with one shaped otherwise) getting a fresh one.
 """
 
 import argparse
@@ -136,6 +142,7 @@ from pathlib import Path
 import torch
 
 from lean import exploit, game, model, scripted, wandb_log
+from lean.game.core import field_slots
 from lean.learn import (
     League,
     LearnConfig,
@@ -225,20 +232,33 @@ GENERATOR_SEED_OFFSET = 1_000_003
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
-# critic's and the opponent-win-rate critic's (a checkpoint without an encoder gets a fresh
-# one, lean.model.privileged and lean.model.opponent).
+# critic's, the state critic's and the opponent-win-rate critic's (a checkpoint without the
+# module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES).
 START_MODEL_FIELDS = (
     "privileged_critic",
     "privileged_hidden",
     "privileged_stop_gradient",
+    "state_critic",
+    "state_critic_width",
+    "state_critic_team_size",
+    "state_critic_fields",
+    "state_critic_trunk_features",
     "opponent_win_rate_critic",
 )
-# Each critic option's flag and its encoder's state-dict prefix: a run from --start keeps the
-# fresh encoder when the checkpoint has none.
-CRITIC_ENCODERS = (
-    ("privileged_critic", "privileged_encoder."),
-    ("opponent_win_rate_critic", "opponent_win_rate_encoder."),
-)
+# The policy's optional modules and the ModelConfig fields that shape each: from --start, a
+# module whose fields differ from the checkpoint's takes the new policy's fresh weights (or
+# none, when the new policy has no such module).
+OPTIONAL_MODULES = {
+    "privileged_encoder.": ("privileged_critic", "privileged_hidden"),
+    "state_critic.": (
+        "state_critic",
+        "state_critic_width",
+        "state_critic_team_size",
+        "state_critic_fields",
+        "state_critic_trunk_features",
+    ),
+    "opponent_win_rate_encoder.": ("opponent_win_rate_critic",),
+}
 
 
 # The team size the value supports, reward scales and head priors were measured at.
@@ -996,17 +1016,50 @@ def fresh_model_config(arguments, game_config, config: LearnConfig, model_settin
         ),
         model_settings,
     )
-    return dataclasses.replace(fresh, **model_flags(arguments))
+    return run_sized(dataclasses.replace(fresh, **model_flags(arguments)), config, game_config)
 
 
-def start_model_config(start_config, arguments, model_settings: dict):
+def run_sized(model_config, config: LearnConfig, game_config):
+    """`model_config` with the state critic (when on) sized for the run: teams of at most
+    config.team_size_maximum and the game's field slots (lean.game.core.field_slots)."""
+    if not model_config.state_critic:
+        return model_config
+    return dataclasses.replace(
+        model_config,
+        state_critic_team_size=config.team_size_maximum,
+        state_critic_fields=field_slots(game_config),
+    )
+
+
+def fresh_optional_modules(weights: dict, checkpoint_config, policy) -> dict:
+    """`weights` (a checkpoint's, of `checkpoint_config`) for `policy`: each optional module
+    (OPTIONAL_MODULES) whose fields differ between the two configs loses the checkpoint's
+    weights and takes the policy's own (fresh) ones, if the policy has the module."""
+    weights = dict(weights)
+    for prefix, fields in OPTIONAL_MODULES.items():
+        if all(getattr(checkpoint_config, name) == getattr(policy.config, name) for name in fields):
+            continue
+        for name in [name for name in weights if name.startswith(prefix)]:
+            del weights[name]
+        weights.update(
+            (name, value) for name, value in policy.state_dict().items() if name.startswith(prefix)
+        )
+    return weights
+
+
+def start_model_config(
+    start_config, arguments, model_settings: dict, config: LearnConfig, game_config
+):
     """The model of a run from --start: the checkpoint's `start_config` with the model
-    settings' START_MODEL_FIELDS and then the model flags (model_flags)."""
+    settings' START_MODEL_FIELDS and then the model flags (model_flags), the state critic
+    sized for the run (run_sized)."""
     changes = {name: value for name, value in model_settings.items() if name in START_MODEL_FIELDS}
     flags = {
         name: value for name, value in model_flags(arguments).items() if name in START_MODEL_FIELDS
     }
-    return dataclasses.replace(with_settings(start_config, changes), **flags)
+    return run_sized(
+        dataclasses.replace(with_settings(start_config, changes), **flags), config, game_config
+    )
 
 
 def auto_layout(
@@ -1028,7 +1081,11 @@ def auto_layout(
     if main:
         if arguments.start is not None:
             probed = start_model_config(
-                load_checkpoint(arguments.start, "cpu")["model_config"], arguments, model_settings
+                load_checkpoint(arguments.start, "cpu")["model_config"],
+                arguments,
+                model_settings,
+                config,
+                game_config,
             )
         elif arguments.exploit is not None:
             target_path = exploit.parse_target(arguments.exploit)[0]
@@ -1500,18 +1557,12 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     elif plan["start"] is not None:
         checkpoint = load_checkpoint(Path(plan["start"]), device)
         start_config = start_model_config(
-            checkpoint["model_config"], arguments, plan["settings"]["model"]
+            checkpoint["model_config"], arguments, plan["settings"]["model"], config, game_config
         )
         policy = model.Policy(start_config).to(device)
-        weights = policy_weights(checkpoint, config.handoff)
-        for flag, prefix in CRITIC_ENCODERS:
-            if getattr(start_config, flag) and not getattr(checkpoint["model_config"], flag):
-                # The checkpoint has no such encoder: the policy's fresh one is kept.
-                weights.update(
-                    (name, value)
-                    for name, value in policy.state_dict().items()
-                    if name.startswith(prefix)
-                )
+        weights = fresh_optional_modules(
+            policy_weights(checkpoint, config.handoff), checkpoint["model_config"], policy
+        )
         policy.load_state_dict(weights)
     if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:
         parser.error(

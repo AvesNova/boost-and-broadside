@@ -39,9 +39,7 @@ guessed: add it to the map (a test fails until every field of LearnConfig, Model
 GameConfig has an entry). `states.json` also holds a baseline (the defaults of the first
 registration), which gives the value of a setting a state predates and is what the tags are
 measured against; after a new setting lands, run `python -m lean.runcodes extend-baseline` with
-the tree that has it (new defaults are taken to be the setting's off value). After the state-critic branch merges,
-rerun `extend-baseline` and then `check` (its settings are in the map and the baseline already
-holds them, but the merged tree's defaults must be confirmed).
+the tree that has it (new defaults are taken to be the setting's off value). The state-critic settings are in the map and the baseline.
 
 ## Name forms
 

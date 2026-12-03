@@ -36,6 +36,7 @@ from lean.model.agent import (
 from lean.model.opponent import SELF_PLAY_WIN_RATE
 from lean.model.policy import MOTION_BEFORE, motion_after, motion_before, next_state_change
 from lean.model.privileged import privileged_record
+from lean.model.state_critic import state_critic_record
 from lean.model.value import decode_value
 from lean.scripted import ScriptedConfig
 
@@ -70,10 +71,11 @@ class Decision(NamedTuple):
     every seat with each seat's `position_offset` (S, 2), its sampled `joint` actions (S, N),
     their `log_probability` and the decoded `value` (S, N, LEVELS) (zero outside `own`) on the
     critic's support `value_centres` (LEVELS, BINS), the policy's new carry `policy_carry`, and
-    the scripted agent's move for every ship (`scripted`). `privileged` (S, N,
-    PRIVILEGED_COLUMNS): the privileged critic's record the value was computed with, None
-    with the option off. `opponent_win_rate` (S,): the opponent-win-rate critic's input the
-    value was computed with (seat_win_rates), None with the option off."""
+    the scripted agent's move for every ship (`scripted`). `privileged` (S, N, columns): the
+    critic's record the value was computed with (ModelConfig.critic_record: the privileged
+    critic's PRIVILEGED_COLUMNS or the state critic's STATE_COLUMNS), None with both off.
+    `opponent_win_rate` (S,): the opponent-win-rate critic's input the value was computed
+    with (seat_win_rates), None with the option off."""
 
     views: tuple[Obs, Obs]
     observation: Obs
@@ -207,9 +209,9 @@ class Rollout:
     (RolloutStore.end_segment); only the update's last segment keeps an unlabelled tail. The
     store then unlabels the rows whose bullet could not report a miss (store.unresolved_rows:
     before an episode end or the update's end); this record keeps them.
-    privileged: (T, S, N, PRIVILEGED_COLUMNS) lean.model.privileged.privileged_record on
-    that tick's state, the privileged critic's input; None with the option off
-    (ModelConfig.privileged_critic).
+    privileged: (T, S, N, columns) the critic's record on that tick's state
+    (ModelConfig.critic_record: lean.model.privileged.privileged_record, or
+    lean.model.state_critic.state_critic_record for the state critic); None with both off.
     opponent_win_rate: (T, S) float32, the opponent-win-rate critic's input on that tick
     (seat_win_rates); None with the option off (ModelConfig.opponent_win_rate_critic).
     bootstrap_value: (S, N, LEVELS) value after the last tick, zero outside `own` except on
@@ -892,9 +894,11 @@ def act(
     joint action, log-probability and value) and the scripted agent's per-ship parameters
     (its moves are scripted_moves', after this). `support` (returns.value_support) the
     critic's support on the device, else built here. With policy.config.privileged_critic the
-    seats' privileged record is built from `state` and the value includes its term; otherwise
-    nothing of it runs. With policy.config.opponent_win_rate_critic each seat's win rate
-    (seat_win_rates) is read from carry.win_rate_table and the value includes its term."""
+    seats' privileged record is built from `state` and the value includes its term; with
+    policy.config.state_critic the seats' state_critic_record is built (as `privileged`) and
+    the value is the state critic's; otherwise nothing of either runs. With
+    policy.config.opponent_win_rate_critic each seat's win rate (seat_win_rates) is read from
+    carry.win_rate_table and the value includes its term."""
     envs = state.exists.shape[0]
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
@@ -902,8 +906,10 @@ def act(
     observation = seat_view(views, seat_environment, seat_team)
     seat_offset = carry.position_offset.index_select(0, seat_environment)
     privileged = None
-    if policy.config.privileged_critic:
+    if policy.config.critic_record == "privileged":
         privileged = privileged_record(state, seat_environment, seat_team)
+    elif policy.config.critic_record == "state":
+        privileged = state_critic_record(state, seat_environment, seat_team)
     opponent_win_rate = None
     if policy.config.opponent_win_rate_critic:
         opponent_win_rate = seat_win_rates(carry, self_play)
@@ -1071,8 +1077,8 @@ def collect(
     runs where it is used (scripted_moves): on the league environments every tick (the
     scripted members' moves), and with `teacher` on the self-play environments too, for the
     teacher's record on every seat (the BC target; without `teacher` Rollout.teacher is None:
-    RL once the teacher term is off, lean.train). With policy.config.privileged_critic each
-    tick's privileged record is kept too (Rollout.privileged); otherwise none is built or
+    RL once the teacher term is off, lean.train). With policy.config.critic_record each
+    tick's record is kept too (Rollout.privileged); otherwise none is built or
     stored. With policy.config.opponent_win_rate_critic the league's win rates are copied at
     the segment's start (CollectCarry.win_rate_table) and each tick's per-seat rate is kept
     (Rollout.opponent_win_rate). Finished environments are re-dealt at

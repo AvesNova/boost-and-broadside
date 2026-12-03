@@ -56,6 +56,8 @@ from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
 from lean.model.policy import incoming_targets, next_state_cross_entropy, seen_targets
+from lean.model.privileged import PRIVILEGED_COLUMNS
+from lean.model.state_critic import STATE_COLUMNS
 from lean.model.value import decode_value, hl_gauss_targets
 
 # What each pass reads from the store besides the carry and the observation's per-tick fields
@@ -204,28 +206,38 @@ class TeacherTerm:
         return 0.0 if self.off else weight
 
 
-# The store records a critic option reads (CRITIC_INPUTS[name] is the ModelConfig flag), each
-# minibatch_loss's and minibatch_values' keyword of the same name.
-CRITIC_INPUTS = {
-    "privileged": "privileged_critic",
-    "opponent_win_rate": "opponent_win_rate_critic",
-}
+# The store records a critic option reads, each minibatch_loss's and minibatch_values' keyword
+# of the same name.
+CRITIC_INPUTS = ("privileged", "opponent_win_rate")
 
 
 def critic_input_names(policy, store: RolloutStore) -> tuple[str, ...]:
     """The store records a pass that runs the critic also reads: "privileged" for a policy
-    with a privileged critic, "opponent_win_rate" for one with an opponent-win-rate critic.
-    Raises ValueError when the store holds no such record (a rollout collected with the
-    option off)."""
+    with a privileged critic or a state critic (ModelConfig.critic_record; the record is that
+    critic's), "opponent_win_rate" for one with an opponent-win-rate critic. Raises ValueError
+    when the store holds no such record (a rollout collected with the option off) or a
+    privileged record of another critic's width."""
     names = []
-    for name, flag in CRITIC_INPUTS.items():
-        if not getattr(policy.config, flag):
-            continue
-        if name not in store.data:
+    record = policy.config.critic_record
+    if record is not None:
+        if "privileged" not in store.data:
             raise ValueError(
-                f"the policy has the {flag} option and the rollout holds no {name} record"
+                f"the policy has a {record} critic and the rollout holds no privileged record"
             )
-        names.append(name)
+        width = len(STATE_COLUMNS if record == "state" else PRIVILEGED_COLUMNS)
+        if store.data["privileged"].shape[-1] != width:
+            raise ValueError(
+                f"the policy's {record} critic reads {width} columns, the rollout's privileged "
+                f"record has {store.data['privileged'].shape[-1]}"
+            )
+        names.append("privileged")
+    if policy.config.opponent_win_rate_critic:
+        if "opponent_win_rate" not in store.data:
+            raise ValueError(
+                "the policy has the opponent_win_rate_critic option and the rollout holds no "
+                "opponent_win_rate record"
+            )
+        names.append("opponent_win_rate")
     return tuple(names)
 
 
@@ -722,9 +734,11 @@ def update(
     cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
     the rows whose bullet could not report a miss, store.unresolved_rows). With
     policy.config.privileged_critic the store's privileged record is read with every
-    micro-batch and the value term includes the privileged encoder's; likewise the
-    per-view opponent_win_rate record with policy.config.opponent_win_rate_critic
-    (critic_input_names; a store without the record raises ValueError).
+    micro-batch and the value term includes the privileged encoder's; with
+    policy.config.state_critic the record is the state critic's and the value term is the
+    state critic's alone, so no value gradient reaches the trunk; likewise the per-view
+    opponent_win_rate record with policy.config.opponent_win_rate_critic (critic_input_names;
+    a store without the record raises ValueError).
 
     A minibatch is a random set of views (one seat's whole segment each), run as
     micro-batches of config.micro_batch_views views through Policy.sequence from the stored
