@@ -12,7 +12,7 @@ from lean.learn import RolloutStore, collect, make_optimiser, update
 from lean.learn import rollout as rollout_module
 from lean.learn.returns import value_support
 from lean.learn.tests.setting import small
-from lean.learn.training import TARGET_NAMES, minibatch_values, privileged_input
+from lean.learn.training import TARGET_NAMES, critic_inputs, minibatch_values
 from lean.model.state_critic import STATE_COLUMNS, state_critic_record
 
 TICKS = 8
@@ -64,7 +64,7 @@ def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
             batch["reset"],
             offset,
             support,
-            **privileged_input(batch),
+            **critic_inputs(batch),
         )
     own = observation.own
     assert own.any()

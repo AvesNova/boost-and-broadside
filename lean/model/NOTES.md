@@ -215,7 +215,7 @@ earlier checkpoints load.
 (`state_critic.py`, `StateCritic`) instead of the trunk's value head, so the value loss trains
 that network alone and no value gradient reaches the trunk (the trunk's value head stays in
 the model, unused and untrained, so checkpoints keep their layout). An alternative to
-`privileged_critic` (both on raises ValueError). The critic serves the run's own team size
+`privileged_critic` and to `opponent_win_rate_critic` (either with it on raises ValueError). The critic serves the run's own team size
 only: fixed-size input, no pooling.
 
 - **Record, per seat and tick:** `state_critic_record(state, seat_environment, seat_team)`
@@ -280,6 +280,23 @@ only: fixed-size input, no pooling.
   record against the game, fog on; a fit under bf16 autocast to explained variance > 0.3 in
   60 Adam steps; slow: fullgraph static-shape compile under bf16 equals eager);
   test_model's masked-field test with the option; `lean/learn/tests/test_state_critic.py`.
+
+## Opponent-win-rate critic (branch opponent-critic; off by default, an experiment arm)
+
+`ModelConfig.opponent_win_rate_critic`: the value head also reads one number per seat, the
+league's estimate of the live policy's probability of winning against that game's opponent
+(lean.learn's rollout supplies it: 0.5 in self-play). `opponent.py`: `win_rate_logit` gives
+logit(clamp(p, 0.01, 0.99)); `OpponentWinRateEncoder` is one Linear(1, width) (256
+parameters), weight and bias zero at the start, its output added to every ship token of the
+seat, exactly where the privileged term goes: the value head reads the tokens plus both
+terms (each when its option is on); the policy head and the auxiliary heads read the tokens
+alone. `privileged_stop_gradient` detaches the tokens for both terms.
+
+`step` takes `opponent_win_rate` (E,), `sequence` (T, E), as probabilities. Without it they
+raise ValueError unless `acting_only=True` (the Stepper, the league's networks, the
+evaluation runner), as for the privileged record. Off, the policy has no encoder and its state
+dict is unchanged; a checkpoint written before the field existed loads with it False.
+Tests: `tests/test_opponent.py`.
 
 ## Next-state horizons (llm-options-46, off by default)
 

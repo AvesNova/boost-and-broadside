@@ -173,8 +173,9 @@ class LearnConfig:
     # The seen head (queue item 27, author 2026-11-29; lean.model.policy SEEN_RATE): nats per
     # own living row (PROVISIONAL, as hit).
     seen_coefficient: float = 0.05
-    # A warning when an epoch's mean approximate KL to the collecting policy exceeds this
-    # (a monitor: no early stop, docs/rewrite/literature-recipe-1.md section 3).
+    # A warning in RL when an epoch's mean approximate KL to the collecting policy exceeds
+    # this (a monitor: no early stop; not printed in BC, whose updates move the policy toward
+    # the teacher; the metric is logged in both stages).
     kl_warning: float = 0.02
     # The gradient decomposition (lean.learn.gradients: each loss term's share of the step,
     # cosines, coherence) on every this many updates of a stage (from its first), one

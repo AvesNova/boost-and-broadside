@@ -33,6 +33,7 @@ from lean.model.agent import (
     seat_view,
     select_environments,
 )
+from lean.model.opponent import SELF_PLAY_WIN_RATE
 from lean.model.policy import MOTION_BEFORE, motion_after, motion_before, next_state_change
 from lean.model.privileged import privileged_record
 from lean.model.state_critic import state_critic_record
@@ -72,7 +73,9 @@ class Decision(NamedTuple):
     critic's support `value_centres` (LEVELS, BINS), the policy's new carry `policy_carry`, and
     the scripted agent's move for every ship (`scripted`). `privileged` (S, N, columns): the
     critic's record the value was computed with (ModelConfig.critic_record: the privileged
-    critic's PRIVILEGED_COLUMNS or the state critic's STATE_COLUMNS), None with both off."""
+    critic's PRIVILEGED_COLUMNS or the state critic's STATE_COLUMNS), None with both off.
+    `opponent_win_rate` (S,): the opponent-win-rate critic's input the value was computed
+    with (seat_win_rates), None with the option off."""
 
     views: tuple[Obs, Obs]
     observation: Obs
@@ -85,6 +88,7 @@ class Decision(NamedTuple):
     scripted_rows: dict | None
     teacher_row: Tensor
     privileged: Tensor | None = None
+    opponent_win_rate: Tensor | None = None
 
 
 @dataclass
@@ -154,6 +158,10 @@ class CollectCarry:
     # r < E the environment r as the segment started, E + k the segment's deal k.
     deal_row: Tensor
     next_episodes: NextEpisodes | None = None  # drawn by collect at each segment's start
+    # (members,) the league's win rates (League.win_rates) as the segment started, the
+    # opponent-win-rate critic's table (seat_win_rates); set by collect at each segment's start
+    # with ModelConfig.opponent_win_rate_critic, else None.
+    win_rate_table: Tensor | None = None
 
 
 @dataclass
@@ -204,6 +212,8 @@ class Rollout:
     privileged: (T, S, N, columns) the critic's record on that tick's state
     (ModelConfig.critic_record: lean.model.privileged.privileged_record, or
     lean.model.state_critic.state_critic_record for the state critic); None with both off.
+    opponent_win_rate: (T, S) float32, the opponent-win-rate critic's input on that tick
+    (seat_win_rates); None with the option off (ModelConfig.opponent_win_rate_critic).
     bootstrap_value: (S, N, LEVELS) value after the last tick, zero outside `own` except on
     fallen ships' team-wide levels (returns.fallen_team_values).
     value_centres: (LEVELS, BINS) the critic's support the values were decoded with.
@@ -242,11 +252,8 @@ class Rollout:
     carry: CollectCarry
     # (lean.learn.diagnostics.GAME_WIDTH,) the segment's game statistics (tick_game_sums).
     game_sums: Tensor | None = None
-    # (2,) long on the device: the segment's agent steps, [learner, simulated]: the ships alive
-    # at each tick's start that the live policy's seats train on (`observation.own`, summed over
-    # the seats), and all ships alive in the games (both teams, each counted once).
-    agent_steps: Tensor | None = None
     privileged: Tensor | None = None
+    opponent_win_rate: Tensor | None = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
     TICK_FIELDS = (
@@ -265,6 +272,7 @@ class Rollout:
         "fallen",
         "deal_row",
         "privileged",
+        "opponent_win_rate",
     )
 
 
@@ -746,6 +754,7 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
         ledger=clear_ledger(carry.ledger, done),
         deal_row=torch.where(done, envs + index, carry.deal_row),
         next_episodes=dataclasses.replace(pool, taken=pool.taken + done.sum()),
+        win_rate_table=carry.win_rate_table,
     )
     return state, carry
 
@@ -791,13 +800,21 @@ def _policy_chunk(
     offset: Tensor,
     reset: Tensor | None,
     privileged: Tensor | None = None,
+    opponent_win_rate: Tensor | None = None,
 ):
     """One chunk of chunked_step: Policy.step on a chunk's rows (a nested compile region,
     decorated here, outside any traced code)."""
-    return policy.step(Obs(*fields), carry, offset, reset, privileged)
+    return policy.step(
+        Obs(*fields), carry, offset, reset, privileged, opponent_win_rate=opponent_win_rate
+    )
 
 
-def chunked_step(policy, chunks: int, privileged: Tensor | None = None):
+def chunked_step(
+    policy,
+    chunks: int,
+    privileged: Tensor | None = None,
+    opponent_win_rate: Tensor | None = None,
+):
     """`policy`'s step (Policy.step: (view, carry, offset, reset) -> (logits, value_logits,
     carry), rows on dimension 0 of the view and 1 of the carry) run over `chunks` equal row
     chunks (the last shorter when they do not divide) and the outputs joined: rows are
@@ -807,12 +824,13 @@ def chunked_step(policy, chunks: int, privileged: Tensor | None = None):
     once and called per chunk, so the compile does not grow with the chunks. Under a dynamic
     compile the caller makes one call (act: compile_shapes "dynamic"): Dynamo (PyTorch 2.15)
     cannot trace the region with unspecialised sizes and numbers ("Freevar has no source").
-    `privileged` (rows, N, PRIVILEGED_COLUMNS) or None: Policy.step's, chunked with the rows."""
+    `privileged` (rows, N, PRIVILEGED_COLUMNS) and `opponent_win_rate` (rows,), each or None:
+    Policy.step's, chunked with the rows."""
     if chunks <= 1:
-        if privileged is None:
+        if privileged is None and opponent_win_rate is None:
             return policy.step
         return lambda view, carry, offset, reset=None: policy.step(
-            view, carry, offset, reset, privileged
+            view, carry, offset, reset, privileged, opponent_win_rate=opponent_win_rate
         )
 
     def forward(view, carry: Tensor, offset: Tensor, reset: Tensor | None = None):
@@ -830,12 +848,35 @@ def chunked_step(policy, chunks: int, privileged: Tensor | None = None):
                     offset[part],
                     None if reset is None else reset[part],
                     None if privileged is None else privileged[part],
+                    None if opponent_win_rate is None else opponent_win_rate[part],
                 )
             )
         logits, value_logits, carries = zip(*parts, strict=True)
         return torch.cat(logits), torch.cat(value_logits), torch.cat(carries, 1)
 
     return forward
+
+
+def win_rate_table(opponent: Opponent, device) -> Tensor:
+    """(members,) float32: the league's win rates as they stand (League.win_rates, a copy:
+    the tallies move during the segment), or a single SELF_PLAY_WIN_RATE without a league (its
+    games are not tallied). The opponent-win-rate critic's table for one segment."""
+    if opponent.league is None:
+        return torch.full((1,), SELF_PLAY_WIN_RATE, device=device)
+    return opponent.league.win_rates().float().clone()
+
+
+def seat_win_rates(carry: CollectCarry, self_play: int) -> Tensor:
+    """(S,) float32, each seat's opponent-win-rate input (lean.model.opponent): the seats of
+    the self-play environments (both teams, `seats`' order) SELF_PLAY_WIN_RATE; a league
+    environment's seat its member's rate in carry.win_rate_table (as the segment started), a
+    RETIRED member's SELF_PLAY_WIN_RATE. Device only, no host read."""
+    table = carry.win_rate_table
+    member = carry.member
+    league_rate = table.index_select(0, member.clamp(min=0, max=table.shape[0] - 1))
+    league_rate = torch.where(member >= 0, league_rate, SELF_PLAY_WIN_RATE)
+    even = table.new_full((self_play,), SELF_PLAY_WIN_RATE)
+    return torch.cat([even, league_rate, even])
 
 
 def act(
@@ -855,7 +896,9 @@ def act(
     critic's support on the device, else built here. With policy.config.privileged_critic the
     seats' privileged record is built from `state` and the value includes its term; with
     policy.config.state_critic the seats' state_critic_record is built (as `privileged`) and
-    the value is the state critic's; otherwise nothing of either runs."""
+    the value is the state critic's; otherwise nothing of either runs. With
+    policy.config.opponent_win_rate_critic each seat's win rate (seat_win_rates) is read from
+    carry.win_rate_table and the value includes its term."""
     envs = state.exists.shape[0]
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
@@ -867,11 +910,15 @@ def act(
         privileged = privileged_record(state, seat_environment, seat_team)
     elif policy.config.critic_record == "state":
         privileged = state_critic_record(state, seat_environment, seat_team)
+    opponent_win_rate = None
+    if policy.config.opponent_win_rate_critic:
+        opponent_win_rate = seat_win_rates(carry, self_play)
     step = agent_step(
         chunked_step(
             policy,
             config.policy_step_chunks if config.compile_shapes == "static" else 1,
             privileged,
+            opponent_win_rate,
         ),
         config.bf16,
         observation,
@@ -897,6 +944,7 @@ def act(
         scripted_rows=scripted_rows(opponent, state, carry),
         teacher_row=seat_environment * 2 + seat_team,
         privileged=privileged,
+        opponent_win_rate=opponent_win_rate,
     )
 
 
@@ -1031,7 +1079,9 @@ def collect(
     teacher's record on every seat (the BC target; without `teacher` Rollout.teacher is None:
     RL once the teacher term is off, lean.train). With policy.config.critic_record each
     tick's record is kept too (Rollout.privileged); otherwise none is built or
-    stored. Finished environments are re-dealt at
+    stored. With policy.config.opponent_win_rate_critic the league's win rates are copied at
+    the segment's start (CollectCarry.win_rate_table) and each tick's per-seat rate is kept
+    (Rollout.opponent_win_rate). Finished environments are re-dealt at
     once from deals drawn together at the segment's start (NextEpisodes: team sizes, the
     game's deal, personas, learner team, position offset) with a league member drawn as they
     finish, their carries treated as zero by the next step (`reset`); league games that end
@@ -1080,6 +1130,9 @@ def collect(
             device,
         ),
         deal_row=torch.arange(envs, device=device),
+        win_rate_table=(
+            win_rate_table(opponent, device) if policy.config.opponent_win_rate_critic else None
+        ),
     )
     table = deal_table(game_config, state, carry)
     support = value_support(config, policy.config.value_bins, device)
@@ -1089,7 +1142,6 @@ def collect(
     records = {}
     hit_outcomes = []  # each tick's hit_outcomes_by_age, assembled at the segment's end
     game_sums = []  # each tick's tick_game_sums, summed at the segment's end
-    agent_steps = []  # each tick's [learner, simulated] ship counts, summed at the segment's end
     seat_environment, _ = seats(carry.learner_team, self_play)
     horizon_targets = None
     if policy.config.longer_horizons:
@@ -1099,9 +1151,6 @@ def collect(
 
     for index in range(ticks):
         decision = act_part(config, game_config, policy, opponent, state, carry, generator, support)
-        agent_steps.append(
-            torch.stack([decision.observation.own.sum(), (state.alive & state.exists).sum()])
-        )
         deal_row = carry.deal_row.index_select(0, seat_environment)
         scripted_action, teacher_record = scripted_moves(
             config, opponent, state, carry, decision, teacher, generator, scripted_call
@@ -1143,6 +1192,8 @@ def collect(
             tick_records["teacher"] = teacher_record
         if decision.privileged is not None:
             tick_records["privileged"] = decision.privileged
+        if decision.opponent_win_rate is not None:
+            tick_records["opponent_win_rate"] = decision.opponent_win_rate
         if store is not None:
             store.write_tick(segment, index, tick_records)
         else:
@@ -1202,5 +1253,4 @@ def collect(
         state=state,
         carry=carry,
         game_sums=torch.stack(game_sums).sum(0),
-        agent_steps=torch.stack(agent_steps).sum(0),
     )
