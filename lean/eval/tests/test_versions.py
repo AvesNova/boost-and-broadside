@@ -1,13 +1,14 @@
 import json
 import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 import lean.eval.versions as versions
 from lean import game
 from lean.eval import NetworkAgent, ScriptedAgent, Store
-from lean.eval.migrate import migrate
+from lean.eval.migrate import alias, identities, migrate
 from lean.eval.store import conditions_of, short_hash
 
 GAME = game.GameConfig()
@@ -184,3 +185,99 @@ def test_scripted_and_random_ids_do_not_hold_a_version():
 @pytest.mark.parametrize("kind", versions.KINDS)
 def test_numbers_are_positive_integers(kind):
     assert isinstance(versions.numbers()[kind], int) and versions.numbers()[kind] >= 1
+
+
+ALIASES = ["4325a5960d35", "4f63cd103068"]
+
+
+def make_aliased_store(tmp_path):
+    """One checkpoint under two older inference hashes and version 1, and a scripted agent."""
+    checkpoint = tmp_path / "a.pt"
+    checkpoint.write_bytes(b"weights")
+    store = Store(tmp_path / "aliased.sqlite")
+    network = NetworkAgent(str(checkpoint), "ema")
+    scripted = ScriptedAgent.of()
+    store.add_agent(scripted)
+    store.add_agent(network)
+    file_hash = store_file_hash(checkpoint)
+    older = {}
+    with store.connection:
+        for hash_ in ALIASES:
+            older[hash_] = short_hash("network", file_hash, "ema", hash_)
+            store.connection.execute(
+                "INSERT INTO agents VALUES (?, 'network', ?)",
+                (older[hash_], json.dumps({**network.description(), "inference_version": hash_})),
+            )
+    store.add_games(older[ALIASES[0]], scripted.id, "c", [0, 1], [0, 1], [10, 12])
+    store.add_games(scripted.id, older[ALIASES[1]], "c", [0], [2], [9])
+    store.add_games(network.id, scripted.id, "c", [0, 1, 0], [0, 0, 1], [8, 9, 7])
+    return network, scripted, older
+
+
+def test_alias_merges_the_identities_of_one_checkpoint_and_keeps_every_game(tmp_path):
+    network, scripted, older = make_aliased_store(tmp_path)
+    path = tmp_path / "aliased.sqlite"
+    connection = sqlite3.connect(path)
+    before = connection.execute("SELECT * FROM games ORDER BY rowid").fetchall()
+    dry = alias(path, ALIASES)
+    assert dry == {
+        "agents_rewritten": 0,
+        "agents_merged": 2,
+        "games_repointed": 3,
+        "games_before": 6,
+        "games_after": 6,
+    }
+    assert connection.execute("SELECT * FROM games ORDER BY rowid").fetchall() == before
+    assert connection.execute("SELECT COUNT(*) FROM agents").fetchone() == (4,)
+    assert alias(path, ALIASES, apply=True) == dry
+    connection = sqlite3.connect(path)
+    assert {row[0] for row in connection.execute("SELECT id FROM agents")} == {
+        network.id,
+        scripted.id,
+    }
+    assert connection.execute("SELECT COUNT(*) FROM games").fetchone() == (6,)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM games WHERE agent_a NOT IN (SELECT id FROM agents)"
+        " OR agent_b NOT IN (SELECT id FROM agents)"
+    ).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM games WHERE agent_a = ? OR agent_b = ?", (network.id, network.id)
+    ).fetchone() == (6,)
+    again = alias(path, ALIASES, apply=True)
+    assert again["agents_rewritten"] == again["agents_merged"] == again["games_repointed"] == 0
+    assert again["games_after"] == 6
+
+
+def test_alias_renames_an_identity_with_no_version_1_agent(tmp_path):
+    network, scripted, older = make_aliased_store(tmp_path)
+    path = tmp_path / "aliased.sqlite"
+    connection = sqlite3.connect(path)
+    with connection:
+        connection.execute("DELETE FROM agents WHERE id = ?", (network.id,))
+    result = alias(path, ALIASES, apply=True)
+    assert result["agents_rewritten"] == 1 and result["agents_merged"] == 1
+    connection = sqlite3.connect(path)
+    description = json.loads(
+        connection.execute("SELECT description FROM agents WHERE id = ?", (network.id,)).fetchone()[
+            0
+        ]
+    )
+    assert description["inference_version"] == versions.INFERENCE_VERSION
+    assert connection.execute("SELECT COUNT(*) FROM games").fetchone() == (6,)
+    assert [row["games"] for row in identities(path)] == [6]
+
+
+REAL_COPY = Path(__file__).resolve().parents[3] / ".tmp" / "pristine" / "store-1v1.sqlite"
+
+
+@pytest.mark.skipif(not REAL_COPY.exists(), reason="no copy of the real 1v1 store")
+def test_alias_on_a_copy_of_the_real_1v1_store(tmp_path):
+    """The numbers are those of the copy taken 2026-12-04 (26896 games)."""
+    path = tmp_path / "store.sqlite"
+    shutil.copy(REAL_COPY, path)
+    dry = alias(path, ALIASES)
+    assert dry["games_before"] == dry["games_after"] == 26896
+    assert (dry["agents_rewritten"], dry["agents_merged"], dry["games_repointed"]) == (5, 13, 14000)
+    assert alias(path, ALIASES, apply=True) == dry
+    assert sqlite3.connect(path).execute("SELECT COUNT(*) FROM games").fetchone() == (26896,)
+    assert alias(path, ALIASES)["agents_rewritten"] == 0

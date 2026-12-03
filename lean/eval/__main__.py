@@ -10,7 +10,8 @@
         [--budget N] [--out DIR]
     python -m lean.eval ratio STORE AGENT AGENT
     python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
-    python -m lean.eval migrate STORE [--apply]
+    python -m lean.eval migrate STORE [--alias HASH ...] [--apply]
+    python -m lean.eval identities STORE
 
 AGENT: `yardstick` (the scripted agent's defaults), `scripted:FILE.json` (a JSON object of
 parameter rows, the rest at their defaults), `net:CHECKPOINT[:live|ema|uniform]` (ema by
@@ -31,7 +32,9 @@ A against B (the crossover's matches among them) and prints the break-even ratio
 per ship of A) with its 95% interval.
 `versions` shows the version numbers that tell stored games apart (lean/eval/versions.py) or
 records a change to them; `migrate` rewrites a store's ids from the earlier hash-derived ones
-to them (dry run unless --apply). See lean/eval/VERSIONS.md.
+to them (dry run unless --apply; with --alias HASH, the network agents of that inference hash
+become version 1 and their games are kept and re-pointed); `identities` lists each checkpoint's
+identities in a store with their games. See lean/eval/VERSIONS.md.
 """
 
 import argparse
@@ -112,6 +115,10 @@ def main() -> None:
         from lean.eval import migrate
 
         return migrate.main(sys.argv[2:])
+    if sys.argv[1:2] == ["identities"]:
+        from lean.eval import migrate
+
+        return migrate.identities_main(sys.argv[2:])
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

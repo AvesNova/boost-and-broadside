@@ -117,6 +117,12 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   hash-derived ids (agents, conditions, the games that name them, the version column) to
   version 1, only for rows whose id equals the old formula at this tree's current hashes; other
   rows and scripted agents (whose ids held no version) are untouched. Dry run by default.
+- `migrate STORE --alias HASH [--alias HASH ...] [--apply]`: the inference hashes given are
+  acknowledged equivalent to version 1 (VERSIONS.md). Their network agents take the version-1
+  id (from the description's file hash and weights; no checkpoint file needed), merge into an
+  existing version-1 agent when there is one, and every game is kept and re-pointed (the games
+  count is checked unchanged before the commit). Idempotent. `identities STORE` lists, per
+  checkpoint file, its agent ids, inference_version and game counts (read-only).
 - A pairing is read in both orientations; A's games as team 0 are kept at half of the total.
   With unequal sizes the other orientation is stored under the mirrored conditions (A on 4
   ships against B on 8 is B on 8 against A on 4): `counts`, `elo` (`pairing_totals`) and
