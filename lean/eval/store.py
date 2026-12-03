@@ -2,15 +2,18 @@
 streams of the scripted search.
 
 - agents: id (a short hash of the agent's identity: a scripted agent's full parameter vector
-  with the rows' names; a network's checkpoint file hash, which weights and the inference
-  version), kind, and the vector or the path as JSON. The inference version is a hash of the
-  source a network acts through: lean/model (the model and lean.model.agent's step) and
-  lean/eval/runner.py.
-- conditions: id (a short hash of the game config, the seats' team sizes and the game
-  version), the version, and the conditions as JSON. The game version is a hash of the
-  source that decides a game: lean/game (the card, derived by tuning.py, and the config's
-  defaults are there), lean/scripted and lean/contract.py. A change in either
-  version starts new agents or conditions, so old games are kept but not mixed in.
+  with the rows' names; a network's checkpoint file hash, which weights and INFERENCE_VERSION),
+  kind, and the vector or the path as JSON.
+- conditions: id (a short hash of the game config, the seats' team sizes and GAME_VERSION), the
+  version (that number) and the conditions as JSON.
+  INFERENCE_VERSION and GAME_VERSION are integers in lean/eval/versions.py, raised by hand: the
+  first when how a network acts changes (lean/model, lean/eval/runner.py), the second when what
+  decides a game changes (lean/game, lean/scripted, lean/contract.py). Games under another
+  number are kept but not mixed in. A quick test compares the current source hashes with the
+  ones recorded next to the numbers and fails on a difference: `python -m lean.eval versions
+  --bump inference|game --reason TEXT` (behaviour changed) or `versions --acknowledge --reason
+  TEXT` (no behaviour change) records the hash and appends the line to lean/eval/VERSIONS.md.
+  lean.eval.migrate rewrites a store made under the earlier hash-derived ids to these numbers.
 - games: agent A, agent B, the team A played, conditions, result (0 A won, 1 B won, 2 a
   draw), length in ticks, the margin (seat A's surviving-ship fraction minus seat B's at the
   end; NULL for games stored before it), and each seat's style (lean.eval.style.MEASURES,
@@ -34,6 +37,7 @@ from pathlib import Path
 import torch
 
 from lean.eval.style import MEASURES
+from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 from lean.scripted import PARAMETERS, ScriptedConfig
 from lean.scripted.parameters import from_vector, vector
 
@@ -113,40 +117,6 @@ def short_hash(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def game_files() -> list[Path]:
-    """The source that decides a game: lean/game (with tuning.py, which derives the card),
-    lean/scripted (not their tests) and lean/contract.py."""
-    return sorted(
-        [*(LEAN / "game").glob("*.py"), *(LEAN / "scripted").glob("*.py"), LEAN / "contract.py"]
-    )
-
-
-def inference_files() -> list[Path]:
-    """The source a network agent acts through besides the game: lean/model (not its tests)
-    and the runner."""
-    return sorted([*(LEAN / "model").glob("*.py"), LEAN / "eval" / "runner.py"])
-
-
-def source_hash(files) -> str:
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(str(path.relative_to(LEAN)).encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:12]
-
-
-@functools.cache
-def game_version() -> str:
-    """A hash of game_files()."""
-    return source_hash(game_files())
-
-
-@functools.cache
-def inference_version() -> str:
-    """A hash of inference_files(): part of a network agent's id."""
-    return source_hash(inference_files())
-
-
 @dataclass(frozen=True)
 class ScriptedAgent:
     """A scripted agent by its full parameter vector (lean.scripted.parameters.vector)."""
@@ -190,14 +160,14 @@ class NetworkAgent:
 
     @property
     def id(self) -> str:
-        return short_hash("network", file_hash(self.checkpoint), self.weights, inference_version())
+        return short_hash("network", file_hash(self.checkpoint), self.weights, INFERENCE_VERSION)
 
     def description(self) -> dict:
         return {
             "checkpoint": str(self.checkpoint),
             "weights": self.weights,
             "file_hash": file_hash(self.checkpoint),
-            "inference_version": inference_version(),
+            "inference_version": INFERENCE_VERSION,
         }
 
 
@@ -208,10 +178,9 @@ def file_hash(path) -> str:
 
 def conditions_of(game_config, sizes: tuple[int, int]) -> tuple[str, dict]:
     """(id, description) of the match conditions: the game config, the team sizes of seats A
-    and B, and the game version."""
+    and B, and GAME_VERSION."""
     description = {"game": dataclasses.asdict(game_config), "sizes": [int(sizes[0]), int(sizes[1])]}
-    version = game_version()
-    return short_hash(description, version), description
+    return short_hash(description, GAME_VERSION), description
 
 
 class Store:
@@ -266,7 +235,7 @@ class Store:
         with self.connection:
             self.connection.execute(
                 "INSERT OR IGNORE INTO conditions VALUES (?, ?, ?)",
-                (identity, game_version(), json.dumps(description)),
+                (identity, GAME_VERSION, json.dumps(description)),
             )
         return identity
 
@@ -379,12 +348,12 @@ class Store:
         return rows
 
     def sizes_played(self, game_config) -> list[tuple[int, int]]:
-        """The seats' team sizes of every stored conditions of the game config under the
-        current game version."""
+        """The seats' team sizes of every stored conditions of the game config under
+        GAME_VERSION."""
         game_description = json.loads(json.dumps(dataclasses.asdict(game_config)))
         sizes = []
         for (description,) in self.connection.execute(
-            "SELECT description FROM conditions WHERE version = ?", (game_version(),)
+            "SELECT description FROM conditions WHERE version = ?", (GAME_VERSION,)
         ):
             description = json.loads(description)
             if description["game"] == game_description:

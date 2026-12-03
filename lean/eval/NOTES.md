@@ -41,7 +41,7 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
   share) and the game steps through `lean.game.tick` (shared with the rollout and the
   sandbox). See "Routing".
 - `store.py`: the store (agents, conditions, games, a `counts` view, a `styles` view, Sobol
-  streams), `ScriptedAgent`, `NetworkAgent`, `game_version`.
+  streams), `ScriptedAgent`, `NetworkAgent`; `versions.py` (the version numbers and their guard), `migrate.py`.
 - `style.py`: style counters, summed per slot and seat inside the compiled tick (no host read),
   zeroed at each deal, written to the game's record. Per game and seat (columns `a_...`, `b_...`
   of `games`): ship-minutes; share of time in a turning fight (the ship and its nearest living
@@ -99,11 +99,24 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
 
 ## Identity and reuse
 
-- A scripted agent is its full parameter vector; a network is its checkpoint file's hash and
-  the weights (live, ema, uniform).
-- Conditions: the whole `GameConfig`, the seats' ship counts and the game version (a hash of
-  lean/game, lean/scripted and lean/contract.py). An edit there starts new conditions; old games
-  stay in the file. The model's code is not in the version.
+- A scripted agent is its full parameter vector; a network is its checkpoint file's hash, the
+  weights (live, ema, uniform) and `INFERENCE_VERSION`.
+- Conditions: the whole `GameConfig`, the seats' ship counts and `GAME_VERSION`.
+- The two versions are integers in `versions.py`, raised by hand (not hashes of the source, so a
+  comment or refactor keeps the pool). `INFERENCE_VERSION`: how a network acts (lean/model,
+  lean/eval/runner.py). `GAME_VERSION`: what decides a game (lean/game, lean/scripted,
+  lean/contract.py). Games under another number stay in the file and are not mixed in.
+  `VERSIONS.md` is the changelog (kind, number, commit, reason); version 1 of both is the tree
+  of origin/core at bbdb02f7.
+- The guard: `versions.py` records the source hash next to each number, and
+  `tests/test_versions.py` fails when the current hash differs. Then run
+  `python -m lean.eval versions --bump inference|game --reason TEXT` when behaviour changed
+  (new number, hash recorded, line appended) or `versions --acknowledge --reason TEXT` when it
+  did not (hash recorded, a "no behaviour change" line). `versions` alone shows the state.
+- `python -m lean.eval migrate STORE [--apply]` rewrites a store made under the earlier
+  hash-derived ids (agents, conditions, the games that name them, the version column) to
+  version 1, only for rows whose id equals the old formula at this tree's current hashes; other
+  rows and scripted agents (whose ids held no version) are untouched. Dry run by default.
 - A pairing is read in both orientations; A's games as team 0 are kept at half of the total.
   With unequal sizes the other orientation is stored under the mirrored conditions (A on 4
   ships against B on 8 is B on 8 against A on 4): `counts`, `elo` (`pairing_totals`) and
@@ -112,7 +125,7 @@ then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`,
 ## Shared game counts
 
 Every command reads and writes the same rows: a game is (agent A, agent B, side, conditions),
-the conditions being the game config, the seats' sizes and the game version. `play` and
+the conditions being the game config, the seats' sizes and `GAME_VERSION`. `play` and
 `adaptive` (through `ensure`) write; `report` and `crossover` (through `ensure`, which plays
 only what is missing) read the `counts` view; `elo` reads every pairing under the conditions;
 `styles` reads each agent's games from both seats. So a crossover match (network on 8 against

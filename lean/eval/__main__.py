@@ -9,6 +9,8 @@
     python -m lean.eval ladder STORE AGENT [AGENT ...] [--sizes 1 4 16 64] [--target-elo 30]
         [--budget N] [--out DIR]
     python -m lean.eval ratio STORE AGENT AGENT
+    python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
+    python -m lean.eval migrate STORE [--apply]
 
 AGENT: `yardstick` (the scripted agent's defaults), `scripted:FILE.json` (a JSON object of
 parameter rows, the rest at their defaults), `net:CHECKPOINT[:live|ema|uniform]` (ema by
@@ -27,6 +29,9 @@ and writes DIR/ladder-NvN.csv.
 `ratio` fits A's score against ln(B's ships / A's ships) over every stored size pairing of
 A against B (the crossover's matches among them) and prints the break-even ratio (B's ships
 per ship of A) with its 95% interval.
+`versions` shows the version numbers that tell stored games apart (lean/eval/versions.py) or
+records a change to them; `migrate` rewrites a store's ids from the earlier hash-derived ones
+to them (dry run unless --apply). See lean/eval/VERSIONS.md.
 """
 
 import argparse
@@ -99,6 +104,14 @@ def name_of(agent) -> str:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["versions"]:
+        from lean.eval import versions
+
+        return versions.main(sys.argv[2:])
+    if sys.argv[1:2] == ["migrate"]:
+        from lean.eval import migrate
+
+        return migrate.main(sys.argv[2:])
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
