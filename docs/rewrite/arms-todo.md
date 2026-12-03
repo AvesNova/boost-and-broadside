@@ -221,3 +221,5 @@ Updated 2026-11-15 10:30; the conversation behind it is in [briefing.md](briefin
 - Self-play: train both sides, or one side with more environments and "latest" as a league member at a fixed share.
 - Clipping against DPPO (before the learning-rate arm).
 - The rest of the numbered list in [ideas.md](ideas.md), with the comments from 2026-11-14.
+
+- **Evaluator loads only the weights it uses (proposed 2026-12-03, not started):** the evaluator builds the whole `Policy` from the checkpoint's model config and loads all weights strictly (`lean/eval/evaluator.py`, `load_state_dict`), so a checkpoint with critic components absent from the running code (the ego-frame state critic on core) fails to load although acting never uses the critic. Load the acting weights only and ignore the critic's, so new critic variants (including the opponent-embedding head) cannot break ratings. Needs the author's go-ahead.
