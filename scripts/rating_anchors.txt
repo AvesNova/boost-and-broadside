@@ -1,0 +1,8 @@
+# Fixed anchor networks of every rating round (see docs/rewrite/rating-rounds.md).
+# One checkpoint per line, relative to data/runs (or absolute); text after "#" is the reason.
+# rate.sh adds the yardstick and the four arm7b rungs itself, so they are not listed here.
+# Numbers are from the 2026-12-04 roster tables (rating +- error, games) at 1v1 / 4v4 / 16v16,
+# and the out-B4AR4C table at 64v64.
+sc-full-s0-2026-12-02/rl.pt  # weak end: 1396+-12 (1968) / 1340+-13 (2024) / 1392+-14 (2512) / 1358+-17 (6200)
+ns010-s2-2026-12-02/rl.pt  # middle: 1713+-11 (2888) / 1926+-14 (2624) / 2084+-19 (1888) / 2310+-42 (6264)
+oppcritic-s0-2026-12-02/rl.pt  # upper middle: 1716+-11 (3064) / 1949+-13 (2760) / 2306+-19 (2240) / 2738+-47 (856)
