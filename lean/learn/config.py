@@ -307,6 +307,9 @@ class LearnConfig:
     team_size_minimum: int = 4
     team_size_maximum: int = 4
     equal_teams: bool = True
+    # The share of environments dealt at team_size_maximum on both teams (drawn per deal from
+    # the generator); the rest follow the range and equal_teams. 0 draws every environment so.
+    fixed_size_share: float = 0.0
     # The scripted agent's personas, drawn per ship at every deal (lean.scripted.personas):
     # the spread of the persona box around the yardstick; 0 plays the yardstick itself.
     persona_spread: float = 0.0

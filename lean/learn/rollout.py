@@ -354,8 +354,11 @@ def generator_device(generator):
 
 def draw_team_sizes(config: LearnConfig, envs: int, generator, device=None) -> Tensor:
     """Ships per team, (E, 2) long, uniform over the configured range; the two teams of
-    an environment are equal when `equal_teams`, else drawn independently. `device`
-    defaults to the generator's."""
+    an environment are equal when `equal_teams`, else drawn independently; each environment
+    is instead at team_size_maximum on both teams with probability `fixed_size_share`.
+    `device` defaults to the generator's."""
+    if not 0.0 <= config.fixed_size_share <= 1.0:
+        raise ValueError(f"fixed_size_share is {config.fixed_size_share}, not in [0, 1]")
     span = config.team_size_maximum - config.team_size_minimum + 1
     device = generator_device(generator) if device is None else device
     sizes = config.team_size_minimum + torch.randint(
@@ -363,6 +366,9 @@ def draw_team_sizes(config: LearnConfig, envs: int, generator, device=None) -> T
     )
     if config.equal_teams:
         sizes[:, 1] = sizes[:, 0]
+    if config.fixed_size_share > 0.0:
+        fixed = torch.rand(envs, **random_keywords(generator, device)) < config.fixed_size_share
+        sizes = torch.where(fixed[:, None], config.team_size_maximum, sizes)
     return sizes
 
 
