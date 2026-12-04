@@ -33,6 +33,7 @@ RUNG_NAMES = (
     "rl_000030408704.pt",
     "rl_000060817408.pt",
 )
+YARDSTICK_RATING = 1000.0
 RUNG_DIRECTORY = "arm7b-newgame-2026-11-30/checkpoints"
 
 
@@ -88,12 +89,33 @@ def strongest_not_in(table, excluded, count):
     return chosen
 
 
-def choose_members(new, anchors, table, top, cap, rungs=frozenset()):
-    """The ordered member list: new networks, anchors, then the strongest of the table.
+def spread_picks(table, excluded, count, floor=YARDSTICK_RATING):
+    """The strongest network not in `excluded`, then nets nearest to evenly spaced ratings.
 
-    Networks already in the set, and the rungs rate.sh adds itself, are never picked again.
-    The top-K shrinks so the list never exceeds `cap`; new networks plus anchors above the cap
-    is an error.
+    The targets divide the span from the strongest rating down to the yardstick rating into
+    `count` equal steps, so `count` picks cover the range from the best towards the worst.
+    """
+    candidates = [(path, rating) for path, rating in table if path not in excluded]
+    if count <= 0 or not candidates:
+        return []
+    chosen = [candidates[0]]
+    best = candidates[0][1]
+    for step in range(1, count):
+        target = best - step * (best - floor) / count
+        remaining = [item for item in candidates if item not in chosen]
+        if not remaining:
+            break
+        chosen.append(min(remaining, key=lambda item: abs(item[1] - target)))
+    return [path for path, _ in chosen]
+
+
+def choose_members(new, anchors, table, top, cap, rungs=frozenset(), mode="spread"):
+    """The ordered member list: new networks, anchors, then the table picks.
+
+    Mode "spread" picks the strongest network and evenly spaced ones below it down to the
+    yardstick rating; mode "strongest" picks the `top` strongest. Networks already in the set,
+    and the rungs rate.sh adds itself, are never picked again. The picks shrink so the list
+    never exceeds `cap`; new networks plus anchors above the cap is an error.
     """
     fixed = []
     for path in [*new, *anchors]:
@@ -102,7 +124,10 @@ def choose_members(new, anchors, table, top, cap, rungs=frozenset()):
     if len(fixed) > cap:
         raise ValueError(f"{len(fixed)} new networks and anchors exceed the cap of {cap}")
     count = min(top, cap - len(fixed))
-    return fixed + strongest_not_in(table, set(fixed) | set(rungs), count)
+    excluded = set(fixed) | set(rungs)
+    if mode == "strongest":
+        return fixed + strongest_not_in(table, excluded, count)
+    return fixed + spread_picks(table, excluded, count)
 
 
 def table_file(size, tables_dir, ratings=RATINGS):
@@ -139,6 +164,12 @@ def main(argv=None):
     parser.add_argument("--new", nargs="+", required=True, help="checkpoints under test")
     parser.add_argument("--sizes", default="1 4 16 64", help='team sizes, e.g. "1 4 16 64"')
     parser.add_argument("--top", type=int, default=5, help="strongest table networks per size")
+    parser.add_argument(
+        "--top-mode",
+        choices=("spread", "strongest"),
+        default="spread",
+        help="spread: the best plus evenly spaced ratings down to the yardstick",
+    )
     parser.add_argument("--cap", type=int, default=12, help="members per call (excluding rungs)")
     parser.add_argument("--anchors", default=str(DEFAULT_ANCHORS))
     parser.add_argument("--tables-dir", default=str(DEFAULT_TABLES))
@@ -160,12 +191,17 @@ def main(argv=None):
     for size in sizes:
         tables_used[size] = table_file(size, args.tables_dir)
         table = read_table(tables_used[size])
-        members_by_size[size] = choose_members(new, anchors, table, args.top, args.cap, rungs)
+        members_by_size[size] = choose_members(
+            new, anchors, table, args.top, args.cap, rungs, args.top_mode
+        )
     commands = build_commands(round_name, members_by_size)
 
     for size in sizes:
         count = len(members_by_size[size])
         print(f"== size {size}v{size}: {count} members, table {tables_used[size]}")
+        best = read_table(tables_used[size])[0]
+        print(f"  best of table: {best[0]} ({best[1]:.0f}); worst: scripted yardstick (1000)")
+        print("  rate.sh adds the yardstick and the four arm7b rungs")
         for path in members_by_size[size]:
             role = "new" if path in new else "anchor" if path in anchors else "top"
             print(f"  {role:6s} {path}")

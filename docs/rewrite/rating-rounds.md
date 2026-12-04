@@ -18,8 +18,14 @@ Per team size, one `data/ratings/rate.sh` call with these members:
 1. the new networks under test;
 2. the fixed anchors (`scripts/rating_anchors.txt`: weak, middle and upper-middle, all with low
    error and thousands of games at 1v1, 4v4, 16v16 and 64v64);
-3. the K (default 5) strongest networks of the latest full table at that size, chosen once when the
-   round starts. A network already in the set, or one of the rungs, is never picked twice.
+3. K (default 5) networks of the latest full table at that size, chosen once when the
+   round starts: the strongest network of the table (the best) and, below it, nets nearest to
+   evenly spaced ratings down to the yardstick rating, so the set spans the whole range
+   (`--top-mode strongest` takes the K strongest instead). A network already in the set, or one
+   of the rungs, is never picked twice.
+
+The best of the table and the scripted yardstick (the worst, 1000 Elo, added by `rate.sh`) are
+always in the set, with the rungs, anchors and picks between them.
 
 `rate.sh` adds the yardstick (1000 Elo) and the four arm7b rungs itself. The cap (default 12) counts
 the new networks, anchors and top-K, not the rungs; the top-K shrinks to fit, and new networks plus
