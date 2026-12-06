@@ -18,6 +18,7 @@ import torch
 
 from lean.eval import Store, versions
 from lean.eval.sd_batch import DEFAULT_BUCKETS, SEGMENT, Archive, Worker, checkpoints
+from lean.eval.sd_crossover import CrossoverDraw, crossover_targets, plan_crossover
 from lean.eval.sd_elo import ANCHOR, ANCHOR_ELO, MAX_SHIPS, REFERENCE_SIZE, Fit, Pool
 from lean.eval.sd_sample import COVERAGE_SHARE, Sampler
 from lean.game import GameConfig
@@ -129,16 +130,36 @@ def collect(args, root, game, archive, worker, output):
         while not stop and (args.batches == 0 or count < args.batches):
             before = time.monotonic()
             history = archive.history()
-            sampler = Sampler(fit, agents, pool.counts, history, coverage_share=args.coverage_share)
-            bucket, roster, reason, rates = sampler.choose(
-                args.buckets, args.roster, archive.costs()
-            )
+            costs = archive.costs()
+            seed = args.seed + len(history)
+            plan = None
+            if (
+                args.strategy == "crossover"
+                and fit.usable
+                and agents.keys() <= fit.design.slopes.keys()
+            ):
+                targets = crossover_targets(fit, agents, pool.counts, args.buckets)
+                plan = plan_crossover(targets, args.roster, costs)
+            diagnostics = {}
+            if plan is None:
+                sampler = Sampler(
+                    fit, agents, pool.counts, history, coverage_share=args.coverage_share
+                )
+                bucket, roster, reason, rates = sampler.choose(args.buckets, args.roster, costs)
+                source = sampler.games(bucket, roster, seed)
+            else:
+                bucket, roster, reason, rates = plan.bucket, plan.roster, "crossover_floor", {}
+                source = CrossoverDraw(plan, seed)
+                diagnostics = dict(
+                    crossover_scale=plan.scale,
+                    crossover_coverage=plan.coverage,
+                    crossover_selected_targets=len(plan.targets),
+                )
             envs, cutoff = DEFAULT_BUCKETS[bucket]
             if args.max_envs:
                 envs = min(envs, args.max_envs)
             if args.tick_cutoff is not None:
                 cutoff = args.tick_cutoff
-            source = sampler.games(bucket, roster, args.seed + len(history))
             emit(
                 "batch_selected",
                 bucket=bucket,
@@ -149,6 +170,8 @@ def collect(args, root, game, archive, worker, output):
                 envs=envs,
                 tick_cutoff=cutoff,
                 coverage_share=args.coverage_share,
+                strategy=args.strategy,
+                **diagnostics,
             )
             batch, metrics = worker.play(
                 kind="collect",
@@ -267,6 +290,12 @@ def make_parser():
         if name == "collect":
             command.add_argument("--batches", type=int, default=1, help="0 collects continuously")
             command.add_argument("--roster", type=int, default=8, help="maximum models per batch")
+            command.add_argument(
+                "--strategy",
+                choices=("information", "crossover"),
+                default="information",
+                help="global Fisher information or repeat games per pair and log-scale crossover",
+            )
             command.add_argument(
                 "--coverage-share",
                 type=float,

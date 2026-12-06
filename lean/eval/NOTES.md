@@ -35,6 +35,7 @@ python -m lean.eval sd-elo fit ../data/ratings --output /tmp/sd-elo-fit.json
 python -m lean.eval sd-elo fit ../data/ratings --pair A B --sizes 10 22 \
     --crossover-size 32 --surface --output /tmp/sd-elo-matchup.json
 python -m lean.eval sd-elo collect ../data/ratings --batches 8
+python -m lean.eval sd-elo collect ../data/ratings --strategy crossover --batches 8
 python -m lean.eval sd-elo validate ../data/ratings
 ```
 
@@ -54,6 +55,13 @@ batch costs. Within each roster and bucket, the sampler draws games in small lot
 the expected information for scheduled games. The default coverage share is 25%.
 `--coverage-share 0.5` gives underplayed regions half the sampling weight when validation
 shows the model's forecasts need more coverage. Game conditions use each side's actual size.
+
+`--strategy crossover` treats one doubling of the geometric mean fleet size as a band. It
+selects a center near 50% and attainable flanks near 25% and 75% for each policy pair in each
+band. The initial floors are 16 games at the center and eight at each flank. Existing repeats
+at an exact target cell count toward its floor. The least covered scale gets first choice of
+bucket and roster. An unused part of a crossover batch stays at nearby crossover targets.
+The batch log gives the planned coverage and the purposes of games actually completed.
 
 The worker commits outcomes and their per-batch IDs at segment boundaries, including during
 the drain. A restart keeps committed games, marks the old batch interrupted, and starts a new

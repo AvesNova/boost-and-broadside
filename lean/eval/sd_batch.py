@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS sd_games (
     agent_b TEXT,
     conditions TEXT,
     side INTEGER,
+    purpose TEXT,
     PRIMARY KEY (batch_id, game_index),
     FOREIGN KEY (batch_id) REFERENCES sd_batches(id)
 );
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS sd_games (
 class Game:
     cell: Pairing
     side: int
+    purpose: str | None = None
 
 
 class Archive:
@@ -81,6 +83,7 @@ class Archive:
                 ("agent_b", "TEXT"),
                 ("conditions", "TEXT"),
                 ("side", "INTEGER"),
+                ("purpose", "TEXT"),
             ):
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE sd_games ADD COLUMN {name} {datatype}")
@@ -126,8 +129,9 @@ class Archive:
                 a, b, n, m = game.cell
                 written = self.db.execute(
                     """INSERT INTO sd_games
-                       (batch_id,game_index,expected_score,result,agent_a,agent_b,conditions,side)
-                       VALUES (?,?,?,?,?,?,?,?)
+                       (batch_id,game_index,expected_score,result,agent_a,agent_b,conditions,side,
+                        purpose)
+                       VALUES (?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(batch_id, game_index) DO NOTHING""",
                     (
                         batch,
@@ -138,6 +142,7 @@ class Archive:
                         b,
                         conditions[n, m],
                         game.side,
+                        game.purpose,
                     ),
                 )
                 if written.rowcount:
@@ -225,6 +230,7 @@ class Worker:
         table = self.eval.scripted_table({})
         games, conditions, forecast = [], {}, {}
         sampled_counts: Counter = Counter()
+        allocation: Counter = Counter()
         sampling_s = 0.0
         deal_rows = math.ceil(0.125 * envs)
 
@@ -288,7 +294,10 @@ class Worker:
             saved += self.archive.save(
                 batch, games, records, conditions, forecast, self.eval.game_config.tick_length
             )
-            sampled_counts.update(games[i].cell for i in records.index.tolist())
+            for index in records.index.tolist():
+                game = games[index]
+                sampled_counts[game.cell] += 1
+                allocation[game.purpose or ("information" if kind == "collect" else kind)] += 1
             if first_game_s is None:
                 first_game_s = time.monotonic() - play_started
 
@@ -340,6 +349,7 @@ class Worker:
             policy_games=dict(policy_games),
             equal=equal,
             unequal=saved - equal,
+            allocation=dict(allocation),
             load_s=loaded_s,
             first_segment_s=first_segment_s,
             first_game_s=first_game_s,

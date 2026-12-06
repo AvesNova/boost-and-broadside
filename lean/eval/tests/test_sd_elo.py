@@ -147,7 +147,7 @@ def test_archive_flush_is_atomic_repeatable_and_resumable(tmp_path):
     archive = Archive(Store(tmp_path / "store-sd-elo.sqlite"))
     condition = archive.store.add_conditions(GameConfig(), (2, 3))
     batch, seed = archive.start("collect", 8, ["a", "b"], 2, 32, 1234)
-    games = [Game(("a", "b", 2, 3), 0), Game(("a", "b", 2, 3), 1)]
+    games = [Game(("a", "b", 2, 3), 0, "crossover_coverage"), Game(("a", "b", 2, 3), 1)]
     records = runner.Records(
         torch.tensor([0, 1]),
         torch.tensor([0, 1]),
@@ -168,6 +168,10 @@ def test_archive_flush_is_atomic_repeatable_and_resumable(tmp_path):
     assert archive.save(*args) == 2
     assert archive.save(*args) == 0
     assert archive.store.total_games() == 2
+    assert archive.db.execute("SELECT purpose FROM sd_games ORDER BY game_index").fetchall() == [
+        ("crossover_coverage",),
+        (None,),
+    ]
     archive.db.close()
 
     resumed = Archive(Store(tmp_path / "store-sd-elo.sqlite"))
