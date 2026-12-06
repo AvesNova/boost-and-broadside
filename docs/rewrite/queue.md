@@ -36,14 +36,16 @@ Q1. **Packed games (build).** Several small games in one network row so mixed-si
     same network (learner rows; opponent rows per league member). Acceptance: a packed 2v2 and
     1v1 match the same games unpacked within rounding (forward and gradients); one static layout,
     no recompiles; real agent steps/s measured against 4v4 and against padded mixed sizes.
-    Decisions: (a) fields per packed game: keep each game's own field count (more field keys
-    per row) or halve them (changes the small games' maps); (b) layout: one fixed row of
+    Fields (author 2026-12-07): the packed games of a row share one map: the same field draw,
+    arena and position offset, so every token in the row reads the same field keys (no field
+    mask, no extra keys). Packed seats must share the observation frame (same team index).
+    Cost: fewer independent maps per batch for the small sizes. Decision left: layout: one fixed row of
     8 ships + 4 game tokens (12 tokens; 4v4 rows carry 3 masked game tokens, about +33% tokens)
     or one shape per row type (more graphs, no waste). The build should measure both.
 Q2. **Multi-size arm (needs Q1).** Equal teams, rows 1 : 1 : 2 of 1v1 (4 games per row),
     2v2 (2 per row) and 4v4: equal compute and real agent steps per part; half the games are
-    1v1. Control B4DR10D at matched real agent steps. Decision: BC+RL from scratch at these
-    sizes, or RL only from B4D's 4v4 BC (cheaper, isolates the RL question).
+    1v1. Control B4DR10D at matched real agent steps. BC + RL from scratch (author 2026-12-07:
+    all these arms from scratch).
 Q3. **Optional pre-check for Q2 (cheap, GPU via the collector).** Rate B4DR10D's checkpoints
     nearest 60M and 80M RL steps (B11's and B12's real agent steps: 62.5% and 81% occupancy)
     against B11AR11A and B12AR12A. Confounded: half of B11's games are 2:1 or worse, and their
@@ -55,13 +57,22 @@ Q4. **Lopsided league arm (build + arm).** League games dealt as splits of the 8
     1:2; the self-play half stays 4v4. Fork from B4DR10D@100M, 96 updates; control B4DR10D's own
     100M->200M. Watch the reward mix and game length (an outnumbered agent can earn reward by
     surviving). Cheap pre-check first: B4DR10D's league win rate per opponent from its train.log.
-    Decisions: target 50% or 55-60%; whether scripted league members are handicapped too.
-Q5. **Architecture arms (BC + RL each, seed 3, control B4DR10D).** Today 2 blocks of
-    (temporal, spatial, spatial) = 2 temporal + 4 spatial sublayers.
-    - Q5a: 3 blocks of (temporal, spatial): `blocks 3, spatial_per_block 1` (settings exist).
-    - Q5b: 6 spatial sublayers, no temporal: needs a "no temporal sublayer" setting (no carry;
-      the agent then has no memory beyond the observation's fog fields). Faster per step, so
-      also compare at equal wall clock. Report parameters and steps/s for both.
+    Target 50% (author 2026-12-07). Decision left: whether scripted league members get
+    handicaps too. Caveat: the live agent never has the larger fleet in league games.
+Q5. **Architecture arms (BC + RL each, seed 3, control B4DR10D).** Same number of sublayers
+    (6) and nearly equal parameters (author 2026-12-07). Today 2 blocks of (temporal, spatial,
+    spatial): 2,216,585 parameters (one temporal sublayer 279,808, one spatial 295,232).
+    - Q5a: 3 x (T, S): `blocks 3, spatial_per_block 1` (settings exist), 2,201,161.
+    - Q5b: T, S, S, S, S, S: `blocks 1, spatial_per_block 5` (settings exist), 2,232,009.
+    - Q5c: 6 S, no temporal: needs a "no temporal sublayer" setting (no carry; memory only
+      through the observation's fog fields), about 2,247,433. A reference for what memory is
+      worth; faster per step, so also compare at equal wall clock.
+Rating plan per arm (author 2026-12-07, wants both): checkpoints along each arm, and live vs
+    averaged weights. Collector off while an arm trains, on to rate it. Measured cost
+    (collector mix 2026-12-06, about 18,500 games/h; a policy needs about 8,500 games for
+    +-25 Elo at 8 ships, 3,300 for +-40; 64v64 intervals stay wide, about +-45 even at 57k
+    games): final checkpoint at +-25 about 0.45 h; three intermediate checkpoints at +-40
+    about 0.55 h; live as well as averaged doubles whichever it is applied to.
 Q6. **SD-Elo matchup term (proposal).** From the leave-one-pair-out check: a shrunk random pair
     offset (SD about 30 Elo) and a pair scale slope (SD about 15-20 Elo per doubling) on top of
     the quadratic, so a pair's own games override borrowed ones past a few hundred games and
