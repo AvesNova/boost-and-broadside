@@ -191,6 +191,30 @@ class Design:
     def row(self, a: str, b: str, n: float, m: float) -> np.ndarray:
         return size_features(n, m) @ self.pair(a, b)
 
+    def rows(self, pairings) -> np.ndarray:
+        """`row` for many (a, b, n, m) pairings at once."""
+        pairings = list(pairings)
+        rows = np.zeros((len(pairings), self.width))
+        if not pairings:
+            return rows
+        a, b, n, m = zip(*pairings, strict=True)
+        features = size_features(np.array(n, dtype=float), np.array(m, dtype=float))
+        cells = np.arange(len(pairings))
+        index = {name: i for i, name in enumerate(self.members)}
+        bases = np.array([self.bases.get(name, -1) for name in self.members])
+        low = np.array([self.low_slopes[name] for name in self.members])
+        high = np.array([self.high_slopes[name] for name in self.members])
+        side_a = np.array([index[name] for name in a])
+        side_b = np.array([index[name] for name in b])
+        for side, sign in ((side_a, 1.0), (side_b, -1.0)):
+            has_base = bases[side] >= 0
+            np.add.at(rows, (cells[has_base], bases[side][has_base]), sign)
+        np.add.at(rows, (cells, low[side_a]), features[:, 1])
+        np.add.at(rows, (cells, high[side_a]), features[:, 2])
+        np.add.at(rows, (cells, low[side_b]), -features[:, 3])
+        np.add.at(rows, (cells, high[side_b]), -features[:, 4])
+        return rows
+
     def ratings(self, member: str, log_sizes) -> np.ndarray:
         """One rating row per log size."""
         basis = size_basis(np.atleast_1d(np.asarray(log_sizes, dtype=float)))
@@ -228,10 +252,14 @@ class Fit:
     covariance: np.ndarray | None = None
 
     @classmethod
-    def solve(cls, counts: dict[Pairing, Counts], anchor: str = ANCHOR) -> Fit:
+    def solve(
+        cls, counts: dict[Pairing, Counts], anchor: str = ANCHOR, start: Fit | None = None
+    ) -> Fit:
+        """Maximum-likelihood fit. `start`, an earlier usable fit, seeds the optimiser with its
+        parameters for the members both fits share; it changes the speed, not the optimum."""
         members = {member for a, b, _, _ in counts for member in (a, b)}
         design = Design(members, anchor)
-        x = np.array([design.row(*pairing) for pairing in counts])
+        x = design.rows(counts)
         outcomes = np.array(list(counts.values()))
         games = outcomes.sum(axis=1)
         score = outcomes[:, 0] + 0.5 * outcomes[:, 2]
@@ -246,6 +274,18 @@ class Fit:
             return value, x.T @ (games * expit(logits) - score)
 
         initial = np.r_[np.zeros(len(design.bases)), np.full(design.slope_count, 2.0)]
+        if start is not None and start.usable and start.design.anchor == anchor:
+            previous = start.design
+            for table, earlier in (
+                (design.bases, previous.bases),
+                (design.low_slopes, previous.low_slopes),
+                (design.high_slopes, previous.high_slopes),
+            ):
+                for member, column in table.items():
+                    if member in earlier:
+                        initial[column] = start.beta[earlier[member]]
+            slopes = slice(len(design.bases), None)
+            initial[slopes] = np.maximum(initial[slopes], MIN_SLOPE)
         bounds = [(None, None)] * len(design.bases) + [(MIN_SLOPE, None)] * design.slope_count
         optimum = minimize(
             loss,

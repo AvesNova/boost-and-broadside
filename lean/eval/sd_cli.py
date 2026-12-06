@@ -51,10 +51,10 @@ def publish(path: Path, obj) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def fit_pool(root, game, anchor):
+def fit_pool(root, game, anchor, start: Fit | None = None):
     started = time.monotonic()
     pool = Pool.read(root, game)
-    fit = Fit.solve(pool.counts, anchor)
+    fit = Fit.solve(pool.counts, anchor, start)
     return pool, fit, time.monotonic() - started
 
 
@@ -228,7 +228,7 @@ def collect(args, root, game, archive, worker, output):
                 draw=source.draw if fixed is None else None,
                 fixed=fixed,
             )
-            pool, fit, elapsed = fit_pool(root, game, args.anchor)
+            pool, fit, elapsed = fit_pool(root, game, args.anchor, fit if fit.usable else None)
             result = snapshot(pool, fit, elapsed)
             result.update(batch=batch, last_selection=reason, last_batch=metrics)
             publish(output / "latest-fit.json", result)

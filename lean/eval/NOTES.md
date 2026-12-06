@@ -100,6 +100,9 @@ batch with a fresh seed. `--batches 0` collects continuously. SIGINT or SIGTERM 
 to stop after the current batch. Collection and validation share a worker lock in the pool.
 Batch progress goes to stdout as JSON lines. The latest full-store fit goes to
 `POOL/sd-elo/latest-fit.json` after each collection batch.
+Each refit after a batch starts from the previous fit's parameters for the policies both
+fits share. On the 835k-game pool (2026-12-06) a cold fit takes about 5 s and a warm one about
+2.6 s, within 0.02 Elo of the cold optimum. The design matrix is built in one vectorised pass.
 
 Validation saves frozen predictions and the eventual comparison in `POOL/sd-elo`. Its new
 games also enter the master pool. The predictive interval check measures future empirical
