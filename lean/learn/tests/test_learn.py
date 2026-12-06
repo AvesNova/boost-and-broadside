@@ -402,3 +402,25 @@ def test_the_critics_support_is_built_once_per_device_and_bins():
     assert torch.equal(first.centres, value_centres(config, 63))
     assert torch.equal(first.knees, value_knees(config))
     assert value_support(config, 31).centres.shape[-1] == 31
+
+
+def test_fixed_size_share_deals_that_share_at_the_maximum_on_both_teams():
+    generator = torch.Generator().manual_seed(0)
+    config = LearnConfig(
+        team_size_minimum=1, team_size_maximum=4, equal_teams=False, fixed_size_share=0.5
+    )
+    sizes = rollout_module.draw_team_sizes(config, 200_000, generator)
+    full = (sizes == 4).all(-1).float().mean().item()
+    assert abs(full - (0.5 + 0.5 / 16)) < 0.01
+    assert sizes.min() == 1 and sizes.max() == 4
+
+
+def test_fixed_size_share_zero_keeps_the_draw_and_out_of_range_is_refused():
+    config = LearnConfig(team_size_minimum=1, team_size_maximum=4, equal_teams=False)
+    first = rollout_module.draw_team_sizes(config, 64, torch.Generator().manual_seed(3))
+    again = rollout_module.draw_team_sizes(config, 64, torch.Generator().manual_seed(3))
+    assert torch.equal(first, again)
+    with pytest.raises(ValueError):
+        rollout_module.draw_team_sizes(
+            LearnConfig(fixed_size_share=1.5), 4, torch.Generator().manual_seed(0)
+        )
