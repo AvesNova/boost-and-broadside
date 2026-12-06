@@ -14,7 +14,60 @@ core when sensible (author 2026-11-27).
 
 ## Running
 
-- 16 BC dry run (`bnb-16-bc`, run worktree v2-run16 pinned at core).
+- SD-Elo crossover collector (`bnb-sdelo-collect`, bnb.slice, core, quadratic model from batch
+  1106). It holds the GPU; GPU items below pause it between batches (SIGTERM stops it after the
+  current batch) and restart it after.
+
+## Queue from 2026-12-07 (author)
+
+Order not yet fixed by the author; items marked "decision" wait on one. Every arm is compared at
+matched real agent steps (occupied ships only) and rated with the SD-Elo pool (add its
+checkpoints to the collector with `--checkpoint`): equal-size Elo at 1/4/16/64, the
+exchange-rate curves (v2/.tmp/sd-elo-rotated-quadratic/) and the leave-one-pair-out offsets
+(v2/.tmp/sd-elo-leave-pair-out/).
+
+Q1. **Packed games (build).** Several small games in one network row so mixed-size training
+    has no empty slots. Pack only around the network: simulate each size in its own batch,
+    gather the seats into packed rows before the forward pass, split the outputs after; rollout
+    storage, advantages and losses stay per game. Each packed game gets its own game token
+    (same game projection, its own globals and arena centre), a block-diagonal attention mask
+    (per query: (rows, 1, Q, K)), its own fields, per-query `log_keys`, and per-token resets in
+    the temporal sublayer (packed games end at different ticks). Rows pack seats that play the
+    same network (learner rows; opponent rows per league member). Acceptance: a packed 2v2 and
+    1v1 match the same games unpacked within rounding (forward and gradients); one static layout,
+    no recompiles; real agent steps/s measured against 4v4 and against padded mixed sizes.
+    Decisions: (a) fields per packed game: keep each game's own field count (more field keys
+    per row) or halve them (changes the small games' maps); (b) layout: one fixed row of
+    8 ships + 4 game tokens (12 tokens; 4v4 rows carry 3 masked game tokens, about +33% tokens)
+    or one shape per row type (more graphs, no waste). The build should measure both.
+Q2. **Multi-size arm (needs Q1).** Equal teams, rows 1 : 1 : 2 of 1v1 (4 games per row),
+    2v2 (2 per row) and 4v4: equal compute and real agent steps per part; half the games are
+    1v1. Control B4DR10D at matched real agent steps. Decision: BC+RL from scratch at these
+    sizes, or RL only from B4D's 4v4 BC (cheaper, isolates the RL question).
+Q3. **Optional pre-check for Q2 (cheap, GPU via the collector).** Rate B4DR10D's checkpoints
+    nearest 60M and 80M RL steps (B11's and B12's real agent steps: 62.5% and 81% occupancy)
+    against B11AR11A and B12AR12A. Confounded: half of B11's games are 2:1 or worse, and their
+    BC was mixed too; a large deficit at matched steps says padding is not the main cause.
+Q4. **Lopsided league arm (build + arm).** League games dealt as splits of the 8 slots (4v4,
+    3v5, 2v6), the live agent on the smaller side (it stays at 4 or fewer ships: the teacher
+    record holds 4 rows per seat). A controller per league member sets the mix of splits so the
+    live agent's win rate sits near 50% (fractional ratios by sampling), ratio capped at about
+    1:2; the self-play half stays 4v4. Fork from B4DR10D@100M, 96 updates; control B4DR10D's own
+    100M->200M. Watch the reward mix and game length (an outnumbered agent can earn reward by
+    surviving). Cheap pre-check first: B4DR10D's league win rate per opponent from its train.log.
+    Decisions: target 50% or 55-60%; whether scripted league members are handicapped too.
+Q5. **Architecture arms (BC + RL each, seed 3, control B4DR10D).** Today 2 blocks of
+    (temporal, spatial, spatial) = 2 temporal + 4 spatial sublayers.
+    - Q5a: 3 blocks of (temporal, spatial): `blocks 3, spatial_per_block 1` (settings exist).
+    - Q5b: 6 spatial sublayers, no temporal: needs a "no temporal sublayer" setting (no carry;
+      the agent then has no memory beyond the observation's fog fields). Faster per step, so
+      also compare at equal wall clock. Report parameters and steps/s for both.
+Q6. **SD-Elo matchup term (proposal).** From the leave-one-pair-out check: a shrunk random pair
+    offset (SD about 30 Elo) and a pair scale slope (SD about 15-20 Elo per doubling) on top of
+    the quadratic, so a pair's own games override borrowed ones past a few hundred games and
+    the bands widen honestly.
+
+Older queue below (2026-11-27 onwards) is superseded unless an item says otherwise.
 
 ## Done
 
