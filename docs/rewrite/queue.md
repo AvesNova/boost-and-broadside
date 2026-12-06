@@ -26,14 +26,21 @@ checkpoints to the collector with `--checkpoint`): equal-size Elo at 1/4/16/64, 
 exchange-rate curves (v2/.tmp/sd-elo-rotated-quadratic/) and the leave-one-pair-out offsets
 (v2/.tmp/sd-elo-leave-pair-out/).
 
-Q0. **Game token: full token vs cross-only (arm, before Q1; author 2026-12-07).** Today the
-    game token (globals: zone, clock, alive counts; arena-centre position) is a full trunk
-    token: a query in every spatial sublayer, with its own temporal state, so it can gather
-    from the ships and pass that on. Arm: the game token becomes keys and values only, like
-    the fields (encoded once, never updated; 8 query tokens instead of 9). BC + RL from
-    scratch, seed 3, control B4DR10D; parameters nearly equal (only the game token's use
-    changes). Needs a setting (default: full token). If cross-only plays as well, packed rows
-    carry no extra query tokens per packed game (its game keys masked per game like the ships).
+Q0. **Game token square (arms, before Q1; author 2026-12-07, staged by the coordinator).**
+    Two questions the current design ties together: where the globals (zone, clock, alive
+    counts) enter, and whether an extra token to compute with helps (register tokens, Darcet et
+    al. 2023). Settings `model.game_token` (full / cross / none / register) and
+    `model.globals_in_ships` (branch feat/game-token). All BC + RL from scratch, seed 3, 96 + 96
+    updates, control B4D / B4DR10D at its 100M checkpoint (constant learning rate, so the
+    382-update run's 100M point is matched). Codes from lean/runcodes at launch.
+    - Stage 1 (running first): C = no game token, globals in every ship row (does the token
+      matter at all?); B = full token, globals also in ship rows (do ships want the globals
+      directly?).
+    - Stage 2, chosen from stage 1: if C is about A, E = register token (learned constant
+      input) + globals in ships (does extra compute help?); if C is clearly worse, D = cross-only
+      token (keys and values only, like the fields: is it the inputs or the computation?).
+    Rating: averaged weights at 25/50/75M (+-40) and 100M (+-25), live vs averaged at 100M,
+    with the SD-Elo collector (`--checkpoint PATH[:live]`).
 Q1. **Packed games (build).** Several small games in one network row so mixed-size training
     has no empty slots. Pack only around the network: simulate each size in its own batch,
     gather the seats into packed rows before the forward pass, split the outputs after; rollout
