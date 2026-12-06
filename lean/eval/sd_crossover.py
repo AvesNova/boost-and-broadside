@@ -110,7 +110,7 @@ def progress(targets: list[Target]) -> dict[int, dict[str, int]]:
     return {scale: dict(stats) for scale, stats in sorted(remaining.items())}
 
 
-def pack(targets: list[Target], limit: int) -> tuple[list[str], int]:
+def pack(targets: list[Target], limit: int, *, include=()) -> tuple[list[str], int]:
     """Load policies that together cover a large number of games due in this bucket."""
     edges = Counter()
     for target in targets:
@@ -118,7 +118,7 @@ def pack(targets: list[Target], limit: int) -> tuple[list[str], int]:
             edges[target.cell[:2]] += target.missing
     if not edges:
         return [], 0
-    roster = list(max(edges, key=lambda pair: (edges[pair], pair)))
+    roster = list(include or max(edges, key=lambda pair: (edges[pair], pair)))
     candidates = sorted({member for pair in edges for member in pair} - set(roster))
     while candidates and len(roster) < limit:
         value, member = max(
@@ -176,7 +176,13 @@ class CrossoverDraw:
         games = []
         for _ in range(count):
             deficits = [max(0, t.missing - self.pending[t.cell]) for t in self.targets]
-            if sum(deficits):
+            probes = [
+                deficit if target.purpose == "crossover_follow_up" else 0
+                for target, deficit in zip(self.targets, deficits, strict=True)
+            ]
+            if sum(probes):
+                weights = probes
+            elif sum(deficits):
                 weights = deficits
             else:
                 # Keep pending overfill spread across the same crossover when this roster's

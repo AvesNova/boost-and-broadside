@@ -62,6 +62,14 @@ band. The initial floors are 16 games at the center and eight at each flank. Exi
 at an exact target cell count toward its floor. The least covered scale gets first choice of
 bucket and roster. An unused part of a crossover batch stays at nearby crossover targets.
 The batch log gives the planned coverage and the purposes of games actually completed.
+Every fourth crossover batch checks frozen pregame forecasts from the most recent 512 completed
+collection batches. It considers comparable forecasts close to 50%, with at least 16 games,
+a material signed error and agreement across at least two batches. The current forecast must
+still agree with the old forecast within ten percentage points. The scheduler probes the
+missing side of an observed bracket, or its midpoint if the bracket is wide. Each probe adds
+at most eight games per selection and at most 32 games per exact cell in this follow-up mode.
+A finite queue runs the probes and available coverage work in the same bucket. When the
+checks find no actionable error, the batch goes to the coverage floor.
 
 The worker commits outcomes and their per-batch IDs at segment boundaries, including during
 the drain. A restart keeps committed games, marks the old batch interrupted, and starts a new

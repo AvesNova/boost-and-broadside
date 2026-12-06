@@ -3,6 +3,7 @@ from collections import Counter
 from itertools import combinations, product
 
 import numpy as np
+import pytest
 from scipy.special import expit
 
 from lean.eval.sd_batch import DEFAULT_BUCKETS
@@ -60,3 +61,69 @@ def test_pair_scale_floor_takes_precedence_over_cost_and_counts_pending_games():
     # The simulator may refill further in a batch. Its extra games still use the local band.
     assert {game.cell for game in first.draw(20)} <= {large.cell, flank.cell}
     assert plan_crossover([Target(small.cell, 1, "center", 16, 16)], 2, {}) is None
+
+
+def test_frozen_error_probes_search_the_missing_side_and_stop_after_a_bracket():
+    from lean.eval.sd_followup import Forecast, confirmed_errors, follow_up_targets, plan_follow_up
+
+    design = Design("abc", "a")
+    fit = Fit(design, {}, design.width, "identified", np.array([0.0, 0.0, 3.0, 3.0, 3.0]))
+    center = Target(("a", "b", 16, 16), 4, "center", 16, 0)
+    other = Target(("b", "c", 16, 16), 4, "center", 16, 0)
+    forecasts = [
+        Forecast(1, center.cell, 16, 8.0, 14.0, 4.0),
+        Forecast(2, center.cell, 16, 8.0, 14.0, 4.0),
+    ]
+    assert confirmed_errors(fit, [center], forecasts[:1]) == []
+    assert confirmed_errors(fit, [center], [Forecast(1, center.cell, 64, 32.0, 61.0, 16.0)]) == []
+    signals = confirmed_errors(fit, [center, other], forecasts)
+    assert len(signals) == 1 and signals[0].residual == 0.375
+    direct = {center.cell: (28, 4, 0)}
+    due = follow_up_targets(fit, direct, signals, DEFAULT_BUCKETS)
+    assert len(due) == 1
+    probe = due[0].target
+    assert probe.missing == 8
+    assert expit(fit.design.row(*probe.cell) @ fit.beta) < 0.5
+    plan = plan_follow_up([center, other], due, 3)
+    assert plan.roster[:2] == ["a", "b"]
+    assert {game.purpose for game in CrossoverDraw(plan, 9).draw(8)} == {"crossover_follow_up"}
+    direct[probe.cell] = (1, 15, 0)
+    assert follow_up_targets(fit, direct, signals, DEFAULT_BUCKETS) == []
+
+
+def test_forecast_loader_uses_only_completed_compatible_collection_games(tmp_path):
+    from lean.eval.sd_batch import Archive
+    from lean.eval.sd_followup import recent_forecasts
+    from lean.eval.store import Store
+    from lean.game import GameConfig
+
+    game = GameConfig()
+    archive = Archive(Store(tmp_path / "store.sqlite"))
+    condition = archive.store.add_conditions(game, (20, 15))
+    other_condition = archive.store.add_conditions(GameConfig(clock_ticks=1), (20, 15))
+    for kind, completed, conditions in [
+        ("collect", True, condition),
+        ("collect", True, other_condition),
+        ("validation", True, condition),
+        ("collect", False, condition),
+    ]:
+        batch, _ = archive.start(kind, 64, ["a", "b"], 2, None, 300)
+        with archive.db:
+            archive.db.executemany(
+                """INSERT INTO sd_games
+                   (batch_id,game_index,expected_score,result,agent_a,agent_b,conditions,side)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                [
+                    (batch, 0, 0.4, 0, "b", "a", conditions, 0),
+                    (batch, 1, 0.4, 2, "b", "a", conditions, 1),
+                ],
+            )
+        if completed:
+            archive.finish(batch, {})
+    rows = recent_forecasts(archive.db, game)
+    assert len(rows) == 1
+    assert rows[0].cell == ("a", "b", 15, 20)
+    assert rows[0].games == 2
+    assert rows[0].expected == pytest.approx(1.2)
+    assert rows[0].observed == pytest.approx(0.5)
+    archive.db.close()

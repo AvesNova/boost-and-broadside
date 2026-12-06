@@ -20,6 +20,13 @@ from lean.eval import Store, versions
 from lean.eval.sd_batch import DEFAULT_BUCKETS, SEGMENT, Archive, Worker, checkpoints
 from lean.eval.sd_crossover import CrossoverDraw, crossover_targets, plan_crossover
 from lean.eval.sd_elo import ANCHOR, ANCHOR_ELO, MAX_SHIPS, REFERENCE_SIZE, Fit, Pool
+from lean.eval.sd_followup import (
+    FOLLOW_UP_EVERY,
+    confirmed_errors,
+    follow_up_targets,
+    plan_follow_up,
+    recent_forecasts,
+)
 from lean.eval.sd_sample import COVERAGE_SHARE, Sampler
 from lean.game import GameConfig
 
@@ -133,6 +140,8 @@ def collect(args, root, game, archive, worker, output):
             costs = archive.costs()
             seed = args.seed + len(history)
             plan = None
+            diagnostics = {}
+            reason = "crossover_floor"
             if (
                 args.strategy == "crossover"
                 and fit.usable
@@ -140,7 +149,27 @@ def collect(args, root, game, archive, worker, output):
             ):
                 targets = crossover_targets(fit, agents, pool.counts, args.buckets)
                 plan = plan_crossover(targets, args.roster, costs)
-            diagnostics = {}
+                cycles = sum(
+                    any(key.startswith("crossover_") for key in batch.get("allocation", {}))
+                    for batch in history
+                )
+                if plan is None or (cycles + 1) % FOLLOW_UP_EVERY == 0:
+                    signals = confirmed_errors(fit, targets, recent_forecasts(archive.db, game))
+                    follow_ups = follow_up_targets(fit, pool.counts, signals, args.buckets)
+                    diagnostics.update(
+                        crossover_confirmed_errors=len(signals),
+                        crossover_follow_ups_due=len(follow_ups),
+                    )
+                    if follow_ups:
+                        plan = plan_follow_up(targets, follow_ups, args.roster)
+                        reason = "crossover_forecast_error"
+                        strongest = follow_ups[0]
+                        diagnostics["crossover_probe"] = dict(
+                            cell=strongest.target.cell,
+                            residual=strongest.residual,
+                            evidence_games=strongest.evidence_games,
+                            expected_score=fit.prediction(*strongest.target.cell)["expected_score"],
+                        )
             if plan is None:
                 sampler = Sampler(
                     fit, agents, pool.counts, history, coverage_share=args.coverage_share
@@ -148,9 +177,9 @@ def collect(args, root, game, archive, worker, output):
                 bucket, roster, reason, rates = sampler.choose(args.buckets, args.roster, costs)
                 source = sampler.games(bucket, roster, seed)
             else:
-                bucket, roster, reason, rates = plan.bucket, plan.roster, "crossover_floor", {}
+                bucket, roster, rates = plan.bucket, plan.roster, {}
                 source = CrossoverDraw(plan, seed)
-                diagnostics = dict(
+                diagnostics.update(
                     crossover_scale=plan.scale,
                     crossover_coverage=plan.coverage,
                     crossover_selected_targets=len(plan.targets),
@@ -160,6 +189,17 @@ def collect(args, root, game, archive, worker, output):
                 envs = min(envs, args.max_envs)
             if args.tick_cutoff is not None:
                 cutoff = args.tick_cutoff
+            fixed = None
+            if reason == "crossover_forecast_error":
+                missing = sum(target.missing for target in plan.targets)
+                probes = sum(
+                    target.missing
+                    for target in plan.targets
+                    if target.purpose == "crossover_follow_up"
+                )
+                fixed = source.draw(min(missing, max(envs, probes)))
+                envs = min(envs, len(fixed))
+                cutoff = None
             emit(
                 "batch_selected",
                 bucket=bucket,
@@ -171,6 +211,7 @@ def collect(args, root, game, archive, worker, output):
                 tick_cutoff=cutoff,
                 coverage_share=args.coverage_share,
                 strategy=args.strategy,
+                fixed_games=len(fixed) if fixed is not None else None,
                 **diagnostics,
             )
             batch, metrics = worker.play(
@@ -182,7 +223,8 @@ def collect(args, root, game, archive, worker, output):
                 agents=agents,
                 fit=fit,
                 seed_base=args.seed,
-                draw=source.draw,
+                draw=source.draw if fixed is None else None,
+                fixed=fixed,
             )
             pool, fit, elapsed = fit_pool(root, game, args.anchor)
             result = snapshot(pool, fit, elapsed)
