@@ -245,7 +245,7 @@ class Worker:
                         self.eval.game_config, (n, m)
                     )
                 if game.cell not in forecast:
-                    known = a in fit.design.slopes and b in fit.design.slopes
+                    known = a in fit.design.low_slopes and b in fit.design.low_slopes
                     if fit.usable and known:
                         forecast[game.cell] = float(expit(fit.design.row(a, b, n, m) @ fit.beta))
                     else:
