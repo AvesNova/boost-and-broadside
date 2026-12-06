@@ -189,6 +189,9 @@ def incoming_targets(config: ModelConfig, record: Tensor) -> tuple[Tensor, Tenso
     return label, bullet + collision
 
 
+# ModelConfig.game_token's values.
+GAME_TOKEN_MODES = ("full", "cross", "none", "register")
+
 # The rotary reach in arena radii: twice the arena diameter (author 2026-11-25: held at a constant
 # ratio of the arena; revisit if the map gets too large).
 ROTARY_REACH_ARENA_RADII = 4.0
@@ -259,6 +262,17 @@ class ModelConfig:
     opponent_win_rate_critic: the value head also reads, per seat, the league's estimate of the
     live policy's win probability against the game's opponent (lean.model.opponent: its logit
     through one zero-initialised Linear), given to step and sequence as `opponent_win_rate`.
+    game_token: the game token's role (GAME_TOKEN_MODES). "full": a trunk token first, its
+    input Obs.globals and the arena centre's position code; a query and a key in every
+    spatial sublayer, with its own temporal state. "cross": the same input, encoded as the
+    fields are (the shared Linear and norm, then the map memory's projection) into one more
+    map memory row: a key and a value in every spatial sublayer, never a query, never
+    updated by the blocks, no temporal state. "none": no game token. "register": a full
+    trunk token whose input is a learned constant (no globals, no position code), extra
+    compute only. In every mode the carry keeps the 1 + N layout; its row 0 stays zero in
+    "cross" and "none".
+    globals_in_ships: every ship token's input also holds Obs.globals (the ship projection's
+    input wider by GLOBAL_FEATURES).
     """
 
     width: int = 128
@@ -320,6 +334,14 @@ class ModelConfig:
     state_critic_fields: int = 13  # the default game's field slots (lean.game.field_slots)
     state_critic_trunk_features: bool = False
     opponent_win_rate_critic: bool = False
+    game_token: str = "full"
+    globals_in_ships: bool = False
+
+    @property
+    def game_token_in_trunk(self) -> bool:
+        """Whether the trunk's tokens start with a game token (a query with temporal state):
+        game_token "full" or "register"."""
+        return self.game_token in ("full", "register")
 
     @property
     def critic_record(self) -> str | None:
@@ -638,12 +660,25 @@ class KindProjection(nn.Module):
 class Encoder(nn.Module):
     """v2's Encoder without zones: a first projection per kind (ship, game, field), one
     shared Linear(2 width, width) and norm; the fields then go to the map memory width
-    through a Linear without bias and a norm."""
+    through a Linear without bias and a norm.
+
+    By ModelConfig.game_token: "full", the game token is the first trunk token; "cross", it
+    is the first map memory row (encoded as a field is); "none", there is no game
+    projection; "register", the game token's first projection is a learned constant
+    (`register_input`, gelu of it in place of gelu(norm(W x + b))), the first trunk token."""
 
     def __init__(self, ship_inputs: int, game_inputs: int, field_inputs: int, config: ModelConfig):
         super().__init__()
+        self.game_token = config.game_token
         self.ship = KindProjection(ship_inputs, config, categories=contract.JOINT)
-        self.game = KindProjection(game_inputs, config)
+        self.game = (
+            KindProjection(game_inputs, config) if config.game_token in ("full", "cross") else None
+        )
+        # The register's first projection: a learned constant, N(0, 1) as a normed
+        # projection's output is at the start.
+        self.register_input = (
+            nn.Parameter(torch.randn(2 * config.width)) if config.game_token == "register" else None
+        )
         self.field = KindProjection(field_inputs, config)
         self.shared = nn.Linear(2 * config.width, config.width)
         self.shared_norm = nn.RMSNorm(config.width, eps=config.norm_epsilon)
@@ -655,13 +690,23 @@ class Encoder(nn.Module):
     ) -> tuple[Tensor, Tensor]:
         """ship (..., N, ship_inputs), pending (..., N) long (0 .. actions, `actions` for none),
         game (..., 1, game_inputs), field (..., F, field_inputs) to the trunk tokens (..., 1 +
-        N, width), game first, and the map memory (..., F, map_width)."""
-        tokens = self.shared_norm(
-            self.shared(torch.cat([self.game(game), self.ship(ship, pending)], -2))
-        )
-        memory = self.map_memory_norm(
-            self.map_memory(self.shared_norm(self.shared(self.field(field))))
-        )
+        N, width), game first, and the map memory (..., F, map_width). With game_token
+        "cross" the memory is (..., 1 + F, map_width), game first, and the tokens (..., N,
+        width); "none": tokens (..., N, width); "register": tokens (..., 1 + N, width), the
+        register first (`game` is not read in either)."""
+        ships = self.ship(ship, pending)
+        fields = self.field(field)
+        if self.game_token == "full":
+            first = [self.game(game), ships]
+        elif self.game_token == "register":
+            register = F.gelu(self.register_input).to(ships.dtype)
+            first = [register.expand(ships.shape[:-2] + (1, register.shape[-1])), ships]
+        else:
+            first = [ships]
+        if self.game_token == "cross":
+            fields = torch.cat([self.game(game), fields], -2)
+        tokens = self.shared_norm(self.shared(torch.cat(first, -2)))
+        memory = self.map_memory_norm(self.map_memory(self.shared_norm(self.shared(fields))))
         return tokens, memory
 
 
@@ -831,9 +876,10 @@ class Policy(nn.Module):
     """The policy and critic for one team's view (lean/CONTRACT.md).
 
     Inputs are lean.contract's (SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES). The carry
-    is (blocks, E, 1 + N, 4, state_width) float32: token 0 is the game token, token 1 + n
-    ship slot n; per token row 0 is the recurrent state (RG-LRU or GRU) and rows 1..3 the
-    convolution's last three inputs, oldest first. Field slots have no carry.
+    is (blocks, E, 1 + N, 4, state_width) float32: token 0 is the game token (zero and
+    unused when ModelConfig.game_token is "cross" or "none"), token 1 + n ship slot n; per
+    token row 0 is the recurrent state (RG-LRU or GRU) and rows 1..3 the convolution's last
+    three inputs, oldest first. Field slots have no carry.
     """
 
     def __init__(self, config: ModelConfig):
@@ -856,9 +902,12 @@ class Policy(nn.Module):
             raise ValueError("ring_directions must be even")
         self.position_code = make_position_code(config)
         self.rotary = BodyFrame(config) if config.body_frame else Rotary(config)
+        if config.game_token not in GAME_TOKEN_MODES:
+            raise ValueError(f"game_token {config.game_token!r} is not one of {GAME_TOKEN_MODES}")
         code = self.position_code.features
+        ship_globals = contract.GLOBAL_FEATURES if config.globals_in_ships else 0
         self.encoder = Encoder(
-            contract.SHIP_FEATURES + FOG_FEATURES + code,
+            contract.SHIP_FEATURES + FOG_FEATURES + code + ship_globals,
             contract.GLOBAL_FEATURES + code,
             contract.FIELD_FEATURES + code,
             config,
@@ -1054,15 +1103,20 @@ class Policy(nn.Module):
 
     def _frames(self, pos: Tensor, heading: Tensor, field_pos: Tensor) -> tuple[Frame, Frame]:
         """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the game
-        token isotropic at the origin, then the ships at their positions and headings) and
-        the fields' (each at its centre, heading towards the origin)."""
-        game = torch.zeros_like(heading[..., :1], dtype=torch.bool)
-        tokens = self.rotary.frame(
-            torch.cat([torch.zeros_like(pos[..., :1, :]), pos], -2),
-            torch.cat([torch.zeros_like(heading[..., :1]), heading], -1),
-            torch.cat([~game, game.expand(heading.shape)], -1),
+        token isotropic at the origin when it is a trunk token, then the ships at their
+        positions and headings) and the map memory's (the game token isotropic at the origin
+        with game_token "cross", then each field at its centre, heading towards the origin)."""
+        ships = (pos, heading, torch.zeros_like(heading, dtype=torch.bool))
+        fields = (
+            field_pos,
+            field_heading(field_pos),
+            torch.zeros_like(field_pos[..., 0], dtype=torch.bool),
         )
-        fields = self.rotary.frame(field_pos, field_heading(field_pos))
+        if self.config.game_token_in_trunk:
+            ships = with_centre(*ships)
+        if self.config.game_token == "cross":
+            fields = with_centre(*fields)
+        tokens, fields = self.rotary.frame(*ships), self.rotary.frame(*fields)
         return (
             Frame(*(part.flatten(0, 1) for part in tokens)),
             Frame(*(part.flatten(0, 1) for part in fields)),
@@ -1109,7 +1163,10 @@ class Policy(nn.Module):
         # seconds); with fog off every row is visible and current.
         dtype = obs["ship"].dtype
         seen = [obs["visible"].to(dtype)[..., None], obs["since_seen"].to(dtype)[..., None]]
-        ship_in = torch.cat([obs["ship"], *seen, code(pos + offset).to(dtype)], -1)
+        ship_parts = [obs["ship"], *seen, code(pos + offset).to(dtype)]
+        if self.config.globals_in_ships:
+            ship_parts.append(obs["globals"].unsqueeze(-2).expand(ticks, envs, slots, -1).to(dtype))
+        ship_in = torch.cat(ship_parts, -1)
         game_in = torch.cat(
             [obs["globals"].unsqueeze(-2), code(offset).to(obs["globals"].dtype)], -1
         )
@@ -1119,8 +1176,11 @@ class Policy(nn.Module):
 
         # Rotary uses the true positions, in which the arena centre (the boundary's) is the
         # origin: only differences enter a ship-ship score. The game token sits at the centre
-        # with heading 0 (the identity rotation); a field at its centre, heading towards the
-        # arena centre (so the field's terms keep the arena's rotational symmetry).
+        # with heading 0 (the identity rotation), as a trunk token or a map memory row; a
+        # field at its centre, heading towards the arena centre (so the field's terms keep the
+        # arena's rotational symmetry).
+        in_trunk = self.config.game_token_in_trunk
+        cross = self.config.game_token == "cross"
         if self.config.body_frame:
             rotary = self._frames(pos, obs["heading"], field_pos)
         else:
@@ -1129,19 +1189,32 @@ class Policy(nn.Module):
             game_cos = ship_angles.new_ones((ticks, envs, 1, pairs))
             game_sin = ship_angles.new_zeros((ticks, envs, 1, pairs))
             field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
+            token_cos, token_sin = ship_angles.cos(), ship_angles.sin()
+            memory_cos, memory_sin = field_angles.cos(), field_angles.sin()
+            if in_trunk:
+                token_cos = torch.cat([game_cos, token_cos], -2)
+                token_sin = torch.cat([game_sin, token_sin], -2)
+            if cross:
+                memory_cos = torch.cat([game_cos, memory_cos], -2)
+                memory_sin = torch.cat([game_sin, memory_sin], -2)
             rotary = tuple(
                 part.flatten(0, 1)[:, :, None, None, :]
-                for part in (
-                    torch.cat([game_cos, ship_angles.cos()], -2),
-                    torch.cat([game_sin, ship_angles.sin()], -2),
-                    field_angles.cos(),
-                    field_angles.sin(),
-                )
+                for part in (token_cos, token_sin, memory_cos, memory_sin)
             )
 
-        # The game token is always a key, so every query has one even with no field in use.
-        live = torch.cat([torch.ones_like(obs["key_mask"][..., :1]), obs["key_mask"]], -1)
-        attendable = torch.cat([live, obs["field_mask"]], -1).flatten(0, 1)[:, None, None, :]
+        # The game token (a trunk token or a map memory row) is always a key, so every query
+        # has one even with no field in use. Without it ("none"), an environment with no
+        # living ship and no field in use has every ship slot as a key, so no query is left
+        # without one (those rows' outputs are meaningless, as any masked row's).
+        always = torch.ones_like(obs["key_mask"][..., :1])
+        ship_keys = obs["key_mask"]
+        if self.config.game_token == "none":
+            any_key = ship_keys.any(-1, keepdim=True) | obs["field_mask"].any(-1, keepdim=True)
+            ship_keys = ship_keys | ~any_key
+        live = torch.cat([always, obs["key_mask"]], -1) if in_trunk else obs["key_mask"]
+        trunk_keys = torch.cat([always, ship_keys], -1) if in_trunk else ship_keys
+        memory_keys = torch.cat([always, obs["field_mask"]], -1) if cross else obs["field_mask"]
+        attendable = torch.cat([trunk_keys, memory_keys], -1).flatten(0, 1)[:, None, None, :]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
@@ -1155,16 +1228,22 @@ class Policy(nn.Module):
         else:
             fresh = (~reset)[:, :, None, None].float()
 
+        # The trunk tokens before the ships: the game token's row when it is a trunk token.
+        # Without one the carry's row 0 is not read and stays zero.
+        lead = 1 if in_trunk else 0
         new_carry = []
         for index, block in enumerate(self.blocks):
-            tokens, block_carry = block.temporal(tokens, carry[index], fresh, keep)
+            block_carry = carry[index] if in_trunk else carry[index][:, 1:]
+            tokens, block_carry = block.temporal(tokens, block_carry, fresh, keep)
+            if not in_trunk:
+                block_carry = torch.cat([torch.zeros_like(block_carry[:, :1]), block_carry], 1)
             new_carry.append(block_carry)
             tokens = tokens.flatten(0, 1)
             for spatial in block.spatial:
                 tokens = spatial(tokens, memory, attention_mask, rotary, log_keys)
-            tokens = tokens.view(ticks, envs, 1 + slots, -1)
+            tokens = tokens.view(ticks, envs, lead + slots, -1)
 
-        ships = tokens[:, :, 1:]
+        ships = tokens[:, :, lead:]
         # The critic's own terms, added to the tokens the value head reads and nothing else.
         critic_terms = []
         if privileged is not None and self.state_critic is None:
@@ -1261,6 +1340,18 @@ def field_heading(field_pos: Tensor) -> Tensor:
     """A field's rotary heading, (..., F) radians: from its centre towards the arena centre
     (the origin; atan2 gives -pi for a field at the origin, where every heading is as good)."""
     return torch.atan2(-field_pos[..., 1], -field_pos[..., 0])
+
+
+def with_centre(
+    positions: Tensor, heading: Tensor, isotropic: Tensor
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Body-frame inputs (positions (..., K, 2), heading (..., K), isotropic (..., K) bool)
+    with the game token's first: at the origin, heading 0, isotropic."""
+    return (
+        torch.cat([torch.zeros_like(positions[..., :1, :]), positions], -2),
+        torch.cat([torch.zeros_like(heading[..., :1]), heading], -1),
+        torch.cat([torch.ones_like(isotropic[..., :1]), isotropic], -1),
+    )
 
 
 OBS_FIELDS = (

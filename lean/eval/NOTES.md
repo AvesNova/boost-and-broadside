@@ -71,8 +71,9 @@ batches collected after a switch to this model sample under it.
 
 Collection writes to `store-sd-elo.sqlite`. The same store holds equal-size and unequal-size
 games. Use immutable checkpoint snapshots. The collector discovers accessible checkpoint
-paths from the pool and accepts additional EMA checkpoints through repeated `--checkpoint PATH`
-arguments. It runs one total-ship bucket per batch. Seven of every eight completed batches cover
+paths from the pool and accepts additional checkpoints through repeated `--checkpoint PATH`
+arguments (the EMA weights; `PATH:live` or `PATH:uniform` names other weights, so the live and
+averaged weights of one checkpoint are two agents). It runs one total-ship bucket per batch. Seven of every eight completed batches cover
 the seven ship buckets. The eighth compares expected information gain per second from observed
 batch costs. Within each roster and bucket, the sampler draws games in small lots and updates
 the expected information for scheduled games. The default coverage share is 25%.

@@ -40,7 +40,8 @@ Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 6
 width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
 keys and values only. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
 recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
-default `width`). **2,215,305 parameters** (queue item 27; 2,378,687
+default `width`). **2,216,585 parameters** (2,215,305 at queue item 27, before the game
+token's 10 globals; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
 columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 `lean/learn/NOTES.md`.
@@ -385,6 +386,56 @@ no GPU: not measured on one), freshly initialised weights.
   position code, `Obs.ship`'s world velocity, zone direction, heading and medium gradient), so the whole policy is not
   invariant; only attention's geometry is. The heading's remainder after the snap (up to 15
   degrees) does not reach attention.
+
+## Game token modes (author 2026-12-07; staged experiment, defaults unchanged)
+
+Two ModelConfig settings, both class "both" in the run-code settings map. The defaults are
+the model above: the same parameter names and shapes, so every checkpoint loads and plays as
+before (outputs bitwise equal to core's on a fixed input, rotary and body frame; a
+ModelConfig pickled before the fields existed reads them at their defaults).
+
+- `game_token` (`GAME_TOKEN_MODES`):
+  - "full" (default): the game token as above, the first trunk token.
+  - "cross": the same input (globals + the centre's position code) through the game
+    projection, then encoded as the fields are (shared Linear and norm, map memory Linear
+    and norm) into one more map memory row, first. A key and a value in every spatial
+    sublayer (always attendable; rotary identity: the centre, heading 0; body frame:
+    isotropic at the origin), never a query, never updated by the blocks, no temporal
+    state. The same parameters as "full" (the map memory projection is the fields').
+  - "none": no game token and no game projection; the ship rows are the whole trunk.
+  - "register": a full trunk token (query, key, temporal state) whose first projection is a
+    learned constant `encoder.register_input` (2 x width, N(0, 1) at the start; gelu of it
+    stands for gelu(norm(W x + b))), then the shared Linear and norm. No globals and no
+    position code: the centre's code under the random offset is information (where the
+    origin sits in code space), so with it the token would not be compute only. It keeps
+    the rotary identity at the centre.
+- `globals_in_ships`: every ship row's input also holds `Obs.globals` (the ship projection's
+  input 10 wider).
+- **Carry:** (blocks, E, 1 + N, 4, state_width) in every mode, so the rollout store, the
+  evaluation runner's merged carries and the league are unchanged. With "cross" and "none"
+  row 0 is not read and comes out zero.
+- **Every query has a key:** in "full", "cross" and "register" the game token is always a
+  key. In "none", an environment with no living ship and no field in use takes every ship
+  slot as a key (only there; elsewhere the mask is the plain one), so no softmax runs over
+  no keys and `attention_scales_with_keys`' ln(n) stays finite. Those rows' outputs are
+  meaningless, as any masked row's. (On the CPU, torch's attention gives zeros, not NaN,
+  for a fully masked row; the rule does not rely on any backend's handling.)
+- **Diagnostics:** the representation taps' live mask (lean.learn.diagnostics) has the game
+  row only when it is a trunk token.
+
+Parameters (`parameter_counts`; default 2,216,585):
+
+| game_token | globals_in_ships off | on |
+|---|---|---|
+| full | 2,216,585 | 2,219,145 (+2,560) |
+| cross | 2,216,585 | 2,219,145 (+2,560) |
+| none | 2,204,297 (-12,288) | 2,206,857 (-9,728) |
+| register | 2,204,553 (-12,032) | 2,207,113 (-9,472) |
+
+Planned arms: C "none" + globals_in_ships, B "full" + globals_in_ships, D "cross", E
+"register" + globals_in_ships. A run sets them with `--settings` ({"model": {"game_token":
+"none", "globals_in_ships": true}}); they shape the model, so `--start` and `--resume` take
+the checkpoint's. Tests: `tests/test_game_token.py`.
 
 ## Removed (queue item 27, author 2026-11-29)
 

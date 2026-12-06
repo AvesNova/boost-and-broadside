@@ -296,6 +296,18 @@ def validate(args, root, game, archive, worker, output):
     )
 
 
+CHECKPOINT_WEIGHTS = ("ema", "live", "uniform")
+
+
+def checkpoint_argument(text: str) -> tuple[Path, str]:
+    """`--checkpoint`'s value: (path, weights) of PATH (the EMA weights) or PATH:WEIGHTS
+    (CHECKPOINT_WEIGHTS)."""
+    path, colon, weights = text.rpartition(":")
+    if colon and weights in CHECKPOINT_WEIGHTS:
+        return Path(path), weights
+    return Path(text), "ema"
+
+
 def make_parser():
     parser = argparse.ArgumentParser(
         prog="python -m lean.eval sd-elo",
@@ -323,10 +335,14 @@ def make_parser():
             continue
         command.add_argument(
             "--checkpoint",
-            type=Path,
+            type=checkpoint_argument,
             action="append",
             default=[],
-            help="add a readable EMA checkpoint to the catalog",
+            metavar="PATH[:WEIGHTS]",
+            help=(
+                "add a readable checkpoint to the catalog: its EMA weights, or the weights named "
+                "after a colon (ema, live or uniform); repeat the option for several"
+            ),
         )
         command.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
         command.add_argument("--max-envs", type=int, help="cap environments per batch")

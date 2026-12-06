@@ -457,7 +457,7 @@ class Taps:
     """Forward hooks on each trunk block's last sublayer: its output tokens (the residual
     stream after the block) and its MLP's hidden activations (the input of mlp_output), on the
     live tokens only (`mask` (B, 1 + N) bool, set before each forward: the game token and the
-    attendable ships)."""
+    attendable ships; (B, N) when the game token is not a trunk token)."""
 
     def __init__(self, policy) -> None:
         self.mask: Tensor | None = None
@@ -561,8 +561,10 @@ def diagnose(
         for batch in store.batches(loss_names, chosen):
             inputs = loss_inputs(store, batch, blank_teacher)
             observation = inputs[0]
-            game_token = torch.ones_like(observation.key_mask[..., :1])
-            taps.mask = torch.cat([game_token, observation.key_mask], -1).flatten(0, 1)
+            live = observation.key_mask
+            if policy.config.game_token_in_trunk:
+                live = torch.cat([torch.ones_like(live[..., :1]), live], -1)
+            taps.mask = live.flatten(0, 1)
             _, measures = minibatch_loss(
                 config,
                 policy,
