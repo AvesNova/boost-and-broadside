@@ -171,7 +171,9 @@ class Archive:
 
 
 def checkpoints(pool, extra) -> dict[str, NetworkAgent]:
-    """Resolve every compatible stored identity with a readable checkpoint, plus explicit ones."""
+    """Resolve every compatible stored identity with a readable checkpoint, plus explicit ones:
+    `extra` holds paths (the EMA weights) or (path, weights) pairs (weights "ema", "live" or
+    "uniform"; sd_cli's `--checkpoint PATH[:WEIGHTS]`)."""
     from pathlib import Path
 
     agents = {}
@@ -183,8 +185,9 @@ def checkpoints(pool, extra) -> dict[str, NetworkAgent]:
             if agent.id == identity:
                 agents[identity] = agent
                 break
-    for path in extra:
-        agent = NetworkAgent(str(path.resolve()))
+    for item in extra:
+        path, weights = item if isinstance(item, tuple) else (item, "ema")
+        agent = NetworkAgent(str(Path(path).resolve()), weights)
         agents[agent.id] = agent
     return agents
 
