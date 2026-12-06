@@ -26,6 +26,14 @@ checkpoints to the collector with `--checkpoint`): equal-size Elo at 1/4/16/64, 
 exchange-rate curves (v2/.tmp/sd-elo-rotated-quadratic/) and the leave-one-pair-out offsets
 (v2/.tmp/sd-elo-leave-pair-out/).
 
+Q0. **Game token: full token vs cross-only (arm, before Q1; author 2026-12-07).** Today the
+    game token (globals: zone, clock, alive counts; arena-centre position) is a full trunk
+    token: a query in every spatial sublayer, with its own temporal state, so it can gather
+    from the ships and pass that on. Arm: the game token becomes keys and values only, like
+    the fields (encoded once, never updated; 8 query tokens instead of 9). BC + RL from
+    scratch, seed 3, control B4DR10D; parameters nearly equal (only the game token's use
+    changes). Needs a setting (default: full token). If cross-only plays as well, packed rows
+    carry no extra query tokens per packed game (its game keys masked per game like the ships).
 Q1. **Packed games (build).** Several small games in one network row so mixed-size training
     has no empty slots. Pack only around the network: simulate each size in its own batch,
     gather the seats into packed rows before the forward pass, split the outputs after; rollout
@@ -57,8 +65,8 @@ Q4. **Lopsided league arm (build + arm).** League games dealt as splits of the 8
     1:2; the self-play half stays 4v4. Fork from B4DR10D@100M, 96 updates; control B4DR10D's own
     100M->200M. Watch the reward mix and game length (an outnumbered agent can earn reward by
     surviving). Cheap pre-check first: B4DR10D's league win rate per opponent from its train.log.
-    Target 50% (author 2026-12-07). Decision left: whether scripted league members get
-    handicaps too. Caveat: the live agent never has the larger fleet in league games.
+    Target 50%, every league member handicapped, scripted included (author 2026-12-07).
+    Caveat: the live agent never has the larger fleet in league games.
 Q5. **Architecture arms (BC + RL each, seed 3, control B4DR10D).** Same number of sublayers
     (6) and nearly equal parameters (author 2026-12-07). Today 2 blocks of (temporal, spatial,
     spatial): 2,216,585 parameters (one temporal sublayer 279,808, one spatial 295,232).
