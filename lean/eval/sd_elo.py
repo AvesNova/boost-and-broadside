@@ -1,4 +1,8 @@
-"""Scale-dependent Bradley–Terry ratings for the compatible games in the master pool."""
+"""Scale-dependent Bradley–Terry ratings for the compatible games in the master pool.
+
+A policy's strength at n ships is quadratic in log2(n / REFERENCE_SIZE) over 1..MAX_SHIPS,
+parameterised by its slopes per doubling at both ends, which are bounded below so strength
+rises with size."""
 
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
-from scipy.optimize import minimize
+from scipy.optimize import brentq, minimize
 from scipy.special import expit
 
 from lean.eval.rating import ELO_PER_NAT
@@ -26,6 +30,13 @@ ANCHOR_ELO = 1000.0
 MAX_SHIPS = 64
 Z95 = 1.959963984540054
 MIN_SLOPE = 1e-6
+LOW_LOG_SIZE = math.log2(1 / REFERENCE_SIZE)
+HIGH_LOG_SIZE = math.log2(MAX_SHIPS / REFERENCE_SIZE)
+LOG_SIZE_SPAN = HIGH_LOG_SIZE - LOW_LOG_SIZE
+SLOPE_SIZES = (1, REFERENCE_SIZE, MAX_SHIPS)
+# The crossover band is searched this many doublings beyond the supported range.
+BAND_REACH = 60.0
+BAND_STEP = 1 / 32
 Pairing = tuple[str, str, int, int]
 Counts = tuple[int, int, int]  # A wins, B wins, draws
 
@@ -105,8 +116,47 @@ class Pool:
         return cls(dict(agents), {k: tuple(v) for k, v in counts.items()}, stores)
 
 
+def size_basis(log_sizes) -> np.ndarray:
+    """Strength coefficients of the low-end and high-end slopes, zero at the reference size.
+
+    Inside the supported range the slope per doubling moves linearly from the low-end slope
+    at one ship to the high-end slope at MAX_SHIPS, so strength is quadratic in log size.
+    Outside it the slope stays at the nearer end's value."""
+    t = np.asarray(log_sizes, dtype=float)
+    clipped = np.clip(t, LOW_LOG_SIZE, HIGH_LOG_SIZE)
+    low = (HIGH_LOG_SIZE * clipped - clipped**2 / 2) / LOG_SIZE_SPAN
+    high = (clipped**2 / 2 - LOW_LOG_SIZE * clipped) / LOG_SIZE_SPAN
+    weights = slope_basis(clipped)
+    return np.stack((low, high), axis=-1) + (t - clipped)[..., None] * weights
+
+
+def slope_basis(log_sizes) -> np.ndarray:
+    """Weights of the low-end and high-end slopes in the slope per doubling at a log size."""
+    clipped = np.clip(np.asarray(log_sizes, dtype=float), LOW_LOG_SIZE, HIGH_LOG_SIZE)
+    return np.stack(
+        ((HIGH_LOG_SIZE - clipped) / LOG_SIZE_SPAN, (clipped - LOW_LOG_SIZE) / LOG_SIZE_SPAN),
+        axis=-1,
+    )
+
+
+def size_features(n, m) -> np.ndarray:
+    """Matchup features [1, A's basis at n, B's basis at m]; multiply by `Design.pair`."""
+    n, m = np.broadcast_arrays(np.asarray(n, dtype=float), np.asarray(m, dtype=float))
+    if not (np.all(np.isfinite(n)) and np.all(np.isfinite(m)) and n.min() > 0 and m.min() > 0):
+        raise ValueError("team sizes must be positive and finite")
+    return np.concatenate(
+        (
+            np.ones(n.shape + (1,)),
+            size_basis(np.log2(n / REFERENCE_SIZE)),
+            size_basis(np.log2(m / REFERENCE_SIZE)),
+        ),
+        axis=-1,
+    )
+
+
 class Design:
-    """Work in log-odds units. The anchor has a zero intercept and its own free slope."""
+    """Work in log-odds units. Each policy has an intercept at the reference size (zero for the
+    anchor) and its slopes per doubling at one ship and at MAX_SHIPS, both bounded below."""
 
     def __init__(self, members, anchor: str):
         self.members = tuple(sorted(set(members)))
@@ -114,28 +164,57 @@ class Design:
         if anchor not in self.members:
             raise ValueError(f"anchor {anchor} has no eligible games")
         self.bases = {a: i for i, a in enumerate(a for a in self.members if a != anchor)}
-        self.slopes = {a: i + len(self.bases) for i, a in enumerate(self.members)}
-        self.width = len(self.bases) + len(self.slopes)
+        offset = len(self.bases)
+        self.low_slopes = {a: offset + i for i, a in enumerate(self.members)}
+        offset += len(self.members)
+        self.high_slopes = {a: offset + i for i, a in enumerate(self.members)}
+        self.width = offset + len(self.members)
+
+    @property
+    def slope_count(self) -> int:
+        return len(self.low_slopes) + len(self.high_slopes)
 
     def pair(self, a: str, b: str) -> np.ndarray:
-        """Three rows for the intercept difference and the two signed slopes."""
-        rows = np.zeros((3, self.width))
+        """Five rows matching `size_features`: the intercept difference, A's two slope
+        coefficients, then B's with the opposite sign."""
+        rows = np.zeros((5, self.width))
         if a in self.bases:
             rows[0, self.bases[a]] += 1
         if b in self.bases:
             rows[0, self.bases[b]] -= 1
-        rows[1, self.slopes[a]] = 1
-        rows[2, self.slopes[b]] = -1
+        rows[1, self.low_slopes[a]] = 1
+        rows[2, self.high_slopes[a]] = 1
+        rows[3, self.low_slopes[b]] = -1
+        rows[4, self.high_slopes[b]] = -1
         return rows
 
     def row(self, a: str, b: str, n: float, m: float) -> np.ndarray:
-        return np.array([1, log_size(n), log_size(m)]) @ self.pair(a, b)
+        return size_features(n, m) @ self.pair(a, b)
+
+    def ratings(self, member: str, log_sizes) -> np.ndarray:
+        """One rating row per log size."""
+        basis = size_basis(np.atleast_1d(np.asarray(log_sizes, dtype=float)))
+        rows = np.zeros((len(basis), self.width))
+        if member in self.bases:
+            rows[:, self.bases[member]] = 1
+        rows[:, self.low_slopes[member]] = basis[:, 0]
+        rows[:, self.high_slopes[member]] = basis[:, 1]
+        return rows
 
     def rating(self, member: str, size: float) -> np.ndarray:
+        return self.ratings(member, log_size(size))[0]
+
+    def slope(self, member: str, size: float) -> np.ndarray:
+        """Row for the slope per doubling at a size."""
         row = np.zeros(self.width)
-        if member in self.bases:
-            row[self.bases[member]] = 1
-        row[self.slopes[member]] = log_size(size)
+        row[self.low_slopes[member]], row[self.high_slopes[member]] = slope_basis(log_size(size))
+        return row
+
+    def curvature(self, member: str) -> np.ndarray:
+        """Row for the change in slope per doubling, per doubling (the second derivative)."""
+        row = np.zeros(self.width)
+        row[self.low_slopes[member]] = -1 / LOG_SIZE_SPAN
+        row[self.high_slopes[member]] = 1 / LOG_SIZE_SPAN
         return row
 
 
@@ -166,15 +245,15 @@ class Fit:
             value = score @ np.logaddexp(0, -logits) + (games - score) @ np.logaddexp(0, logits)
             return value, x.T @ (games * expit(logits) - score)
 
-        initial = np.r_[np.zeros(len(design.bases)), np.full(len(design.slopes), 2.0)]
-        bounds = [(None, None)] * len(design.bases) + [(MIN_SLOPE, None)] * len(design.slopes)
+        initial = np.r_[np.zeros(len(design.bases)), np.full(design.slope_count, 2.0)]
+        bounds = [(None, None)] * len(design.bases) + [(MIN_SLOPE, None)] * design.slope_count
         optimum = minimize(
             loss,
             initial,
             jac=True,
             method="L-BFGS-B",
             bounds=bounds,
-            options={"maxiter": 1200, "ftol": 2e-13, "gtol": 2e-7},
+            options={"maxiter": 3000, "ftol": 2e-13, "gtol": 2e-7},
         )
         if not optimum.success:
             fit.status = "optimizer_failed"
@@ -215,10 +294,13 @@ class Fit:
         result = {}
         for member in self.design.members:
             base, base_error = self.contrast(self.design.rating(member, REFERENCE_SIZE))
-            slope_row = self.design.rating(member, 2 * REFERENCE_SIZE) - self.design.rating(
-                member, REFERENCE_SIZE
-            )
-            slope, slope_error = self.contrast(slope_row)
+            slopes = {}
+            for size in SLOPE_SIZES:
+                slope, slope_error = self.contrast(self.design.slope(member, size))
+                slopes[str(size)] = dict(
+                    estimate=slope * ELO_PER_NAT, ci95=elo_interval(slope, slope_error, 0)
+                )
+            bend, bend_error = self.contrast(self.design.curvature(member))
             effective = {}
             for size in sizes:
                 estimate, error = self.contrast(self.design.rating(member, size))
@@ -232,8 +314,8 @@ class Fit:
             result[member] = dict(
                 base_elo=ANCHOR_ELO + base * ELO_PER_NAT,
                 base_ci95=elo_interval(base, base_error, ANCHOR_ELO),
-                elo_per_doubling=slope * ELO_PER_NAT,
-                slope_ci95=elo_interval(slope, slope_error, 0),
+                elo_per_doubling=slopes,
+                curvature=dict(estimate=bend * ELO_PER_NAT, ci95=elo_interval(bend, bend_error, 0)),
                 effective_elo=effective,
             )
         return result
@@ -294,13 +376,13 @@ class Fit:
         if not 1 <= max_size <= MAX_SHIPS:
             raise ValueError(f"surface size must be between 1 and {MAX_SHIPS}")
         sizes = np.arange(1, max_size + 1)
-        n, m = np.meshgrid(sizes, sizes, indexing="ij")
-        x = np.stack(
-            (np.ones_like(n), np.log2(n / REFERENCE_SIZE), np.log2(m / REFERENCE_SIZE)), axis=-1
-        )
-        pair = self.design.pair(a, b)
-        logits = x @ (pair @ self.beta)
-        spread = np.einsum("...i,ij,...j->...", x, pair @ self.covariance @ pair.T, x)
+        logs = np.log2(sizes / REFERENCE_SIZE)
+        rows_a = self.design.ratings(a, logs)
+        rows_b = self.design.ratings(b, logs)
+        logits = (rows_a @ self.beta)[:, None] - (rows_b @ self.beta)[None, :]
+        spread_a = np.einsum("ij,jk,ik->i", rows_a, self.covariance, rows_a)
+        spread_b = np.einsum("ij,jk,ik->i", rows_b, self.covariance, rows_b)
+        spread = spread_a[:, None] + spread_b[None, :] - 2 * rows_a @ self.covariance @ rows_b.T
         error = Z95 * np.sqrt(np.maximum(0.0, spread))
         return dict(
             a=a,
@@ -313,48 +395,93 @@ class Fit:
             within_observed_ranges=[[not self.support(a, b, s, t) for t in sizes] for s in sizes],
         )
 
+    def equivalent_log_size(self, stronger: str, weaker: str, n: float) -> float:
+        """Log size at which the stronger policy's strength equals the weaker's at n ships.
+
+        Strengths rise with size, so the root is unique; outside the supported range the
+        strength continues at the end slope."""
+        target = float(self.design.rating(weaker, n) @ self.beta)
+
+        def gap(t):
+            return float(self.design.ratings(stronger, t)[0] @ self.beta) - target
+
+        low_gap, high_gap = gap(LOW_LOG_SIZE), gap(HIGH_LOG_SIZE)
+        if low_gap >= 0:
+            return LOW_LOG_SIZE - low_gap / float(self.beta[self.design.low_slopes[stronger]])
+        if high_gap <= 0:
+            return HIGH_LOG_SIZE - high_gap / float(self.beta[self.design.high_slopes[stronger]])
+        return float(brentq(gap, LOW_LOG_SIZE, HIGH_LOG_SIZE, xtol=1e-12))
+
     def crossover(self, a: str, b: str, n: float) -> dict:
-        """Pick the fitted stronger policy at N and invert its score contrast at 50%."""
+        """Pick the fitted stronger policy at N and find its size with equal strength.
+
+        The interval is the set of sizes M where the strength contrast at (M, N) is within
+        1.96 standard errors of zero, which can be unbounded or split into pieces."""
         if a == b or n < 1:
             raise ValueError("crossover requires two distinct policies and a reference size >= 1")
         gap, error = self.contrast(self.design.row(a, b, n, n))
         stronger, weaker = (a, b) if gap >= 0 else (b, a)
-        # Evaluate rating contrast as G + B log2(M/N). Invert the joint Wald band
-        # (Fieller's interval), which can be unbounded if the slope approaches zero.
-        g = self.design.row(stronger, weaker, n, n)
-        s = self.design.pair(stronger, weaker)[1]
-        value, _ = self.contrast(g)
-        slope, _ = self.contrast(s)
-        log_fraction = -value / slope
-        vgg = g @ self.covariance @ g
-        vgs = g @ self.covariance @ s
-        vss = s @ self.covariance @ s
-        qa = float(slope**2 - Z95**2 * vss)
-        qb = 2 * (value * slope - Z95**2 * vgs)
-        qc = value**2 - Z95**2 * vgg
-        ships = n * 2**log_fraction
-        interval = ratio_interval = None
-        if qa > 0:
-            center = -qb / (2 * qa)
-            radius = math.sqrt(max(0.0, qb**2 - 4 * qa * qc)) / (2 * qa)
-            low, high = center - radius, center + radius
-            interval = [scale(n, low), scale(n, high)]
-            ratio_interval = [scale(1.0, -high), scale(1.0, -low)]
+        root = self.equivalent_log_size(stronger, weaker, n)
+        low, high, disjoint = self.band(stronger, weaker, n, root)
+        reference = log_size(n)
+        ships = scale(REFERENCE_SIZE, root)
+
+        def ships_at(t):
+            return None if t is None else scale(REFERENCE_SIZE, t)
+
+        def ratio_at(t):
+            return None if t is None else scale(1.0, reference - t)
+
         return dict(
             stronger=stronger,
             weaker=weaker,
             weaker_ships=n,
             equivalent_ships=ships,
-            ratio=scale(1.0, -log_fraction),
-            ships_ci95=interval,
-            ratio_ci95=ratio_interval,
+            ratio=scale(1.0, reference - root),
+            ships_ci95=[ships_at(low), ships_at(high)],
+            ratio_ci95=[ratio_at(high), ratio_at(low)],
             ranking_uncertain=abs(gap) <= Z95 * error,
-            interval_unbounded=qa <= 0,
-            feasible=ships >= 1,
+            interval_unbounded=low is None or high is None,
+            interval_disjoint=disjoint,
+            feasible=ships is not None and ships >= 1,
             support=self.support(stronger, weaker, ships, n)
-            if ships > 0
+            if ships
             else ["size_a_outside_observed_range"],
         )
+
+    def band(
+        self, stronger: str, weaker: str, n: float, root: float
+    ) -> tuple[float | None, float | None, bool]:
+        """Edges of the Wald band's piece around the root, in log size (None: unbounded), and
+        whether the band has other pieces."""
+        target = self.design.rating(weaker, n)
+
+        def excess(t):
+            rows = self.design.ratings(stronger, t) - target
+            value = rows @ self.beta
+            spread = np.einsum("ij,jk,ik->i", rows, self.covariance, rows)
+            return value**2 - Z95**2 * spread
+
+        grid = np.union1d(
+            np.arange(LOW_LOG_SIZE - BAND_REACH, HIGH_LOG_SIZE + BAND_REACH, BAND_STEP), [root]
+        )
+        inside = excess(grid) <= 0
+        start = int(np.searchsorted(grid, root))
+        inside[start] = True
+        left = start
+        while left > 0 and inside[left - 1]:
+            left -= 1
+        right = start
+        while right < len(grid) - 1 and inside[right + 1]:
+            right += 1
+
+        def edge(outer, inner):
+            return float(brentq(lambda t: excess(t)[0], grid[outer], grid[inner], xtol=1e-10))
+
+        low = None if left == 0 else edge(left - 1, left)
+        high = None if right == len(grid) - 1 else edge(right + 1, right)
+        disjoint = bool(inside[:left].any() or inside[right + 1 :].any())
+        return low, high, disjoint
 
 
 def scale(value: float, power: float) -> float | None:

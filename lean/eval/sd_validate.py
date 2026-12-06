@@ -13,7 +13,7 @@ from scipy.stats import binom, binomtest
 from lean.eval.evaluator import ship_bucket
 from lean.eval.rating import bradley_terry_fit
 from lean.eval.sd_batch import Game
-from lean.eval.sd_elo import Fit, canonical
+from lean.eval.sd_elo import REFERENCE_SIZE, Fit, canonical
 
 REPEATS = 32
 EQUAL_LOSS_MARGIN = 0.02
@@ -107,8 +107,7 @@ def plan(fit: Fit, members, repeats=REPEATS) -> list[dict]:
         for a, b in pairs:
             gap, _ = candidate(a, b, n, n)
             strong, weak = (a, b) if gap >= 0 else (b, a)
-            slope = fit.beta[fit.design.slopes[strong]]
-            size = n * 2 ** (-abs(gap) / slope)
+            size = REFERENCE_SIZE * 2 ** fit.equivalent_log_size(strong, weak, n)
             lo, hi = math.ceil(size) - 1, math.floor(size) + 1
             if not 1 <= lo < hi <= n:
                 continue

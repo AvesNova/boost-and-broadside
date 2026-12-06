@@ -1,3 +1,4 @@
+import json
 import math
 from collections import Counter
 from itertools import combinations, product
@@ -14,12 +15,12 @@ from lean.eval.sd_crossover import (
     crossover_targets,
     plan_crossover,
 )
-from lean.eval.sd_elo import Design, Fit
+from lean.eval.sd_elo import REFERENCE_SIZE, Z95, Design, Fit
 
 
 def test_coverage_stations_use_repeat_evidence_near_the_center_and_attainable_flanks():
     design = Design("abc", "a")
-    beta = np.array([-0.8, 0.5, 3.0, 2.7, 3.2])
+    beta = np.array([-0.8, 0.5, 2.4, 2.9, 3.4, 3.6, 2.5, 3.0])
     counts = {}
     for a, b in combinations("abc", 2):
         for n, m in product((2, 4, 8, 16, 32, 64), repeat=2):
@@ -67,7 +68,9 @@ def test_frozen_error_probes_search_the_missing_side_and_stop_after_a_bracket():
     from lean.eval.sd_followup import Forecast, confirmed_errors, follow_up_targets, plan_follow_up
 
     design = Design("abc", "a")
-    fit = Fit(design, {}, design.width, "identified", np.array([0.0, 0.0, 3.0, 3.0, 3.0]))
+    fit = Fit(
+        design, {}, design.width, "identified", np.array([0.0, 0.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0])
+    )
     center = Target(("a", "b", 16, 16), 4, "center", 16, 0)
     other = Target(("b", "c", 16, 16), 4, "center", 16, 0)
     forecasts = [
@@ -127,3 +130,56 @@ def test_forecast_loader_uses_only_completed_compatible_collection_games(tmp_pat
     assert rows[0].expected == pytest.approx(1.2)
     assert rows[0].observed == pytest.approx(0.5)
     archive.db.close()
+
+
+def known_fit(beta, covariance):
+    design = Design("ab", "a")
+    counts = {("a", "b", n, n): (1, 1, 0) for n in (1, 64)}
+    return Fit(design, counts, design.width, "identified", np.array(beta), covariance)
+
+
+def test_crossover_root_solves_the_quadratic_and_continues_past_the_range():
+    # b's intercept, the slopes at one ship (a, b), then the slopes at 64 ships (a, b).
+    fit = known_fit([-1.0, 2.0, 1.0, 2.0, 2.0], np.eye(5) * 1e-4)
+    cross = fit.crossover("a", "b", 32)
+    t = math.log2(cross["equivalent_ships"] / REFERENCE_SIZE)
+    # a is linear with slope 2; b's slope is 1 at one ship and 2 at 64 ships.
+    b_at_32 = -1.0 + 1.5 * 2 + (1 / 12) * 4
+    assert cross["stronger"] == "a"
+    assert 2 * t == pytest.approx(b_at_32)
+    assert fit.prediction("a", "b", cross["equivalent_ships"], 32)["expected_score"] == (
+        pytest.approx(0.5)
+    )
+    # Matching a at 2 ships needs b below one ship, on the continued end slope.
+    beyond = known_fit([6.0, 2.0, 1.0, 2.0, 2.0], np.eye(5) * 1e-4).crossover("a", "b", 2)
+    assert beyond["stronger"] == "b" and beyond["weaker"] == "a"
+    t = math.log2(beyond["equivalent_ships"] / REFERENCE_SIZE)
+    a_at_2 = 2 * -2.0
+    b_at_one_ship = 6.0 + 1.5 * -3 + (1 / 12) * 9
+    assert t < -3
+    assert b_at_one_ship + 1.0 * (t + 3) == pytest.approx(a_at_2)
+    assert not beyond["feasible"]
+    json.dumps(beyond, allow_nan=False)
+
+
+def test_crossover_band_matches_a_dense_scan_and_flags_an_unbounded_side():
+    rng = np.random.default_rng(3)
+    root = rng.normal(size=(5, 5)) * 0.1
+    fit = known_fit([-0.6, 1.2, 0.8, 1.6, 2.4], root @ root.T + np.eye(5) * 0.01)
+    cross = fit.crossover("a", "b", 8)
+    stronger, weaker = cross["stronger"], cross["weaker"]
+    grid = np.linspace(-8, 8, 160001)
+    rows = fit.design.ratings(stronger, grid) - fit.design.rating(weaker, 8)
+    spread = np.einsum("ij,jk,ik->i", rows, fit.covariance, rows)
+    inside = np.abs(rows @ fit.beta) <= Z95 * np.sqrt(spread)
+    low, high = np.log2(np.array(cross["ships_ci95"]) / REFERENCE_SIZE)
+    assert grid[inside].min() == pytest.approx(low, abs=1e-3)
+    assert grid[inside].max() == pytest.approx(high, abs=1e-3)
+    assert not cross["interval_unbounded"] and not cross["interval_disjoint"]
+
+    # An imprecise slope at 64 ships leaves the upper side unbounded.
+    covariance = np.eye(5) * 1e-4
+    covariance[4, 4] = covariance[3, 3] = 4.0
+    wide = known_fit([-0.6, 1.2, 0.8, 1.6, 0.2], covariance).crossover("a", "b", 32)
+    assert wide["interval_unbounded"]
+    assert wide["ships_ci95"][1] is None

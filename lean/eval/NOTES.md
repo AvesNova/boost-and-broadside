@@ -43,8 +43,31 @@ python -m lean.eval sd-elo validate ../data/ratings
 using the stock game config and current game and inference versions. It uses learned policy
 games, including self-play with different ship counts. Reports include effective Elo, joint
 model-based confidence intervals, and support flags. The crossover report holds the fitted
-weaker policy's size fixed, and flags uncertain ordering or an unbounded interval. The surface
-arrays are indexed by A's ship count, then B's.
+weaker policy's size fixed, and flags uncertain ordering, an unbounded interval
+(`interval_unbounded`, the missing edge `null`) or a band in several pieces
+(`interval_disjoint`). The surface arrays are indexed by A's ship count, then B's.
+
+The model: with x = log2(ships / 8), policy A's strength is g_A + s_A x + q_A x², and A on n
+ships beats B on m with log-odds strength_A(x(n)) − strength_B(x(m)). The anchor
+`31058025154d` has g = 0. Each policy is parameterised by its slopes per doubling at one ship
+and at 64 ships (x = −3 and +3), both bounded below by `MIN_SLOPE`, so strength rises with
+size across 1..64 ships: s is their mean and q is their difference over 12. Below one ship or
+above 64 the strength continues at the end slope. The design stays linear in the parameters,
+so the Wald covariance from the Fisher information gives every contrast's interval. A fit
+with a slope at its bound reports `slope_at_boundary` and is not used. `policies` reports, per
+policy, the base Elo at 8 ships, `elo_per_doubling` at 1, 8 and 64 ships, `curvature` (the
+change in Elo per doubling per doubling) and `effective_elo` per size. The crossover solves
+strength_stronger(M) = strength_weaker(N) for M (unique because strengths rise); its interval
+is the set of M where the contrast is within 1.96 standard errors of zero, with the edges
+found by root finding on a grid of log M that reaches 60 doublings past the supported range.
+
+Why quadratic: on 834k games, a 5-fold held-out log loss by cell was 0.3374 per game for the
+earlier line in log size, 0.3179 for the quadratic, 0.3178 for the quadratic with a shared
+scale temperature and 0.3180 for a 7-knot spline with the temperature. The fitted equal-size
+gaps follow the raw head-to-heads far better: B4DR10D@100M against B4DR13D@600M at 1v1 is
+−66 Elo raw, −230 under the line and −95 under the quadratic. The collector steers by the
+latest fit (bucket information, crossover targets, follow-up probes and frozen forecasts), so
+batches collected after a switch to this model sample under it.
 
 Collection writes to `store-sd-elo.sqlite`. The same store holds equal-size and unequal-size
 games. Use immutable checkpoint snapshots. The collector discovers accessible checkpoint

@@ -75,7 +75,8 @@ def snapshot(pool: Pool, fit: Fit, elapsed: float) -> dict:
         parameter_rank=fit.rank,
         free_parameters=fit.design.width,
         seconds=elapsed,
-        interval_method="95% model-based joint Wald; crossover uses Fieller inversion",
+        model="per-policy quadratic in log2 fleet size, slopes at 1 and 64 ships bounded below",
+        interval_method="95% model-based joint Wald; crossover inverts the Wald band",
         stores=pool.stores,
         eligible_games=sum(map(sum, pool.counts.values())),
         unequal_games=sum(sum(v) for (*_, n, m), v in pool.counts.items() if n != m),
@@ -84,7 +85,8 @@ def snapshot(pool: Pool, fit: Fit, elapsed: float) -> dict:
         policies=policies,
         covariance_log_odds=fit.covariance.tolist() if fit.usable else None,
         intercept_indices=fit.design.bases,
-        slope_indices=fit.design.slopes,
+        low_slope_indices=fit.design.low_slopes,
+        high_slope_indices=fit.design.high_slopes,
     )
 
 
@@ -145,7 +147,7 @@ def collect(args, root, game, archive, worker, output):
             if (
                 args.strategy == "crossover"
                 and fit.usable
-                and agents.keys() <= fit.design.slopes.keys()
+                and agents.keys() <= fit.design.low_slopes.keys()
             ):
                 targets = crossover_targets(fit, agents, pool.counts, args.buckets)
                 plan = plan_crossover(targets, args.roster, costs)

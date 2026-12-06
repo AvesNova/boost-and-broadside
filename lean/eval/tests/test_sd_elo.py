@@ -5,7 +5,17 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from lean.eval.sd_elo import Design, Fit, Pool
+from lean.eval.rating import ELO_PER_NAT
+from lean.eval.sd_elo import (
+    MIN_SLOPE,
+    REFERENCE_SIZE,
+    Design,
+    Fit,
+    Pool,
+    size_basis,
+    size_features,
+    slope_basis,
+)
 from lean.eval.store import Store
 from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 from lean.game import GameConfig
@@ -54,31 +64,72 @@ def test_full_store_filters_and_reorients(tmp_path):
     assert pool.stores["store-old.sqlite"] == dict(total=10, eligible=4, equal_self_play=1)
 
 
-def synthetic_counts():
+SYNTHETIC_SIZES = (1, 2, 4, 8, 16, 32)
+
+
+def simulated_counts(beta, games=2000, sizes=SYNTHETIC_SIZES):
     design = Design("abc", "a")
-    beta = np.array([-0.7, 0.8, 2.0, 1.4, 2.4])
     counts = {}
     for a, b in combinations("abc", 2):
-        for n, m in product((2, 4, 8, 16), repeat=2):
-            wins = round(2000 * expit(design.row(a, b, n, m) @ beta))
-            counts[a, b, n, m] = (wins, 2000 - wins, 0)
-    return counts, beta
+        for n, m in product(sizes, repeat=2):
+            wins = round(games * expit(design.row(a, b, n, m) @ beta))
+            counts[a, b, n, m] = (wins, games - wins, 0)
+    return counts
 
 
-def test_fit_recovers_scaling_and_joint_crossover():
+def simulated_self_play(beta, n, m, games=1000):
+    wins = round(games * expit(Design("abc", "a").row("a", "a", n, m) @ beta))
+    return wins, games - wins, 0
+
+
+def synthetic_counts():
+    # Intercepts of b and c; slopes at one ship for a, b, c; slopes at 64 ships for a, b, c.
+    beta = np.array([-0.7, 0.8, 2.6, 1.0, 1.8, 1.4, 1.8, 3.0])
+    return simulated_counts(beta), beta
+
+
+def test_size_basis_is_quadratic_inside_and_linear_outside():
+    t = np.linspace(-3, 3, 13)
+    low, high = 1.5, 0.3
+    strength = size_basis(t) @ [low, high]
+    slope = (low + high) / 2
+    curvature = (high - low) / 12
+    np.testing.assert_allclose(strength, slope * t + curvature * t**2)
+    np.testing.assert_allclose(slope_basis(t) @ [low, high], slope + 2 * curvature * t)
+    beyond = size_basis(np.array([3.0, 5.0, -3.0, -4.0])) @ [low, high]
+    assert beyond[1] - beyond[0] == pytest.approx(2 * high)
+    assert beyond[3] - beyond[2] == pytest.approx(-low)
+
+
+def test_fit_recovers_quadratic_scaling_and_joint_crossover():
     counts, beta = synthetic_counts()
     fit = Fit.solve(counts, "a")
     assert fit.usable
-    np.testing.assert_allclose(fit.beta, beta, atol=0.003)
+    np.testing.assert_allclose(fit.beta, beta, atol=0.01)
     x = fit.design.row
     np.testing.assert_allclose(x("a", "b", 4, 10) + x("b", "c", 10, 18), x("a", "c", 4, 18))
     assert (
         fit.prediction("a", "b", 16, 16)["elo_difference"]
         > fit.prediction("a", "b", 4, 4)["elo_difference"]
     )
+    policies = fit.policies((1, 8, 64))
+    slopes = policies["c"]["elo_per_doubling"]
+    assert slopes["1"]["estimate"] == pytest.approx(1.8 * ELO_PER_NAT, rel=0.01)
+    assert slopes["64"]["estimate"] == pytest.approx(3.0 * ELO_PER_NAT, rel=0.01)
+    assert slopes["8"]["estimate"] == pytest.approx(
+        (1.8 + (3.0 - 1.8) * 3 / 6) * ELO_PER_NAT, rel=0.01
+    )
+    curvature = policies["c"]["curvature"]
+    assert curvature["ci95"][0] < (3.0 - 1.8) / 6 * ELO_PER_NAT < curvature["ci95"][1]
+
+    truth = Fit(fit.design, counts, fit.design.width, "identified", beta, fit.covariance)
     cross = fit.crossover("b", "a", 16)
-    truth = 16 * 2 ** (-1.3 / 2)
-    assert cross["ships_ci95"][0] < truth < cross["ships_ci95"][1]
+    expected = REFERENCE_SIZE * 2 ** truth.equivalent_log_size(
+        cross["stronger"], cross["weaker"], 16
+    )
+    assert (cross["stronger"], cross["weaker"]) == ("a", "b")
+    assert cross["ships_ci95"][0] < expected < cross["ships_ci95"][1]
+    assert not cross["interval_unbounded"] and not cross["interval_disjoint"]
     assert cross["ratio"] == pytest.approx(16 / cross["equivalent_ships"])
     assert fit.prediction("a", "b", cross["equivalent_ships"], 16)[
         "expected_score"
@@ -86,18 +137,41 @@ def test_fit_recovers_scaling_and_joint_crossover():
     assert fit.prediction("b", "a", 4, 16)["observed_score"] == pytest.approx(
         1 - fit.prediction("a", "b", 16, 4)["observed_score"]
     )
-    assert fit.prediction("b", "a", 40, 4)["support"] == [
+    assert fit.prediction("b", "a", 64, 1)["support"] == [
         "size_a_outside_observed_range",
         "ratio_outside_pair_range",
     ]
 
+    # Equal sizes leave a common shift of every low-end slope and of every high-end slope.
     equal = {k: v for k, v in counts.items() if k[2] == k[3]}
     fit = Fit.solve(equal, "a")
     assert fit.status == "rank_deficient"
-    assert fit.rank == fit.design.width - 1
+    assert fit.rank == fit.design.width - 2
     assert fit.covariance is None
-    equal["a", "a", 4, 8] = (200, 800, 0)
+    for n, m in ((1, 2), (16, 32)):
+        assert not Fit.solve(equal, "a").usable
+        equal["a", "a", n, m] = simulated_self_play(beta, n, m)
     assert Fit.solve(equal, "a").usable
+
+
+def test_linear_scaling_fits_as_zero_curvature():
+    beta = np.array([-0.7, 0.8, 2.0, 1.4, 2.4, 2.0, 1.4, 2.4])
+    fit = Fit.solve(simulated_counts(beta), "a")
+    assert fit.usable
+    np.testing.assert_allclose(fit.beta, beta, atol=0.01)
+    for policy in fit.policies((8,)).values():
+        low, high = policy["curvature"]["ci95"]
+        assert low < 0 < high
+
+
+def test_slopes_stay_at_the_lower_bound_when_strength_would_fall():
+    # Policy c gets weaker with size at the high end.
+    beta = np.array([-0.7, 0.8, 2.0, 1.4, 2.4, 2.0, 1.4, -1.0])
+    fit = Fit.solve(simulated_counts(beta), "a")
+    assert fit.status == "slope_at_boundary"
+    assert not fit.usable
+    assert fit.beta[fit.design.high_slopes["c"]] == pytest.approx(MIN_SLOPE)
+    assert np.all(fit.beta[len(fit.design.bases) :] >= MIN_SLOPE)
 
 
 def test_runner_cutoff_streams_completions_during_drain():
@@ -217,7 +291,7 @@ def test_sampler_floor_rotation_full_band_and_pending_covariance():
     assert np.trace(sampler.target @ draw.covariance) < np.trace(sampler.target @ fit.covariance)
 
     pair = fit.design.pair("a", "b")
-    feature = np.array([[1.0, -1.0, 0.0]])
+    feature = size_features(4, 8)[None]
     weight = np.array([0.2])
     gain = fisher_gain(pair, feature, weight, fit.covariance, sampler.target)
     after = update(fit.covariance, feature @ pair, weight)

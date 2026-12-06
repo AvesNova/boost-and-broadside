@@ -11,7 +11,7 @@ import numpy as np
 from scipy.special import expit
 
 from lean.eval.sd_batch import Game
-from lean.eval.sd_elo import MAX_SHIPS, REFERENCE_SIZE, Fit, Pairing
+from lean.eval.sd_elo import MAX_SHIPS, Fit, Pairing, size_features
 
 # One station per doubling of the geometric mean of the two fleet sizes.
 SCALE_BANDS = MAX_SHIPS.bit_length() - 1
@@ -51,7 +51,7 @@ def grid(buckets: tuple[int, ...]):
     logs = np.log2(sizes)
     scale = logs.mean(axis=1)
     octave = np.minimum(scale.astype(int), SCALE_BANDS - 1)
-    features = np.column_stack((np.ones(len(sizes)), logs - np.log2(REFERENCE_SIZE)))
+    features = size_features(sizes[:, 0], sizes[:, 1])
     return sizes, scale, octave, features
 
 

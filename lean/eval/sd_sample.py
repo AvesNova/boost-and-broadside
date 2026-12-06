@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from functools import cache
 from itertools import combinations, combinations_with_replacement, product
@@ -11,7 +10,7 @@ import numpy as np
 from scipy.special import expit
 
 from lean.eval.sd_batch import DEFAULT_BUCKETS, Game
-from lean.eval.sd_elo import MAX_SHIPS, REFERENCE_SIZE, Fit, Pairing
+from lean.eval.sd_elo import MAX_SHIPS, Fit, Pairing, size_features
 
 TARGET_SIZES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
 # Starting seconds per game. Sizes 8 and 128 come from the laptop refill benchmark.
@@ -32,7 +31,7 @@ def sizes_in(bucket: int, self_play: bool) -> tuple[np.ndarray, np.ndarray, np.n
         dtype=int,
     ).reshape(-1, 2)
     n, m = sizes.T
-    x = np.column_stack((np.ones(len(n)), np.log2(n / REFERENCE_SIZE), np.log2(m / REFERENCE_SIZE)))
+    x = size_features(n, m) if len(n) else np.zeros((0, 5))
     # Approximate equal mass per interval on the two logarithmic axes.
     weights = 1.0 / (n * m)
     if len(weights):
@@ -42,12 +41,8 @@ def sizes_in(bucket: int, self_play: bool) -> tuple[np.ndarray, np.ndarray, np.n
 
 def whole_space(fit: Fit) -> np.ndarray:
     """Quadratic form for mean predictive-score variance across pairs and log sizes."""
-    x = np.array(
-        [
-            (1, math.log2(n / REFERENCE_SIZE), math.log2(m / REFERENCE_SIZE))
-            for n, m in product(TARGET_SIZES, repeat=2)
-        ]
-    )
+    n, m = np.array(list(product(TARGET_SIZES, repeat=2))).T
+    x = size_features(n, m)
     target = np.zeros((fit.design.width, fit.design.width))
     pairs = list(combinations(fit.design.members, 2))
     for a, b in pairs:
@@ -59,7 +54,7 @@ def whole_space(fit: Fit) -> np.ndarray:
 
 
 def fisher_gain(rows, features, fisher_weight, covariance, target):
-    """Score a pair's candidate sizes using 3x3 projections of the global matrices."""
+    """Score a pair's candidate sizes using 5x5 projections of the global matrices."""
     columns = rows @ covariance
     variance = np.einsum("ij,ij->i", features @ (columns @ rows.T), features)
     reduction = np.einsum("ij,ij->i", features @ (columns @ target @ columns.T), features)
@@ -84,7 +79,7 @@ class Candidates:
         self.seen = np.array([counts[cell] for cell in self.cells], dtype=float)
         self.density = density
         self.rows = self.fisher = None
-        if fit.usable and a in fit.design.slopes and b in fit.design.slopes:
+        if fit.usable and a in fit.design.low_slopes and b in fit.design.low_slopes:
             self.rows = fit.design.pair(a, b)
             z = self.features @ (self.rows @ fit.beta)
             self.fisher = expit(z) * expit(-z)
@@ -129,7 +124,7 @@ class Sampler:
             self.members,
             key=lambda a: (
                 recent.get(a, -1),
-                a in self.fit.design.slopes,
+                a in self.fit.design.low_slopes,
                 appearances[a],
                 seen[a],
                 a,
