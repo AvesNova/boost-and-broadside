@@ -11,3 +11,4 @@ and record the new source hash.
 | game | 1 | bbdb02f7 | the merged tree of origin/core defines version 1 |
 | inference | 1 | 23d3a65c | inference hashes 4325a5960d35 and 4f63cd103068 (the hash-derived ids before version numbers) are acknowledged equivalent to version 1; `migrate --alias` merges their agents into the version-1 ids and keeps every game. Evidence: the same checkpoints under different identities scored consistently within sampling noise (82/78/26/18 comparisons at 1v1/4v4/16v16/64v64; 2/4/2/4 beyond 2 sigma; rms z 0.8-1.4) |
 | inference | 1 | f2eb613e | no behaviour change: Optional explicit capacity, tick cutoff and streaming completion reports for evaluation batches |
+| inference | 1 | 50f68630 | no behaviour change: game_token and globals_in_ships settings; at their defaults the model is unchanged (bitwise equal outputs against core on a fixed input and on a rated checkpoint) |

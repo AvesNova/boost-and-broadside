@@ -372,3 +372,25 @@ def test_frozen_validation_pairs_scores_and_detects_bad_unequal_calibration():
     assert scored["unequal_covered"] == 0
     assert scored["larger_side_score_residual"] == pytest.approx(-0.4)
     assert scored["status"] == "provisional"
+
+
+def test_a_checkpoint_argument_names_its_weights(tmp_path):
+    """Catches `--checkpoint PATH` no longer meaning the EMA weights, or PATH:live not adding
+    the live weights as their own agent."""
+    from types import SimpleNamespace
+
+    from lean.eval.sd_batch import checkpoints
+    from lean.eval.sd_cli import checkpoint_argument, make_parser
+    from lean.eval.store import NetworkAgent
+
+    path = tmp_path / "run:1.pt"
+    path.write_bytes(b"weights")
+    assert checkpoint_argument(str(path)) == (path, "ema")
+    assert checkpoint_argument(f"{path}:live") == (path, "live")
+    assert checkpoint_argument(f"{path}:uniform") == (path, "uniform")
+    arguments = make_parser().parse_args(
+        ["collect", str(tmp_path), "--checkpoint", str(path), "--checkpoint", f"{path}:live"]
+    )
+    agents = checkpoints(SimpleNamespace(agents={}), arguments.checkpoint)
+    expected = {NetworkAgent(str(path), weights) for weights in ("ema", "live")}
+    assert set(agents.values()) == expected and len(agents) == 2
