@@ -83,6 +83,17 @@ games also enter the master pool. The predictive interval check measures future 
 scores under the fitted model. Read it alongside the held-out comparison with per-size Elo
 and the signed residuals before using the SD-Elo intervals for decisions.
 
+The live handoff on 2026-12-06 drained all 392 games in batch 1055. A row-by-row check
+against a consistent SQLite backup verified that the handoff preserved every previously
+saved game and its metadata. The crossover worker appended 655 games in batches 1056–1059
+to the same store. All 655 entered the full-store refit, which reached 830,533 eligible games.
+
+In the 128-ship bucket, 290 of the first 399 crossover games had frozen pregame scores
+between 25% and 75%, compared with 1,254 of 4,048 in the preceding 24 batches in that bucket.
+The first forecast-error batch, 1059, saved eight probe games and 248 coverage games in
+the 32-ship bucket. These checks measure the sampling mix and confirm that both kinds of
+games reach the pool.
+
 ## Files
 
 - `runner.py`: `play(game_config, queue, scripted_table, policies, bf16=...)`. E environments
