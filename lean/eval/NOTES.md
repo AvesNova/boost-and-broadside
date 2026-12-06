@@ -25,6 +25,48 @@ joint action per ship and tick), or an agent id in the store. Game options
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
 then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`, `report`, `elo`.
 
+## Full-store SD-Elo
+
+Use the project's `tools` extra for SD-Elo. Run from the project root with
+`OPENBLAS_NUM_THREADS=1` to keep the small matrix operations on one BLAS thread.
+
+```bash
+python -m lean.eval sd-elo fit ../data/ratings --output /tmp/sd-elo-fit.json
+python -m lean.eval sd-elo fit ../data/ratings --pair A B --sizes 10 22 \
+    --crossover-size 32 --surface --output /tmp/sd-elo-matchup.json
+python -m lean.eval sd-elo collect ../data/ratings --batches 8
+python -m lean.eval sd-elo validate ../data/ratings
+```
+
+`A` and `B` are policy IDs in the fit. The fit reads every `store-*.sqlite` in the pool home
+using the stock game config and current game and inference versions. It uses learned policy
+games, including self-play with different ship counts. Reports include effective Elo, joint
+model-based confidence intervals, and support flags. The crossover report holds the fitted
+weaker policy's size fixed, and flags uncertain ordering or an unbounded interval. The surface
+arrays are indexed by A's ship count, then B's.
+
+Collection writes to `store-sd-elo.sqlite`. The same store holds equal-size and unequal-size
+games. Use immutable checkpoint snapshots. The collector discovers accessible checkpoint
+paths from the pool and accepts additional EMA checkpoints through repeated `--checkpoint PATH`
+arguments. It runs one total-ship bucket per batch. Seven of every eight completed batches cover
+the seven ship buckets. The eighth compares expected information gain per second from observed
+batch costs. Within each roster and bucket, the sampler draws games in small lots and updates
+the expected information for scheduled games. The default coverage share is 25%.
+`--coverage-share 0.5` gives underplayed regions half the sampling weight when validation
+shows the model's forecasts need more coverage. Game conditions use each side's actual size.
+
+The worker commits outcomes and their per-batch IDs at segment boundaries, including during
+the drain. A restart keeps committed games, marks the old batch interrupted, and starts a new
+batch with a fresh seed. `--batches 0` collects continuously. SIGINT or SIGTERM tells collection
+to stop after the current batch. Collection and validation share a worker lock in the pool.
+Batch progress goes to stdout as JSON lines. The latest full-store fit goes to
+`POOL/sd-elo/latest-fit.json` after each collection batch.
+
+Validation saves frozen predictions and the eventual comparison in `POOL/sd-elo`. Its new
+games also enter the master pool. The predictive interval check measures future empirical
+scores under the fitted model. Read it alongside the held-out comparison with per-size Elo
+and the signed residuals before using the SD-Elo intervals for decisions.
+
 ## Files
 
 - `runner.py`: `play(game_config, queue, scripted_table, policies, bf16=...)`. E environments

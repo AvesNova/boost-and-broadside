@@ -9,6 +9,7 @@
     python -m lean.eval ladder STORE AGENT [AGENT ...] [--sizes 1 4 16 64] [--target-elo 30]
         [--budget N] [--out DIR]
     python -m lean.eval ratio STORE AGENT AGENT
+    python -m lean.eval sd-elo {fit,collect,validate} POOL_DIRECTORY
     python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
     python -m lean.eval migrate STORE [--alias HASH ...] [--apply]
     python -m lean.eval identities STORE
@@ -107,6 +108,10 @@ def name_of(agent) -> str:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["sd-elo"]:
+        from lean.eval import sd_cli
+
+        return sd_cli.main(sys.argv[2:])
     if sys.argv[1:2] == ["versions"]:
         from lean.eval import versions
 

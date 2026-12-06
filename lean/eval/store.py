@@ -64,6 +64,19 @@ NOT NULL,
 """
 
 STYLE_COLUMNS = tuple(f"{seat}_{name}" for seat in "ab" for name in MEASURES)
+GAME_COLUMNS = (
+    "agent_a",
+    "agent_b",
+    "side",
+    "conditions",
+    "result",
+    "length",
+    "margin",
+    *STYLE_COLUMNS,
+)
+INSERT_GAME = (
+    f"INSERT INTO games ({', '.join(GAME_COLUMNS)}) VALUES ({', '.join('?' * len(GAME_COLUMNS))})"
+)
 
 
 def _style_select(where: tuple[str, str] = ("", "")) -> str:
@@ -269,21 +282,8 @@ class Store:
                 sides, results, lengths, styles, margins, strict=True
             )
         ]
-        names = (
-            "agent_a",
-            "agent_b",
-            "side",
-            "conditions",
-            "result",
-            "length",
-            "margin",
-            *STYLE_COLUMNS,
-        )
         with self.connection:
-            self.connection.executemany(
-                f"INSERT INTO games ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
-                rows,
-            )
+            self.connection.executemany(INSERT_GAME, rows)
 
     def styles(self, conditions: str, agents=None, mirrored: str | None = None) -> list[dict]:
         """The `styles` view's rows under the conditions (of `agents`' ids only, if given), as

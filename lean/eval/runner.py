@@ -607,6 +607,9 @@ def play(
     batched: bool | None = None,
     refill=None,
     scripted_seats: bool | None = None,
+    ship_capacity: int | None = None,
+    tick_cutoff: int | None = None,
+    on_records=None,
 ) -> Outcome:
     """Play the queue's games (see the module's docstring) on at most `envs` environments on
     the table's device (fewer for a short queue: Q / `slot_games`, at least `minimum_envs`;
@@ -622,7 +625,10 @@ def play(
     host). At most ceil(`deal_share` x E) games start in a segment (the networks' batch width
     follows it). `seconds`: the cutoff in seconds of play, after which no game starts (None: the
     queue's end). `refill(records) -> Queue | None` (see the module's docstring) is called after
-    every segment; appended games may not have more ships than the first queue's largest game.
+    every segment; appended games must fit the allocated ship capacity (default: the first
+    queue's largest game). `tick_cutoff` is a nonnegative multiple of the segment length.
+    No games start after it, except the opening deal when the cutoff is zero. `on_records`
+    receives nonempty completion records during both play and drain.
     `scripted_seats`: whether any seat is scripted or random (default: read from the queue; give
     it with `refill` when only later games have one). Every draw comes from torch's default
     generators (a compiled graph cannot take a generator object), seeded by `seed` inside a fork
@@ -630,6 +636,8 @@ def play(
     seconds)` is called after each segment. The Outcome covers every game of the queue, the
     appended ones included.
     """
+    if tick_cutoff is not None and (tick_cutoff < 0 or tick_cutoff % segment):
+        raise ValueError("tick_cutoff must be a nonnegative multiple of segment")
     policies = list(policies)
     bf16 = [True] * len(policies) if bf16 is None else list(bf16)
     devices = list(range(torch.cuda.device_count())) if scripted_table.device.type == "cuda" else []
@@ -655,6 +663,9 @@ def play(
             batched=batched,
             refill=refill,
             scripted_seats=scripted_seats,
+            ship_capacity=ship_capacity,
+            tick_cutoff=tick_cutoff,
+            on_records=on_records,
         ).run()
 
 
@@ -680,10 +691,14 @@ class _Run:
         batched,
         refill,
         scripted_seats,
+        ship_capacity,
+        tick_cutoff,
+        on_records,
     ):
         device = scripted_table.device
         self.game_config, self.table, self.device = game_config, scripted_table, device
         self.segment, self.seconds, self.progress, self.refill = segment, seconds, progress, refill
+        self.tick_cutoff, self.on_records = tick_cutoff, on_records
         self.queue = queue.to(device)
         self.host = queue.to("cpu")
         total = len(queue)
@@ -693,7 +708,10 @@ class _Run:
             envs = min(envs, total, max(minimum_envs, -(-total // slot_games)))
         self.envs = envs
         self.deal_rows = max(1, math.ceil(deal_share * envs))
-        self.ships = int(queue.team_sizes().sum(-1).max())
+        largest = int((self.host.size_a + self.host.size_b).max())
+        self.ships = largest if ship_capacity is None else ship_capacity
+        if self.ships < largest:
+            raise ValueError("a queued game exceeds the allocated ship capacity")
         self.count = len(policies)
         self.networks = [
             network(policy, precision_) for policy, precision_ in zip(policies, bf16, strict=True)
@@ -777,7 +795,7 @@ class _Run:
         if len(games) == 0:
             return
         if int(games.team_sizes().sum(-1).max()) > self.ships:
-            raise ValueError("an appended game has more ships than the call's largest")
+            raise ValueError("an appended game exceeds the allocated ship capacity")
         self.host = Queue(
             *(
                 torch.cat([old, new.cpu()])
@@ -843,6 +861,9 @@ class _Run:
         )
         first, limit = min(envs, len(self.host)), len(self.host)
         open_queue = self.refill is not None
+        if self.tick_cutoff == 0:
+            limit, open_queue = first, False
+        ticks = reported = 0
         deals = self.deals_from(first, self.deal_rows)
         taken = torch.zeros((), dtype=torch.long, device=device)
         limit_tensor = torch.tensor(limit, device=device)
@@ -900,14 +921,22 @@ class _Run:
             values = torch.cat([value.reshape(-1) for value in read]).tolist()
             used, busy, in_play = values[0], values[1], values[2:]
             first += used
+            ticks += self.segment
             elapsed = time.perf_counter() - started
             if self.progress is not None:
                 self.progress(first, busy, elapsed)
-            if self.seconds is not None and elapsed > self.seconds and limit > first:
+            tick_limit = self.tick_cutoff is not None and ticks >= self.tick_cutoff
+            time_limit = self.seconds is not None and elapsed > self.seconds and limit > first
+            if tick_limit or time_limit:
                 limit = first  # the cutoff: no game starts from here
                 open_queue = False
+            records = None
+            if self.on_records is not None and first - busy > reported:
+                records = self.records(first)
+                self.on_records(records)
+                reported = first - busy
             if open_queue:
-                more = self.refill(self.records(limit))
+                more = self.refill(records if records is not None else self.records(limit))
                 if more is None:
                     open_queue = False
                 elif len(more):
