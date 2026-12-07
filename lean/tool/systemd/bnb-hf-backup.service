@@ -1,0 +1,15 @@
+[Unit]
+Description=Back up B&B runs and ratings to the Hugging Face hub (python -m lean.tool.hf_backup)
+
+[Service]
+Type=oneshot
+Slice=bnb.slice
+WorkingDirectory=%h/avesnova/boost-and-broadside/v2
+# Never prompt for the GPG passphrase: when the agent has forgotten it, this backup fails and the
+# next one (after any interactive use of pass) catches up.
+Environment=PASSWORD_STORE_GPG_OPTS=--pinentry-mode=error
+ExecStart=%h/.local/bin/with-secrets huggingface -- %h/avesnova/boost-and-broadside/v2/.venv/bin/python -m lean.tool.hf_backup
+StandardOutput=append:%h/avesnova/boost-and-broadside/data/cache/hf-backup.log
+StandardError=append:%h/avesnova/boost-and-broadside/data/cache/hf-backup.log
+Nice=10
+IOSchedulingClass=idle

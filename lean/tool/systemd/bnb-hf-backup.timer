@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up B&B runs and ratings to the Hugging Face hub every 30 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
