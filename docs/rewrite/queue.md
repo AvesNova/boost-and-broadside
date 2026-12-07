@@ -14,9 +14,25 @@ core when sensible (author 2026-11-27).
 
 ## Running
 
-- SD-Elo crossover collector (`bnb-sdelo-collect`, bnb.slice, core, quadratic model from batch
-  1106). It holds the GPU; GPU items below pause it between batches (SIGTERM stops it after the
-  current batch) and restart it after.
+GPU queue (author 2026-12-08: keep the GPU always busy, order by the coordinator's judgement).
+Runner `bnb-queue` (systemd user unit, enabled, bnb.slice) runs data/queue/jobs/*.sh in name
+order under data/gpu.lock; markers .done / .failed / .running; training jobs resume from their
+latest checkpoint after a crash; with the queue empty it runs the SD-Elo collector as filler
+(data/queue/filler.sh) and stops it when a job appears. Log data/queue/runner.log. Each arm is
+rated right after it trains on the per-size ladders (rate.sh, 1/4/16/64, averaged and live at
+the final checkpoint, with the control B4DR10D), so each result lands before the next arm.
+
+Order and reasons:
+1. B16DR16D: game-token stage 2, arm D (cross-only token, no globals in ships): finishes Q0.
+2. B17DR17D: Q5a, 3 x (temporal, spatial). 3. B18DR18D: Q5b, temporal + 5 spatial (settings
+   exist, no build).
+4. Q5c, 6 spatial without temporal (build agent running; queued as jobs 070/080 when merged).
+5. Q4 lopsided league (build after Q5c; fork from B4DR10D@100M, 96 updates, control its own
+   100M->200M).
+6. Q1 packed games (largest build, after Q4), then Q2 the multi-size arm 1:1:2.
+7. Seed repeats of whatever stands out (first candidate: globals in ships, B15DR15D, at 64v64).
+Not queued: Q3 (confounded; optional), Q6 and the SD-Elo slope-at-bound decision (SD-Elo
+crossover rating resumes later; meanwhile the filler keeps adding games).
 
 ## Queue from 2026-12-07 (author)
 
