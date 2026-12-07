@@ -33,6 +33,9 @@ tools = [
     "shap>=0.47",
     # The short CMA-ES search of the yardstick (docs/rewrite/scripted-screening.md).
     "cma>=4.0",
+    # Run and rating backups to the Hugging Face hub (python -m lean.tool.hf_backup).
+    "huggingface-hub>=1.0",
+    "hf-xet>=1.1",
 ]
 
 [project.scripts]

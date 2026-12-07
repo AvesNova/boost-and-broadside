@@ -165,3 +165,20 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
   checkpoint), a resume that continued at the next update, and a rerun of the finished run
   (exit 0, nothing redone). Not run anywhere yet: `uv sync` against the PyTorch index (that
   box cannot reach it), the GPU steps, the systemd unit and the Slurm file.
+
+## Hugging Face backup (`hf_backup.py`, `systemd/bnb-hf-backup.*`)
+
+`python -m lean.tool.hf_backup` uploads `data/runs/*`, `data/ratings` (SQLite stores as
+consistent snapshots under `ratings/stores`) and `data/archive` to a Hugging Face repository, one
+`upload_folder` call per source, skipping files the repository already holds at the same size.
+W&B folders, caches, pid/lock/key files and files changed in the last two minutes are left out.
+`--dry-run` prints the plan with sizes and needs no token.
+
+The token comes only from `HF_TOKEN`, via `with-secrets huggingface`. The timer runs the backup
+30 minutes after the previous one ends (so the first long upload never overlaps the next), in
+`bnb.slice` at idle I/O priority, logging to `data/cache/hf-backup.log`. It never prompts for the
+GPG passphrase: once the agent forgets it (`max-cache-ttl`, 8 hours here) backups fail with exit 2
+until `pass` is used interactively again, and the next one catches up. Install:
+
+    ln -sf $PWD/lean/tool/systemd/bnb-hf-backup.* ~/.config/systemd/user/
+    systemctl --user daemon-reload && systemctl --user enable --now bnb-hf-backup.timer
