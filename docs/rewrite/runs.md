@@ -57,6 +57,8 @@ scales).
 | B17DR17D | ns010+blocks=3+spatial_per_block=1 · bc s3 → rl s3 | Next state 010, blocks 3, spatial per block 1, seed 3 | data/runs/B17DR17D_ns010-blocks3-spatial_per_block1 |  | docs/rewrite/run-configs/B17DR17D.json | same run |  |  |  |  |  | queued (gpu queue; Q5a architecture: 3 x (temporal, spatial)) | verified |
 | B18D | bc:ns010+blocks=1+spatial_per_block=5-s3 | Next state 010, blocks 1, spatial per block 5, seed 3 | data/runs/B18DR18D_ns010-blocks1-spatial_per_block5 |  | docs/rewrite/run-configs/B18DR18D.json |  |  |  |  |  | rated as B18DR18D | queued (gpu queue; Q5b architecture: temporal + 5 spatial) | verified |
 | B18DR18D | ns010+blocks=1+spatial_per_block=5 · bc s3 → rl s3 | Next state 010, blocks 1, spatial per block 5, seed 3 | data/runs/B18DR18D_ns010-blocks1-spatial_per_block5 |  | docs/rewrite/run-configs/B18DR18D.json | same run |  |  |  |  |  | queued (gpu queue; Q5b architecture: temporal + 5 spatial) | verified |
+| B19D | bc:ns010+blocks=1+spatial_per_block=6+temporal=false-s3 | Next state 010, blocks 1, spatial per block 6, temporal false, seed 3 | data/runs/B19DR19D_ns010-blocks1-spatial_per_block6-temporalfalse |  | docs/rewrite/run-configs/B19DR19D.json |  |  |  |  |  | rated as B19DR19D | queued (gpu queue; Q5c architecture: 6 spatial, no temporal) | verified |
+| B19DR19D | ns010+blocks=1+spatial_per_block=6+temporal=false · bc s3 → rl s3 | Next state 010, blocks 1, spatial per block 6, temporal false, seed 3 | data/runs/B19DR19D_ns010-blocks1-spatial_per_block6-temporalfalse |  | docs/rewrite/run-configs/B19DR19D.json | same run |  |  |  |  |  | queued (gpu queue; Q5c architecture: 6 spatial, no temporal) | verified |
 <!-- runs:end -->
 
 ## Checks (no code)
