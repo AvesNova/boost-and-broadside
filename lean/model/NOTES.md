@@ -437,6 +437,34 @@ Planned arms: C "none" + globals_in_ships, B "full" + globals_in_ships, D "cross
 "none", "globals_in_ships": true}}); they shape the model, so `--start` and `--resume` take
 the checkpoint's. Tests: `tests/test_game_token.py`.
 
+## No temporal sublayer (queue item Q5c, author 2026-12-08; default unchanged)
+
+`ModelConfig.temporal` (default True; class "both" in the run-code settings map). False: a
+block has no temporal sublayer, only its `spatial_per_block` spatial ones, so the policy has
+no recurrent state and a tick's outputs read only that tick's observation (memory only
+through the fog fields, `visible` and `since_seen`). The arm is `{"temporal": false,
+"blocks": 1, "spatial_per_block": 6}`: six spatial sublayers, the six residual layers of
+the default's depth scale (s = 2/6). `blocks` 6 x `spatial_per_block` 1 is the same network
+with other parameter names.
+
+- **Why a flag and not zero temporal sublayers per block:** a block is built as (temporal,
+  spatial x n), and zero spatial sublayers per block was already allowed; a flag is the
+  matching switch for the other sublayer, keeps `blocks` meaning the block count, and keeps
+  the default's module names (every checkpoint key) as they were. A ModelConfig pickled
+  before the field reads True.
+- **Carry:** `carry_blocks` is `blocks` with temporal sublayers, else 0, so the carry is
+  (0, E, 1 + N, 4, state_width): no elements. The rollout store, the league's carries and the
+  evaluation runner's merged carry (`carry_shape` reads `carry_blocks`; a network's part is
+  `carry[:0]`) keep their code. `step` and `sequence` return an empty carry of the incoming
+  one's other dimensions and never read the incoming one.
+- **Parameters:** a temporal sublayer 279,808, a spatial 295,232; six spatial sublayers
+  **2,247,433** (default 2,216,585; +30,848, +1.4%).
+
+Tests: `tests/test_no_temporal.py` (the default unchanged, a pickled config, parameter
+counts, the depth scale, shapes and the empty carry, no dependence on the incoming carry or
+resets, a CPU training step). At the default, outputs on a fixed input are bitwise equal to
+core's before the setting (rotary and body frame), with the same state-dict keys.
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the

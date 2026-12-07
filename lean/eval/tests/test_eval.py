@@ -451,8 +451,9 @@ def test_calls_split_by_ship_bucket():
 
 def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_path, monkeypatch):
     """Review C7: a default network, a GRU network with one block and a narrower state, a
-    body-frame network and a privileged-critic, multi-horizon network share one runner call;
-    every pairing among them plays and is stored."""
+    body-frame network, a privileged-critic, multi-horizon network and a network with no
+    temporal sublayer (an empty carry) share one runner call; every pairing among them plays
+    and is stored."""
     from lean.learn import LearnConfig, WeightAverages, save_checkpoint
 
     torch.manual_seed(0)
@@ -461,6 +462,7 @@ def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_pat
         model.ModelConfig(recurrence="gru", blocks=1, recurrent_width=64),
         model.ModelConfig(body_frame=True),
         model.ModelConfig(privileged_critic=True, next_state_horizons=(1, 4)),
+        model.ModelConfig(temporal=False, blocks=1, spatial_per_block=6),
     ]
     nets = []
     for index, config in enumerate(configs):
@@ -480,9 +482,10 @@ def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_pat
     evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
     requests = [(nets[0], other, (1, 1), 2) for other in nets[1:]]
     requests.append((nets[1], nets[2], (1, 1), 2))
+    requests.append((nets[4], nets[1], (1, 1), 2))
     counts = evaluator.ensure(requests)
-    assert calls == [4] and [entry["games"] for entry in counts] == [2, 2, 2, 2]
-    assert store.total_games() == 8
+    assert calls == [5] and [entry["games"] for entry in counts] == [2] * 6
+    assert store.total_games() == 12
 
 
 def test_the_batched_call_stacks_only_networks_of_one_config():

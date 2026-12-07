@@ -153,6 +153,7 @@
  "model.state_critic_trunk_features": "both",
  "model.game_token": "both",
  "model.globals_in_ships": "both",
+ "model.temporal": "both",
  "run.environments": "both",
  "run.bc_updates": "bc",
  "run.rl_updates": "rl",

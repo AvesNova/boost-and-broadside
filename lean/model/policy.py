@@ -273,6 +273,10 @@ class ModelConfig:
     "cross" and "none".
     globals_in_ships: every ship token's input also holds Obs.globals (the ship projection's
     input wider by GLOBAL_FEATURES).
+    temporal: each block starts with a temporal sublayer (the default). False: no temporal
+    sublayer and no recurrent state; a block is its `spatial_per_block` spatial sublayers,
+    the carry has no blocks (`carry_blocks` 0) and a tick's outputs read only its
+    observation.
     """
 
     width: int = 128
@@ -336,6 +340,18 @@ class ModelConfig:
     opponent_win_rate_critic: bool = False
     game_token: str = "full"
     globals_in_ships: bool = False
+    temporal: bool = True
+
+    @property
+    def carry_blocks(self) -> int:
+        """The carry's leading size: one per temporal sublayer (`blocks`, or 0 without
+        temporal sublayers)."""
+        return self.blocks if self.temporal else 0
+
+    @property
+    def sublayers_per_block(self) -> int:
+        """Residual sublayers in one block: the temporal one (when `temporal`) and the spatial."""
+        return int(self.temporal) + self.spatial_per_block
 
     @property
     def game_token_in_trunk(self) -> bool:
@@ -860,13 +876,14 @@ class HeadGroup(nn.Module):
 
 
 class Block(nn.Module):
-    """One temporal sublayer, then `spatial_per_block` spatial sublayers (v2's temporal_first).
-    Every sublayer is one residual block of recurrentgemma's depth scale."""
+    """One temporal sublayer, then `spatial_per_block` spatial sublayers (v2's temporal_first);
+    with ModelConfig.temporal False the spatial sublayers only (`temporal` None). Every
+    sublayer is one residual block of recurrentgemma's depth scale."""
 
     def __init__(self, config: ModelConfig):
         super().__init__()
-        residual_layers = config.blocks * (1 + config.spatial_per_block)
-        self.temporal = Temporal(config, residual_layers)
+        residual_layers = config.blocks * config.sublayers_per_block
+        self.temporal = Temporal(config, residual_layers) if config.temporal else None
         self.spatial = nn.ModuleList(
             Spatial(config, residual_layers) for _ in range(config.spatial_per_block)
         )
@@ -879,7 +896,8 @@ class Policy(nn.Module):
     is (blocks, E, 1 + N, 4, state_width) float32: token 0 is the game token (zero and
     unused when ModelConfig.game_token is "cross" or "none"), token 1 + n ship slot n; per
     token row 0 is the recurrent state (RG-LRU or GRU) and rows 1..3 the convolution's last
-    three inputs, oldest first. Field slots have no carry.
+    three inputs, oldest first. Field slots have no carry. With ModelConfig.temporal False the
+    carry has no blocks (carry_blocks 0) and is never read.
     """
 
     def __init__(self, config: ModelConfig):
@@ -897,6 +915,8 @@ class Policy(nn.Module):
             raise ValueError("opponent_win_rate_critic and state_critic are alternatives")
         if config.state_critic_trunk_features and not config.state_critic:
             raise ValueError("state_critic_trunk_features needs state_critic")
+        if config.blocks < 1 or config.sublayers_per_block < 1:
+            raise ValueError("the trunk needs at least one block of at least one sublayer")
         self.config = config
         if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
             raise ValueError("ring_directions must be even")
@@ -1021,9 +1041,12 @@ class Policy(nn.Module):
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
     def initial_carry(self, envs: int, slots: int, device) -> Tensor:
-        """The zero recurrent state, (blocks, envs, 1 + slots, 4, state_width) float32."""
+        """The zero recurrent state, (carry_blocks, envs, 1 + slots, 4, state_width) float32
+        (no blocks, so no elements, without temporal sublayers)."""
         config = self.config
-        return torch.zeros(config.blocks, envs, 1 + slots, 4, config.state_width, device=device)
+        return torch.zeros(
+            config.carry_blocks, envs, 1 + slots, 4, config.state_width, device=device
+        )
 
     def step(
         self,
@@ -1233,11 +1256,12 @@ class Policy(nn.Module):
         lead = 1 if in_trunk else 0
         new_carry = []
         for index, block in enumerate(self.blocks):
-            block_carry = carry[index] if in_trunk else carry[index][:, 1:]
-            tokens, block_carry = block.temporal(tokens, block_carry, fresh, keep)
-            if not in_trunk:
-                block_carry = torch.cat([torch.zeros_like(block_carry[:, :1]), block_carry], 1)
-            new_carry.append(block_carry)
+            if block.temporal is not None:
+                block_carry = carry[index] if in_trunk else carry[index][:, 1:]
+                tokens, block_carry = block.temporal(tokens, block_carry, fresh, keep)
+                if not in_trunk:
+                    block_carry = torch.cat([torch.zeros_like(block_carry[:, :1]), block_carry], 1)
+                new_carry.append(block_carry)
             tokens = tokens.flatten(0, 1)
             for spatial in block.spatial:
                 tokens = spatial(tokens, memory, attention_mask, rotary, log_keys)
@@ -1297,7 +1321,8 @@ class Policy(nn.Module):
             value_logits,
             next_state,
             hit_logits,
-            torch.stack(new_carry),
+            # Without temporal sublayers the carry has no blocks: the incoming one is not read.
+            torch.stack(new_carry) if new_carry else carry.new_zeros((0, *carry.shape[1:])),
             incoming_logits,
             damage_logits,
             seen_logits,

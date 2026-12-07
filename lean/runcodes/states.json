@@ -735,7 +735,8 @@
   "run.code_epoch": 0,
   "model.game_token": "full",
   "model.globals_in_ships": false,
-  "learn.fixed_size_share": 0.0
+  "learn.fixed_size_share": 0.0,
+  "model.temporal": true
  },
  "epochs": [
   {
