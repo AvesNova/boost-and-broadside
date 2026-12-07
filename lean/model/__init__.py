@@ -4,6 +4,7 @@ next-state heads (see lean/CONTRACT.md)."""
 
 from lean.model.policy import (
     ModelConfig,
+    Packing,
     Policy,
     draw_position_offset,
     next_state_target,
@@ -13,6 +14,7 @@ from lean.model.value import decode_value, hl_gauss_targets, value_bin_centres
 
 __all__ = [
     "ModelConfig",
+    "Packing",
     "Policy",
     "decode_value",
     "draw_position_offset",

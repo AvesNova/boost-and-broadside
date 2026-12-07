@@ -191,6 +191,19 @@ def incoming_targets(config: ModelConfig, record: Tensor) -> tuple[Tensor, Tenso
 
 # ModelConfig.game_token's values.
 GAME_TOKEN_MODES = ("full", "cross", "none", "register")
+# The game token modes packed games support (Packing): each packed game's own trunk token.
+PACKED_GAME_TOKEN_MODES = ("full", "register")
+
+
+class Packing(NamedTuple):
+    """Several games in one row (packed games, lean/model/NOTES.md "Packed games"): the row's
+    G game tokens lead its trunk, then its N ship slots; `slot_game` (B, N) long is each ship
+    slot's game in its row (0 to G - 1). A game's tokens (its game token and its ships) attend
+    only each other and the row's fields, which every game of the row shares. With packing the
+    observation's globals are (..., G, GLOBAL_FEATURES), one row per game, and a reset is
+    (..., G), one per game."""
+
+    slot_game: Tensor
 
 # The rotary reach in arena radii: twice the arena diameter (author 2026-11-25: held at a constant
 # ratio of the arena; revisit if the map gets too large).
@@ -705,18 +718,20 @@ class Encoder(nn.Module):
         self, ship: Tensor, pending: Tensor, game: Tensor, field: Tensor
     ) -> tuple[Tensor, Tensor]:
         """ship (..., N, ship_inputs), pending (..., N) long (0 .. actions, `actions` for none),
-        game (..., 1, game_inputs), field (..., F, field_inputs) to the trunk tokens (..., 1 +
-        N, width), game first, and the map memory (..., F, map_width). With game_token
+        game (..., G, game_inputs) (G 1, or the packed games), field (..., F, field_inputs) to
+        the trunk tokens (..., G + N, width), games first, and the map memory (..., F,
+        map_width). With game_token
         "cross" the memory is (..., 1 + F, map_width), game first, and the tokens (..., N,
-        width); "none": tokens (..., N, width); "register": tokens (..., 1 + N, width), the
-        register first (`game` is not read in either)."""
+        width); "none": tokens (..., N, width); "register": tokens (..., G + N, width), a
+        register per game first (`game`'s values are not read in either)."""
         ships = self.ship(ship, pending)
         fields = self.field(field)
         if self.game_token == "full":
             first = [self.game(game), ships]
         elif self.game_token == "register":
             register = F.gelu(self.register_input).to(ships.dtype)
-            first = [register.expand(ships.shape[:-2] + (1, register.shape[-1])), ships]
+            games = game.shape[-2]
+            first = [register.expand(ships.shape[:-2] + (games, register.shape[-1])), ships]
         else:
             first = [ships]
         if self.game_token == "cross":
@@ -1040,12 +1055,13 @@ class Policy(nn.Module):
         """A head's SupportTable on the device: "damage"."""
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
-    def initial_carry(self, envs: int, slots: int, device) -> Tensor:
-        """The zero recurrent state, (carry_blocks, envs, 1 + slots, 4, state_width) float32
-        (no blocks, so no elements, without temporal sublayers)."""
+    def initial_carry(self, envs: int, slots: int, device, games: int = 1) -> Tensor:
+        """The zero recurrent state, (carry_blocks, envs, games + slots, 4, state_width)
+        float32 (no blocks, so no elements, without temporal sublayers); `games` the game
+        tokens per row (more than 1 for packed games, Packing)."""
         config = self.config
         return torch.zeros(
-            config.carry_blocks, envs, 1 + slots, 4, config.state_width, device=device
+            config.carry_blocks, envs, games + slots, 4, config.state_width, device=device
         )
 
     def step(
@@ -1057,6 +1073,7 @@ class Policy(nn.Module):
         privileged: Tensor | None = None,
         acting_only: bool = False,
         opponent_win_rate: Tensor | None = None,
+        packing: Packing | None = None,
     ):
         """One tick.
 
@@ -1070,7 +1087,8 @@ class Policy(nn.Module):
         with) unless `acting_only` (the caller reads the policy logits only: the value logits
         are then the trunk's alone, not a calibrated value). opponent_win_rate: optional (E,)
         probability (lean.model.opponent), the opponent-win-rate critic's input
-        (config.opponent_win_rate_critic), required as `privileged` is.
+        (config.opponent_win_rate_critic), required as `privileged` is. packing: several
+        games per row (Packing; obs.globals (E, G, GLOBAL_FEATURES), reset (E, G)).
         Returns policy logits (E, N, 42), value logits (E, N, value_levels, BINS) and the new
         carry. Outputs of rows with key_mask False are meaningless and their carry is zero.
         """
@@ -1083,6 +1101,7 @@ class Policy(nn.Module):
             privileged=None if privileged is None else privileged[None],
             acting_only=acting_only,
             opponent_win_rate=None if opponent_win_rate is None else opponent_win_rate[None],
+            packing=packing,
         )
         return logits[0], value_logits[0], carry
 
@@ -1095,13 +1114,15 @@ class Policy(nn.Module):
         privileged: Tensor | None = None,
         acting_only: bool = False,
         opponent_win_rate: Tensor | None = None,
+        packing: Packing | None = None,
     ) -> Sequence:
         """T ticks for the learner; equal to T calls of step.
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
-        0. reset: (T, E) bool, zero the carry before that tick. position_offset: optional
-        (E, 2) or (T, E, 2) metres. privileged: optional (T, E, N, PRIVILEGED_COLUMNS),
-        opponent_win_rate: optional (T, E), and acting_only, as step's.
+        0. reset: (T, E) bool, zero the carry before that tick ((T, E, G) with `packing`, one
+        per game). position_offset: optional (E, 2) or (T, E, 2) metres. privileged: optional
+        (T, E, N, PRIVILEGED_COLUMNS), opponent_win_rate: optional (T, E), acting_only and
+        packing, as step's.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, HORIZONS x NEXT_STATE, BINS) (a categorical per
         column of ModelConfig.next_state_head_columns, over the bins of next_state_centres),
@@ -1122,13 +1143,33 @@ class Policy(nn.Module):
             privileged=privileged,
             acting_only=acting_only,
             opponent_win_rate=opponent_win_rate,
+            packing=packing,
         )
 
-    def _frames(self, pos: Tensor, heading: Tensor, field_pos: Tensor) -> tuple[Frame, Frame]:
-        """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the game
-        token isotropic at the origin when it is a trunk token, then the ships at their
-        positions and headings) and the map memory's (the game token isotropic at the origin
-        with game_token "cross", then each field at its centre, heading towards the origin)."""
+    def _check_packing(self, privileged, opponent_win_rate) -> None:
+        """Packed games (Packing) need each game's own trunk token (PACKED_GAME_TOKEN_MODES) and
+        no critic input beside the observation (one record per seat, not per game)."""
+        config = self.config
+        if config.game_token not in PACKED_GAME_TOKEN_MODES:
+            raise ValueError(
+                f"packed games need game_token in {PACKED_GAME_TOKEN_MODES} (each game its own "
+                f"trunk token), not {config.game_token!r}"
+            )
+        if config.critic_record is not None or config.opponent_win_rate_critic:
+            raise ValueError(
+                "packed games do not support the privileged, state or opponent-win-rate critics"
+            )
+        if privileged is not None or opponent_win_rate is not None:
+            raise ValueError("packed games take no privileged or opponent_win_rate input")
+
+    def _frames(
+        self, pos: Tensor, heading: Tensor, field_pos: Tensor, games: int = 1
+    ) -> tuple[Frame, Frame]:
+        """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the `games`
+        game tokens isotropic at the origin when they are trunk tokens, then the ships at
+        their positions and headings) and the map memory's (the game token isotropic at the
+        origin with game_token "cross", then each field at its centre, heading towards the
+        origin)."""
         ships = (pos, heading, torch.zeros_like(heading, dtype=torch.bool))
         fields = (
             field_pos,
@@ -1136,7 +1177,7 @@ class Policy(nn.Module):
             torch.zeros_like(field_pos[..., 0], dtype=torch.bool),
         )
         if self.config.game_token_in_trunk:
-            ships = with_centre(*ships)
+            ships = with_centre(*ships, games)
         if self.config.game_token == "cross":
             fields = with_centre(*fields)
         tokens, fields = self.rotary.frame(*ships), self.rotary.frame(*fields)
@@ -1155,7 +1196,10 @@ class Policy(nn.Module):
         privileged=None,
         acting_only=False,
         opponent_win_rate=None,
+        packing=None,
     ):
+        if packing is not None:
+            self._check_packing(privileged, opponent_win_rate)
         if privileged is None and self.config.critic_record is not None and not acting_only:
             raise ValueError(
                 "a privileged-critic or state-critic policy needs its privileged input for a "
@@ -1178,6 +1222,9 @@ class Policy(nn.Module):
             else position_offset.expand(ticks, envs, 2)
         )
         offset = offset.unsqueeze(-2)
+        # Packed games: one globals row per game (G of them), the ship slots' games.
+        games = 1 if packing is None else obs["globals"].shape[-2]
+        slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
 
         # Token inputs: the features and the position code of the offset positions; the game
         # token reads the arena centre's code (the origin, offset like any token; v2's inputs.py).
@@ -1187,12 +1234,21 @@ class Policy(nn.Module):
         dtype = obs["ship"].dtype
         seen = [obs["visible"].to(dtype)[..., None], obs["since_seen"].to(dtype)[..., None]]
         ship_parts = [obs["ship"], *seen, code(pos + offset).to(dtype)]
-        if self.config.globals_in_ships:
+        if self.config.globals_in_ships and packing is None:
             ship_parts.append(obs["globals"].unsqueeze(-2).expand(ticks, envs, slots, -1).to(dtype))
+        elif self.config.globals_in_ships:  # each ship its own game's globals
+            index = slot_game[..., None].expand(ticks, envs, slots, obs["globals"].shape[-1])
+            ship_parts.append(obs["globals"].gather(-2, index).to(dtype))
         ship_in = torch.cat(ship_parts, -1)
-        game_in = torch.cat(
-            [obs["globals"].unsqueeze(-2), code(offset).to(obs["globals"].dtype)], -1
-        )
+        if packing is None:
+            game_in = torch.cat(
+                [obs["globals"].unsqueeze(-2), code(offset).to(obs["globals"].dtype)], -1
+            )
+        else:  # every packed game at the row's one arena centre
+            centre = code(offset).to(obs["globals"].dtype)
+            game_in = torch.cat(
+                [obs["globals"], centre.expand(ticks, envs, games, centre.shape[-1])], -1
+            )
         field_in = torch.cat([obs["field"], code(field_pos + offset).to(obs["field"].dtype)], -1)
         tokens, field_memory = self.encoder(ship_in, obs["pending"], game_in, field_in)
         memory = field_memory.flatten(0, 1)
@@ -1205,12 +1261,12 @@ class Policy(nn.Module):
         in_trunk = self.config.game_token_in_trunk
         cross = self.config.game_token == "cross"
         if self.config.body_frame:
-            rotary = self._frames(pos, obs["heading"], field_pos)
+            rotary = self._frames(pos, obs["heading"], field_pos, games)
         else:
             ship_angles = self.rotary.angles(pos, obs["heading"])
             pairs = ship_angles.shape[-1]
-            game_cos = ship_angles.new_ones((ticks, envs, 1, pairs))
-            game_sin = ship_angles.new_zeros((ticks, envs, 1, pairs))
+            game_cos = ship_angles.new_ones((ticks, envs, games, pairs))
+            game_sin = ship_angles.new_zeros((ticks, envs, games, pairs))
             field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
             token_cos, token_sin = ship_angles.cos(), ship_angles.sin()
             memory_cos, memory_sin = field_angles.cos(), field_angles.sin()
@@ -1234,10 +1290,30 @@ class Policy(nn.Module):
         if self.config.game_token == "none":
             any_key = ship_keys.any(-1, keepdim=True) | obs["field_mask"].any(-1, keepdim=True)
             ship_keys = ship_keys | ~any_key
+        if packing is not None:
+            always = always.expand(ticks, envs, games)
         live = torch.cat([always, obs["key_mask"]], -1) if in_trunk else obs["key_mask"]
         trunk_keys = torch.cat([always, ship_keys], -1) if in_trunk else ship_keys
         memory_keys = torch.cat([always, obs["field_mask"]], -1) if cross else obs["field_mask"]
-        attendable = torch.cat([trunk_keys, memory_keys], -1).flatten(0, 1)[:, None, None, :]
+        if packing is None:
+            attendable = torch.cat([trunk_keys, memory_keys], -1).flatten(0, 1)[:, None, None, :]
+        else:
+            # Block-diagonal per query (T E, 1, Q, K): a game's tokens attend their own game's
+            # tokens and every field of the row (shared by its games). A game token is always a
+            # key of its own game, so every query has one.
+            token_game = torch.cat(
+                [torch.arange(games, device=slot_game.device).expand(ticks, envs, games), slot_game],
+                -1,
+            )
+            same_game = token_game[..., :, None] == token_game[..., None, :]
+            count = token_game.shape[-1]
+            attendable = torch.cat(
+                [
+                    same_game & trunk_keys[..., None, :],
+                    memory_keys[..., None, :].expand(ticks, envs, count, memory_keys.shape[-1]),
+                ],
+                -1,
+            ).flatten(0, 1)[:, None]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
@@ -1248,12 +1324,15 @@ class Policy(nn.Module):
         keep = live.unsqueeze(-1).float()
         if reset is None:
             fresh = keep.new_ones((ticks, envs, 1, 1))
-        else:
+        elif packing is None:
             fresh = (~reset)[:, :, None, None].float()
+        else:  # per token: each game's tokens reset with their game
+            token_reset = torch.cat([reset, reset.gather(-1, slot_game)], -1)
+            fresh = (~token_reset)[..., None].float()
 
-        # The trunk tokens before the ships: the game token's row when it is a trunk token.
+        # The trunk tokens before the ships: the game tokens' rows when they are trunk tokens.
         # Without one the carry's row 0 is not read and stays zero.
-        lead = 1 if in_trunk else 0
+        lead = games if in_trunk else 0
         new_carry = []
         for index, block in enumerate(self.blocks):
             if block.temporal is not None:
@@ -1368,14 +1447,15 @@ def field_heading(field_pos: Tensor) -> Tensor:
 
 
 def with_centre(
-    positions: Tensor, heading: Tensor, isotropic: Tensor
+    positions: Tensor, heading: Tensor, isotropic: Tensor, games: int = 1
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Body-frame inputs (positions (..., K, 2), heading (..., K), isotropic (..., K) bool)
-    with the game token's first: at the origin, heading 0, isotropic."""
+    with the `games` game tokens' first: at the origin, heading 0, isotropic."""
+    lead = positions.shape[:-2]
     return (
-        torch.cat([torch.zeros_like(positions[..., :1, :]), positions], -2),
-        torch.cat([torch.zeros_like(heading[..., :1]), heading], -1),
-        torch.cat([torch.ones_like(isotropic[..., :1]), isotropic], -1),
+        torch.cat([positions.new_zeros(lead + (games, 2)), positions], -2),
+        torch.cat([heading.new_zeros(lead + (games,)), heading], -1),
+        torch.cat([isotropic.new_ones(lead + (games,)), isotropic], -1),
     )
 
 
