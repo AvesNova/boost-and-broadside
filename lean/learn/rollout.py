@@ -23,6 +23,7 @@ from lean.contract import (
 )
 from lean.learn.config import LearnConfig
 from lean.learn.diagnostics import tick_game_sums
+from lean.learn.pool import lopsided_rungs
 from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
 from lean.model import draw_position_offset, next_state_target
@@ -117,7 +118,10 @@ class NextEpisodes:
     so the deal, the team sizes, the personas, the learner team and the position offset are
     drawn once per segment instead of for every environment on every tick. P deals (P = E);
     `taken` counts those used. Past P a deal is used again: only when more than E games end
-    within one segment.
+    within one segment. With the lopsided league (LearnConfig.lopsided_splits) the pool holds
+    `blocks` blocks of P deals, block k dealt at rung k (lean.learn.pool.lopsided_rungs; block
+    0 the run's own deal, the self-play games' and rung 0's): the k-th game to start takes
+    deal k of its game's rung's block.
     """
 
     state: object  # a game deal of P environments at the state's N (lean.game.deal)
@@ -127,6 +131,7 @@ class NextEpisodes:
     learner_team: Tensor  # (P,) long
     position_offset: Tensor  # (P, 2)
     taken: Tensor  # () long
+    blocks: int = 1
 
 
 @dataclass
@@ -162,6 +167,9 @@ class CollectCarry:
     # opponent-win-rate critic's table (seat_win_rates); set by collect at each segment's start
     # with ModelConfig.opponent_win_rate_critic, else None.
     win_rate_table: Tensor | None = None
+    # (L,) long, each league environment's lopsided rung this episode (lean.learn.pool:
+    # League.draw_splits); None without the lopsided league.
+    split: Tensor | None = None
 
 
 @dataclass
@@ -686,6 +694,8 @@ def start(
     member, slot = draw_members(
         opponent, unset, unset - 1, torch.ones_like(unset, dtype=torch.bool), generator
     )
+    # The lopsided league's first games are rung 0 (the deal above); later ones draw theirs.
+    lopsided = opponent.league is not None and opponent.league.lopsided
     carry = CollectCarry(
         policy=policy.initial_carry(envs + self_play, slots, device),
         opponent=policy.initial_carry(league_envs, slots, device),
@@ -699,6 +709,7 @@ def start(
         position_offset=draw_position_offset(policy.config, envs, deals, device),
         ledger=blank_ledger(envs, slots, device),
         deal_row=torch.arange(envs, device=device),
+        split=torch.zeros_like(member) if lopsided else None,
     )
     return state, carry
 
@@ -713,16 +724,37 @@ def draw_next_episodes(
     generator,
     device,
 ) -> NextEpisodes:
-    """E deals for the episodes that start during the next segment (NextEpisodes)."""
+    """E deals for the episodes that start during the next segment (NextEpisodes); with the
+    lopsided league E more per rung past 0, each at the rung's sizes with the live side as its
+    learner team."""
     sizes = draw_team_sizes(config, envs, generator, device)
+    rungs = lopsided_rungs(config)
+    blocks = max(1, len(rungs))
+    split_team = None
+    if blocks > 1:
+        split_team = torch.randint(
+            0, 2, (envs * (blocks - 1),), **random_keywords(generator, device)
+        )
+        counts = torch.tensor(rungs[1:], dtype=torch.long, device=device).repeat_interleave(
+            envs, 0
+        )  # (E (K - 1), 2): live, league
+        on_team_zero = (split_team == 0)[:, None]
+        sizes = torch.cat([sizes, torch.where(on_team_zero, counts, counts.flip(-1))])
+    deals = envs * blocks
+    state = game.deal(game_config, deals, slots, sizes, generator, device)
+    persona = scripted.personas(
+        opponent.scripted_config, deals, slots, generator, device, config.persona_spread
+    )
+    learner_team = torch.randint(0, 2, (envs,), **random_keywords(generator, device))
+    if split_team is not None:
+        learner_team = torch.cat([learner_team, split_team])
     return NextEpisodes(
-        state=game.deal(game_config, envs, slots, sizes, generator, device),
-        persona=scripted.personas(
-            opponent.scripted_config, envs, slots, generator, device, config.persona_spread
-        ),
-        learner_team=torch.randint(0, 2, (envs,), **random_keywords(generator, device)),
-        position_offset=draw_position_offset(policy.config, envs, generator, device),
+        state=state,
+        persona=persona,
+        learner_team=learner_team,
+        position_offset=draw_position_offset(policy.config, deals, generator, device),
         taken=torch.zeros((), dtype=torch.long, device=device),
+        blocks=blocks,
     )
 
 
@@ -736,16 +768,20 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
     envs = done.shape[0]
     self_play = envs - carry.member.shape[0]
     pool = carry.next_episodes
-    # The k-th environment to finish in this segment takes deal k (modulo P).
-    index = (pool.taken + torch.cumsum(done.long(), 0) - 1) % pool.learner_team.shape[0]
+    per_block = pool.learner_team.shape[0] // pool.blocks
+    # The k-th environment to finish in this segment takes deal k (modulo P) of its block.
+    index = (pool.taken + torch.cumsum(done.long(), 0) - 1) % per_block
+    league_done = done[self_play:]
+    member, slot = draw_members(opponent, carry.member, carry.slot, league_done, generator)
+    split = carry.split
+    if split is not None and opponent.league is not None and opponent.league.lopsided:
+        split = opponent.league.draw_splits(member, split, league_done, generator)
+        index = index + per_block * torch.cat([torch.zeros_like(index[:self_play]), split])
     state = game.take_deal(state, done, pool.state, index)
 
     def take(fresh: Tensor, old: Tensor) -> Tensor:
         return select_environments(done, fresh.index_select(0, index), old)
 
-    seat_environment, _ = seats(carry.learner_team, self_play)
-    league_done = done[self_play:]
-    member, slot = draw_members(opponent, carry.member, carry.slot, league_done, generator)
     carry = CollectCarry(
         policy=carry.policy,
         opponent=carry.opponent,
@@ -761,6 +797,7 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
         deal_row=torch.where(done, envs + index, carry.deal_row),
         next_episodes=dataclasses.replace(pool, taken=pool.taken + done.sum()),
         win_rate_table=carry.win_rate_table,
+        split=split,
     )
     return state, carry
 
@@ -1031,7 +1068,11 @@ def advance(
     if opponent.league is not None:
         result = step_out.result[self_play:]
         opponent.league.record(
-            carry.member, done[self_play:], result == carry.learner_team[self_play:], result == 2
+            carry.member,
+            done[self_play:],
+            result == carry.learner_team[self_play:],
+            result == 2,
+            carry.split,
         )
 
     carry = dataclasses.replace(
@@ -1140,6 +1181,9 @@ def collect(
             win_rate_table(opponent, device) if policy.config.opponent_win_rate_critic else None
         ),
     )
+    if carry.split is None and opponent.league is not None and opponent.league.lopsided:
+        # Games from a checkpoint without the lopsided league were dealt at rung 0.
+        carry = dataclasses.replace(carry, split=torch.zeros_like(carry.member))
     table = deal_table(game_config, state, carry)
     support = value_support(config, policy.config.value_bins, device)
     initial_carry = carry.policy

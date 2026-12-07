@@ -4,8 +4,8 @@ the run code and the state registry (never typed by hand).
 A stage's terms come from its state against the registry's baseline: the next-state
 coefficient always (ns<coefficient x 100, three digits>), then +opp (opponent win-rate critic),
 +ego (state critic), +e<epochs>m<minibatches> (with the learning rate and warm-up that scale
-with the minibatch count), +v<N> (N v N specialist), then every other changed setting as
-+<name>=<value>.
+with the minibatch count), +lop<rungs> (the lopsided league's splits, e.g. +lop3v4-3v5-2v4),
++v<N> (N v N specialist), then every other changed setting as +<name>=<value>.
 """
 
 import json
@@ -22,6 +22,7 @@ EPOCH_SCALED_KEYS = ("learn.learning_rate", "learn.warmup_steps")
 TEAM_KEYS = ("learn.team_size_minimum", "learn.team_size_maximum")
 OPPONENT = "model.opponent_win_rate_critic"
 STATE_CRITIC = "model.state_critic"
+LOPSIDED = "learn.lopsided_splits"
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,11 @@ def stage_terms(registry: Registry, number: int, stage: str) -> list[Term]:
             Term(f"+e{epochs}m{minibatches}", f"{epochs} epochs, {minibatches} minibatches")
         )
         consumed.update(EPOCH_KEYS + EPOCH_SCALED_KEYS)
+    splits = state.get(LOPSIDED)
+    consumed.add(LOPSIDED)
+    if LOPSIDED in relevant and splits:
+        rungs = [f"{live}v{league}" for live, league in splits]
+        terms.append(Term(f"+lop{'-'.join(rungs)}", f"lopsided league {' '.join(rungs)}"))
     sizes = [state.get(key) for key in TEAM_KEYS]
     if all(key in relevant for key in TEAM_KEYS) and sizes[0] == sizes[1] != baseline.get(
         TEAM_KEYS[0]
