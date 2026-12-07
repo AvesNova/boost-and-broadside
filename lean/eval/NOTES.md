@@ -54,7 +54,12 @@ and at 64 ships (x = −3 and +3), both bounded below by `MIN_SLOPE`, so strengt
 size across 1..64 ships: s is their mean and q is their difference over 12. Below one ship or
 above 64 the strength continues at the end slope. The design stays linear in the parameters,
 so the Wald covariance from the Fisher information gives every contrast's interval. A fit
-with a slope at its bound reports `slope_at_boundary` and is not used. `policies` reports, per
+with a slope at its bound reports `slope_at_boundary` and is not used. A policy with no finite
+estimate (a linear program finds the cells that one side swept and that some parameter direction
+pushes to certainty; the policies that direction moves are the ones whose parameters the other
+cells leave unidentified) is left out of the fit with its games and listed under `unratable` with
+its game count; the rest are refitted. The collector keeps steering crossover by the ratable
+policies and gives every fourth batch to the coverage sampler while a playable policy is unratable. `policies` reports, per
 policy, the base Elo at 8 ships, `elo_per_doubling` at 1, 8 and 64 ships, `curvature` (the
 change in Elo per doubling per doubling) and `effective_elo` per size. The crossover solves
 strength_stronger(M) = strength_weaker(N) for M (unique because strengths rise); its interval

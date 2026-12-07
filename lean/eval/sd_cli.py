@@ -30,6 +30,10 @@ from lean.eval.sd_followup import (
 from lean.eval.sd_sample import COVERAGE_SHARE, Sampler
 from lean.game import GameConfig
 
+# While a playable policy is unratable, one batch in this many is chosen by the coverage sampler
+# over every playable policy, so it can collect the games that make it ratable.
+UNRATABLE_COVERAGE_EVERY = 4
+
 
 def emit(event: str, **data):
     print(
@@ -82,6 +86,14 @@ def snapshot(pool: Pool, fit: Fit, elapsed: float) -> dict:
         unequal_games=sum(sum(v) for (*_, n, m), v in pool.counts.items() if n != m),
         cells=len(pool.counts),
         members=list(fit.design.members),
+        unratable=[
+            dict(
+                id=identity,
+                games=games,
+                checkpoints=sorted({spec["checkpoint"] for spec in pool.agents.get(identity, [])}),
+            )
+            for identity, games in sorted(fit.unratable.items())
+        ],
         policies=policies,
         covariance_log_odds=fit.covariance.tolist() if fit.usable else None,
         intercept_indices=fit.design.bases,
@@ -136,6 +148,7 @@ def collect(args, root, game, archive, worker, output):
             seconds=elapsed,
             playable=len(agents),
             fitted=len(fit.design.members),
+            unratable=len(fit.unratable),
             unavailable=sorted(set(fit.design.members) - set(agents)),
         )
         while not stop and (args.batches == 0 or count < args.batches):
@@ -146,12 +159,15 @@ def collect(args, root, game, archive, worker, output):
             plan = None
             diagnostics = {}
             reason = "crossover_floor"
+            ratable = agents.keys() & fit.design.low_slopes.keys()
+            unratable = agents.keys() & fit.unratable.keys()
             if (
                 args.strategy == "crossover"
                 and fit.usable
-                and agents.keys() <= fit.design.low_slopes.keys()
+                and agents.keys() <= ratable | unratable
+                and not (unratable and len(history) % UNRATABLE_COVERAGE_EVERY == 0)
             ):
-                targets = crossover_targets(fit, agents, pool.counts, args.buckets)
+                targets = crossover_targets(fit, ratable, pool.counts, args.buckets)
                 plan = plan_crossover(targets, args.roster, costs)
                 cycles = sum(
                     any(key.startswith("crossover_") for key in batch.get("allocation", {}))
@@ -239,6 +255,7 @@ def collect(args, root, game, archive, worker, output):
                 batch=batch,
                 status=fit.status,
                 seconds=elapsed,
+                unratable=len(fit.unratable),
                 eligible=result["eligible_games"],
                 unequal=result["unequal_games"],
             )

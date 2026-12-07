@@ -172,14 +172,22 @@ def test_warm_start_reaches_the_cold_optimum():
     np.testing.assert_allclose(warm.beta, cold.beta, atol=1e-4)
 
 
-def test_a_policy_that_lost_every_game_is_reported_as_separated():
+def test_a_policy_that_lost_every_game_is_left_out_as_unratable():
     counts, _ = synthetic_counts()
     for n in (2, 8, 32):
         counts["a", "d", n, n] = (50, 0, 0)
+        counts["a", "e", n, n] = (30, 20, 0)
     counts["b", "d", 8, 8] = (50, 0, 0)
+    counts["b", "e", 8, 8] = (20, 25, 5)
+    # e also swept d, a separated cell that leaves e's own estimate finite.
+    counts["d", "e", 4, 4] = (0, 40, 0)
     fit = Fit.solve(counts, "a")
-    assert fit.rank == fit.design.width
-    assert fit.status == "insufficient_curvature"
+    assert fit.status == "identified"
+    assert fit.unratable == {"d": 240}
+    assert fit.design.members == ("a", "b", "c", "e")
+    without = Fit.solve({key: value for key, value in counts.items() if "d" not in key}, "a")
+    np.testing.assert_allclose(fit.beta, without.beta, atol=1e-8)
+    assert without.unratable == {}
 
 
 def test_linear_scaling_fits_as_zero_curvature():

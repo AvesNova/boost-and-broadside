@@ -18,8 +18,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
-from scipy.optimize import brentq
-from scipy.sparse import csr_array
+from scipy.optimize import brentq, linprog
+from scipy.sparse import csr_array, diags_array, hstack, identity
 from scipy.special import expit
 
 from lean.eval.rating import ELO_PER_NAT
@@ -41,6 +41,8 @@ BAND_STEP = 1 / 32
 # The fit stops once a Newton step would lower the loss by less than about half this, in nats.
 NEWTON_DECREMENT = 1e-12
 NEWTON_ITERATIONS = 100
+# A parameter belongs to a null space when a null eigenvector loads on it above this.
+NULL_LOADING = 1e-6
 Pairing = tuple[str, str, int, int]
 Counts = tuple[int, int, int]  # A wins, B wins, draws
 
@@ -249,6 +251,77 @@ class Design:
         return row
 
 
+def weighted_gram(x: csr_array, width: int):
+    """A function of cell weights that returns X^T diag(weights) X as a dense matrix."""
+    # Each cell's few nonzero columns, padded with zero entries, so that the weighted Gram
+    # matrix is one bincount over the cells' outer products.
+    lengths = np.diff(x.indptr)
+    cell = np.repeat(np.arange(x.shape[0]), lengths)
+    slot = np.arange(x.nnz) - x.indptr[cell]
+    columns = np.zeros((x.shape[0], max(lengths.max(initial=0), 1)), dtype=np.int64)
+    values = np.zeros(columns.shape)
+    columns[cell, slot] = x.indices
+    values[cell, slot] = x.data
+    flat = (columns[:, :, None] * width + columns[:, None, :]).ravel()
+    products = values[:, :, None] * values[:, None, :]
+
+    def gram(weights):
+        entries = (weights[:, None, None] * products).ravel()
+        return np.bincount(flat, entries, width**2).reshape(width, -1)
+
+    return gram
+
+
+def separated_cells(design: Design, x: csr_array, games, score) -> np.ndarray:
+    """Mask of the cells that the likelihood pushes to a score of exactly 0 or 1.
+
+    Such a cell is one-sided (one side won every game) and some direction d of the parameters
+    moves its logit toward its observed side while every cell with both outcomes keeps its
+    logit (x d = 0) and no slope decreases (the lower bound). The loss then falls without end
+    along d, so no finite estimate exists. One linear program finds every such cell at once:
+    it maximises the sum of t over one-sided cells with 0 <= t <= sign * x d."""
+    one_sided = (score == games) | (score == 0)
+    if not one_sided.any():
+        return one_sided
+    count = int(one_sided.sum())
+    sign = np.where(score[one_sided] == games[one_sided], 1.0, -1.0)
+    upper = hstack(
+        (-(diags_array(sign) @ x[one_sided]), identity(count, format="csr")), format="csr"
+    )
+    mixed = x[~one_sided]
+    equal = hstack((mixed, csr_array((mixed.shape[0], count))), format="csr")
+    bounds = (
+        [(None, None)] * len(design.bases) + [(0, None)] * design.slope_count + [(0, 1)] * count
+    )
+    result = linprog(
+        np.r_[np.zeros(design.width), -np.ones(count)],
+        A_ub=upper,
+        b_ub=np.zeros(count),
+        A_eq=equal,
+        b_eq=np.zeros(mixed.shape[0]),
+        bounds=bounds,
+        method="highs",
+    )
+    if result.status != 0:
+        raise RuntimeError(f"separation check failed: {result.message}")
+    separated = np.zeros(len(games), dtype=bool)
+    separated[np.flatnonzero(one_sided)[result.x[design.width :] > 0.5]] = True
+    return separated
+
+
+def unidentified_members(design: Design, information: np.ndarray) -> set[str]:
+    """Members with a parameter in the null space of an information matrix."""
+    eigenvalues, vectors = np.linalg.eigh(information)
+    null = vectors[:, eigenvalues <= eigenvalues[-1] * design.width * np.finfo(float).eps]
+    loose = np.abs(null).max(axis=1, initial=0.0) > NULL_LOADING
+    return {
+        member
+        for table in (design.bases, design.low_slopes, design.high_slopes)
+        for member, column in table.items()
+        if loose[column]
+    }
+
+
 @dataclass
 class Fit:
     design: Design
@@ -257,6 +330,7 @@ class Fit:
     status: str
     beta: np.ndarray | None = None
     covariance: np.ndarray | None = None
+    unratable: dict[str, int] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def solve(
@@ -264,35 +338,35 @@ class Fit:
     ) -> Fit:
         """Maximum-likelihood fit. `start`, an earlier usable fit, seeds the optimiser with its
         parameters for the members both fits share; it changes the speed, not the optimum.
-        The rank counts the eigenvalues of the games-weighted Gram matrix above rounding."""
-        members = {member for a, b, _, _ in counts for member in (a, b)}
-        design = Design(members, anchor)
-        x = design.rows(counts)
-        outcomes = np.array(list(counts.values()))
-        games = outcomes.sum(axis=1)
-        score = outcomes[:, 0] + 0.5 * outcomes[:, 2]
+        The rank counts the eigenvalues of the games-weighted Gram matrix above rounding.
 
-        # Each cell's few nonzero columns, padded with zero entries, so that a weighted Gram
-        # matrix X^T diag(weights) X is one bincount over the cells' outer products.
-        lengths = np.diff(x.indptr)
-        cell = np.repeat(np.arange(x.shape[0]), lengths)
-        slot = np.arange(x.nnz) - x.indptr[cell]
-        columns = np.zeros((x.shape[0], max(lengths.max(initial=0), 1)), dtype=np.int64)
-        values = np.zeros(columns.shape)
-        columns[cell, slot] = x.indices
-        values[cell, slot] = x.data
-        flat = (columns[:, :, None] * design.width + columns[:, None, :]).ravel()
-        products = values[:, :, None] * values[:, None, :]
-
-        def gram(weights):
-            entries = (weights[:, None, None] * products).ravel()
-            return np.bincount(flat, entries, design.width**2).reshape(design.width, -1)
-
-        eigenvalues = np.linalg.eigvalsh(gram(games.astype(float)))
-        rank = int(np.sum(eigenvalues > eigenvalues[-1] * design.width * np.finfo(float).eps))
-        fit = cls(design, counts, rank, "rank_deficient")
-        if rank != design.width:
-            return fit
+        Members without a finite estimate (their games are separated, see `separated_cells`)
+        are left out with their games and listed in `unratable` with their game counts, and the
+        rest are refitted until no cell is separated."""
+        unratable: dict[str, int] = {}
+        while True:
+            design = Design({member for a, b, _, _ in counts for member in (a, b)}, anchor)
+            x = design.rows(counts)
+            outcomes = np.array(list(counts.values()))
+            games = outcomes.sum(axis=1)
+            score = outcomes[:, 0] + 0.5 * outcomes[:, 2]
+            gram = weighted_gram(x, design.width)
+            eigenvalues = np.linalg.eigvalsh(gram(games.astype(float)))
+            rank = int(np.sum(eigenvalues > eigenvalues[-1] * design.width * np.finfo(float).eps))
+            fit = cls(design, counts, rank, "rank_deficient", unratable=unratable)
+            if rank != design.width:
+                return fit
+            separated = separated_cells(design, x, games, score)
+            if not separated.any():
+                break
+            loose = unidentified_members(design, gram(games * ~separated)) - {anchor}
+            if not loose:
+                fit.status = "insufficient_curvature"
+                return fit
+            for (a, b, _, _), played in zip(counts, games, strict=True):
+                for member in loose & {a, b}:
+                    unratable[member] = unratable.get(member, 0) + int(played)
+            counts = {key: value for key, value in counts.items() if not loose & set(key[:2])}
 
         def loss(beta):
             logits = x @ beta
