@@ -415,6 +415,12 @@ the ones made before the option existed.
   stays zero-sum between the teams). There is no survival reward: a ship earns only by damage,
   kills and the outcome. What an outnumbered ship can gain by surviving is the discount on a
   later loss (10 x 0.9997^t: a loss 1,000 ticks later costs 7.4 instead of 10).
+  Measured (2026-12-08, CPU, the yardstick on both sides, training spawn; 128 games at 4v4 and
+  3v4, 48 at 3v5 and 2v4): mean game length 38.7 / 34.0 / 34.6 / 28.2 s, the smaller side's
+  win rate 0.55 / 0.23 / 0.10 / 0.02, its rewards per ship over a game (damage, kill_death,
+  outcome) +0.08 +0.09 +1.1 / -0.21 -0.70 -5.5 / -0.32 -0.94 -7.9 / -0.78 -1.71 -9.6, zone
+  deaths at most 1%: uneven games end sooner, not later, and the smaller side's reward follows
+  its result.
 - Logging: per present member `lopsided/handicap/<label>`, `lopsided/ship_ratio/<label>` (2^h),
   `lopsided/split_share/<label>/<rung>` (games dealt this update), `lopsided/win_rate/<label>/
   <rung>` (score per game ended at that rung, since the start); over all members
