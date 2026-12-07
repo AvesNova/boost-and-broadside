@@ -128,7 +128,7 @@ def collect(args, root, game, archive, worker, output):
     }
     try:
         pool, fit, elapsed = fit_pool(root, game, args.anchor)
-        agents = checkpoints(pool, args.checkpoint)
+        agents = checkpoints(pool, args.checkpoint, args.exclude)
         publish(output / "latest-fit.json", snapshot(pool, fit, elapsed))
         emit(
             "catalog",
@@ -250,7 +250,7 @@ def validate(args, root, game, archive, worker, output):
     from lean.eval import sd_validate
 
     pool, fit, elapsed = fit_pool(root, game, args.anchor)
-    agents = checkpoints(pool, args.checkpoint)
+    agents = checkpoints(pool, args.checkpoint, args.exclude)
     plan = sd_validate.plan(fit, agents)
     run = output / datetime.now(UTC).strftime("validation-%Y%m%dT%H%M%S%fZ.json")
     details = dict(
@@ -343,6 +343,14 @@ def make_parser():
                 "add a readable checkpoint to the catalog: its EMA weights, or the weights named "
                 "after a colon (ema, live or uniform); repeat the option for several"
             ),
+        )
+        command.add_argument(
+            "--exclude",
+            type=checkpoint_argument,
+            action="append",
+            default=[],
+            metavar="PATH[:WEIGHTS]",
+            help="leave this checkpoint out of the catalog (it stays in the fit); repeatable",
         )
         command.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
         command.add_argument("--max-envs", type=int, help="cap environments per batch")

@@ -394,3 +394,17 @@ def test_a_checkpoint_argument_names_its_weights(tmp_path):
     agents = checkpoints(SimpleNamespace(agents={}), arguments.checkpoint)
     expected = {NetworkAgent(str(path), weights) for weights in ("ema", "live")}
     assert set(agents.values()) == expected and len(agents) == 2
+    arguments = make_parser().parse_args(
+        [
+            "collect",
+            str(tmp_path),
+            "--checkpoint",
+            str(path),
+            "--checkpoint",
+            f"{path}:live",
+            "--exclude",
+            str(path),
+        ]
+    )
+    agents = checkpoints(SimpleNamespace(agents={}), arguments.checkpoint, arguments.exclude)
+    assert set(agents.values()) == {NetworkAgent(str(path), "live")}

@@ -170,10 +170,11 @@ class Archive:
         return {bucket: median(seconds[-5:]) for bucket, seconds in by_bucket.items()}
 
 
-def checkpoints(pool, extra) -> dict[str, NetworkAgent]:
+def checkpoints(pool, extra, exclude=()) -> dict[str, NetworkAgent]:
     """Resolve every compatible stored identity with a readable checkpoint, plus explicit ones:
     `extra` holds paths (the EMA weights) or (path, weights) pairs (weights "ema", "live" or
-    "uniform"; sd_cli's `--checkpoint PATH[:WEIGHTS]`)."""
+    "uniform"; sd_cli's `--checkpoint PATH[:WEIGHTS]`). `exclude`, in the same form, removes
+    those policies from the catalog (they stay in the fit; sd_cli's `--exclude`)."""
     from pathlib import Path
 
     agents = {}
@@ -189,6 +190,9 @@ def checkpoints(pool, extra) -> dict[str, NetworkAgent]:
         path, weights = item if isinstance(item, tuple) else (item, "ema")
         agent = NetworkAgent(str(Path(path).resolve()), weights)
         agents[agent.id] = agent
+    for item in exclude:
+        path, weights = item if isinstance(item, tuple) else (item, "ema")
+        agents.pop(NetworkAgent(str(Path(path).resolve()), weights).id, None)
     return agents
 
 
