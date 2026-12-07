@@ -158,7 +158,7 @@ def test_vectorised_rows_match_single_rows():
     design = Design("abc", "a")
     pairings = [("a", "b", 1, 64), ("b", "c", 3, 7), ("c", "a", 100, 2), ("b", "b", 5, 9)]
     np.testing.assert_array_equal(
-        design.rows(pairings), np.array([design.row(*pairing) for pairing in pairings])
+        design.rows(pairings).toarray(), np.array([design.row(*pairing) for pairing in pairings])
     )
     assert design.rows([]).shape == (0, design.width)
 
@@ -170,6 +170,16 @@ def test_warm_start_reaches_the_cold_optimum():
     warm = Fit.solve(counts, "a", start=earlier)
     assert warm.usable
     np.testing.assert_allclose(warm.beta, cold.beta, atol=1e-4)
+
+
+def test_a_policy_that_lost_every_game_is_reported_as_separated():
+    counts, _ = synthetic_counts()
+    for n in (2, 8, 32):
+        counts["a", "d", n, n] = (50, 0, 0)
+    counts["b", "d", 8, 8] = (50, 0, 0)
+    fit = Fit.solve(counts, "a")
+    assert fit.rank == fit.design.width
+    assert fit.status == "insufficient_curvature"
 
 
 def test_linear_scaling_fits_as_zero_curvature():

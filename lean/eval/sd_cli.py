@@ -132,6 +132,8 @@ def collect(args, root, game, archive, worker, output):
         publish(output / "latest-fit.json", snapshot(pool, fit, elapsed))
         emit(
             "catalog",
+            status=fit.status,
+            seconds=elapsed,
             playable=len(agents),
             fitted=len(fit.design.members),
             unavailable=sorted(set(fit.design.members) - set(agents)),

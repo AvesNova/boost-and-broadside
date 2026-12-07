@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
-from scipy.optimize import brentq, minimize
+from scipy.optimize import brentq
+from scipy.sparse import csr_array
 from scipy.special import expit
 
 from lean.eval.rating import ELO_PER_NAT
@@ -37,6 +38,9 @@ SLOPE_SIZES = (1, REFERENCE_SIZE, MAX_SHIPS)
 # The crossover band is searched this many doublings beyond the supported range.
 BAND_REACH = 60.0
 BAND_STEP = 1 / 32
+# The fit stops once a Newton step would lower the loss by less than about half this, in nats.
+NEWTON_DECREMENT = 1e-12
+NEWTON_ITERATIONS = 100
 Pairing = tuple[str, str, int, int]
 Counts = tuple[int, int, int]  # A wins, B wins, draws
 
@@ -191,29 +195,32 @@ class Design:
     def row(self, a: str, b: str, n: float, m: float) -> np.ndarray:
         return size_features(n, m) @ self.pair(a, b)
 
-    def rows(self, pairings) -> np.ndarray:
-        """`row` for many (a, b, n, m) pairings at once."""
+    def rows(self, pairings) -> csr_array:
+        """`row` for many (a, b, n, m) pairings at once, as a sparse matrix."""
         pairings = list(pairings)
-        rows = np.zeros((len(pairings), self.width))
         if not pairings:
-            return rows
+            return csr_array((0, self.width))
         a, b, n, m = zip(*pairings, strict=True)
         features = size_features(np.array(n, dtype=float), np.array(m, dtype=float))
-        cells = np.arange(len(pairings))
         index = {name: i for i, name in enumerate(self.members)}
         bases = np.array([self.bases.get(name, -1) for name in self.members])
         low = np.array([self.low_slopes[name] for name in self.members])
         high = np.array([self.high_slopes[name] for name in self.members])
         side_a = np.array([index[name] for name in a])
         side_b = np.array([index[name] for name in b])
+        cells = np.arange(len(pairings))
+        entries = [
+            (cells, low[side_a], features[:, 1]),
+            (cells, high[side_a], features[:, 2]),
+            (cells, low[side_b], -features[:, 3]),
+            (cells, high[side_b], -features[:, 4]),
+        ]
         for side, sign in ((side_a, 1.0), (side_b, -1.0)):
             has_base = bases[side] >= 0
-            np.add.at(rows, (cells[has_base], bases[side][has_base]), sign)
-        np.add.at(rows, (cells, low[side_a]), features[:, 1])
-        np.add.at(rows, (cells, high[side_a]), features[:, 2])
-        np.add.at(rows, (cells, low[side_b]), -features[:, 3])
-        np.add.at(rows, (cells, high[side_b]), -features[:, 4])
-        return rows
+            entries.append((cells[has_base], bases[side][has_base], np.full(has_base.sum(), sign)))
+        row_index, column_index, values = (np.concatenate(part) for part in zip(*entries))
+        # Duplicate entries (a policy on both sides) are summed.
+        return csr_array((values, (row_index, column_index)), shape=(len(pairings), self.width))
 
     def ratings(self, member: str, log_sizes) -> np.ndarray:
         """One rating row per log size."""
@@ -256,14 +263,33 @@ class Fit:
         cls, counts: dict[Pairing, Counts], anchor: str = ANCHOR, start: Fit | None = None
     ) -> Fit:
         """Maximum-likelihood fit. `start`, an earlier usable fit, seeds the optimiser with its
-        parameters for the members both fits share; it changes the speed, not the optimum."""
+        parameters for the members both fits share; it changes the speed, not the optimum.
+        The rank counts the eigenvalues of the games-weighted Gram matrix above rounding."""
         members = {member for a, b, _, _ in counts for member in (a, b)}
         design = Design(members, anchor)
         x = design.rows(counts)
         outcomes = np.array(list(counts.values()))
         games = outcomes.sum(axis=1)
         score = outcomes[:, 0] + 0.5 * outcomes[:, 2]
-        rank = int(np.linalg.matrix_rank(x * np.sqrt(games[:, None])))
+
+        # Each cell's few nonzero columns, padded with zero entries, so that a weighted Gram
+        # matrix X^T diag(weights) X is one bincount over the cells' outer products.
+        lengths = np.diff(x.indptr)
+        cell = np.repeat(np.arange(x.shape[0]), lengths)
+        slot = np.arange(x.nnz) - x.indptr[cell]
+        columns = np.zeros((x.shape[0], max(lengths.max(initial=0), 1)), dtype=np.int64)
+        values = np.zeros(columns.shape)
+        columns[cell, slot] = x.indices
+        values[cell, slot] = x.data
+        flat = (columns[:, :, None] * design.width + columns[:, None, :]).ravel()
+        products = values[:, :, None] * values[:, None, :]
+
+        def gram(weights):
+            entries = (weights[:, None, None] * products).ravel()
+            return np.bincount(flat, entries, design.width**2).reshape(design.width, -1)
+
+        eigenvalues = np.linalg.eigvalsh(gram(games.astype(float)))
+        rank = int(np.sum(eigenvalues > eigenvalues[-1] * design.width * np.finfo(float).eps))
         fit = cls(design, counts, rank, "rank_deficient")
         if rank != design.width:
             return fit
@@ -272,6 +298,10 @@ class Fit:
             logits = x @ beta
             value = score @ np.logaddexp(0, -logits) + (games - score) @ np.logaddexp(0, logits)
             return value, x.T @ (games * expit(logits) - score)
+
+        def information(beta):
+            logits = x @ beta
+            return gram(games * expit(logits) * expit(-logits))
 
         initial = np.r_[np.zeros(len(design.bases)), np.full(design.slope_count, 2.0)]
         if start is not None and start.usable and start.design.anchor == anchor:
@@ -284,24 +314,40 @@ class Fit:
                 for member, column in table.items():
                     if member in earlier:
                         initial[column] = start.beta[earlier[member]]
-            slopes = slice(len(design.bases), None)
-            initial[slopes] = np.maximum(initial[slopes], MIN_SLOPE)
-        bounds = [(None, None)] * len(design.bases) + [(MIN_SLOPE, None)] * design.slope_count
-        optimum = minimize(
-            loss,
-            initial,
-            jac=True,
-            method="L-BFGS-B",
-            bounds=bounds,
-            options={"maxiter": 3000, "ftol": 2e-13, "gtol": 2e-7},
-        )
-        if not optimum.success:
+        lower = np.r_[np.full(len(design.bases), -np.inf), np.full(design.slope_count, MIN_SLOPE)]
+        beta = np.maximum(initial, lower)
+        value, gradient = loss(beta)
+        # Projected Newton: slopes at their bound whose gradient pushes them further out are
+        # held, the rest take a Newton step, and the step is halved until the loss drops enough.
+        for _ in range(NEWTON_ITERATIONS):
+            fisher = information(beta)
+            free = (beta > lower) | (gradient <= 0)
+            step = np.zeros(design.width)
+            try:
+                step[free] = -cho_solve(cho_factor(fisher[np.ix_(free, free)]), gradient[free])
+            except LinAlgError:
+                fit.status = "insufficient_curvature"
+                return fit
+            if -gradient @ step <= NEWTON_DECREMENT:
+                beta = np.maximum(beta + step, lower)
+                break
+            length = 1.0
+            while True:
+                trial = np.maximum(beta + length * step, lower)
+                trial_value, trial_gradient = loss(trial)
+                if trial_value <= value + 1e-4 * gradient @ (trial - beta):
+                    break
+                length /= 2
+                if length < 1e-10:
+                    fit.status = "optimizer_failed"
+                    return fit
+            beta, value, gradient = trial, trial_value, trial_gradient
+        else:
             fit.status = "optimizer_failed"
             return fit
 
         # Perfect or near separation leaves negligible curvature in at least one direction.
-        logits = x @ optimum.x
-        fisher = (x.T * (games * expit(logits) * expit(-logits))) @ x
+        fisher = information(beta)
         curvature = np.linalg.eigvalsh(fisher)
         if curvature[0] <= max(1e-7, 1e-12 * curvature[-1]):
             fit.status = "insufficient_curvature"
@@ -311,10 +357,10 @@ class Fit:
         except LinAlgError:
             fit.status = "insufficient_curvature"
             return fit
-        fit.beta = optimum.x
+        fit.beta = beta
         fit.status = (
             "slope_at_boundary"
-            if np.any(optimum.x[len(design.bases) :] <= MIN_SLOPE * 2)
+            if np.any(beta[len(design.bases) :] <= MIN_SLOPE * 2)
             else "identified"
         )
         return fit
