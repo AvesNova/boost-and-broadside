@@ -59,7 +59,17 @@ estimate (a linear program finds the cells that one side swept and that some par
 pushes to certainty; the policies that direction moves are the ones whose parameters the other
 cells leave unidentified) is left out of the fit with its games and listed under `unratable` with
 its game count; the rest are refitted. The collector keeps steering crossover by the ratable
-policies and gives every fourth batch to the coverage sampler while a playable policy is unratable. `policies` reports, per
+policies and gives every fourth batch to the coverage sampler while a playable policy is unratable.
+
+Seeding: games involving a policy the fit has not pinned down (no games, unratable, or
+unidentified in a rank-deficient fit) are drawn only at sizes with larger : smaller side at most
+`SEEDING_RATIO` = 1.15, until it is fitted. Even sizes always qualify; the first unequal size
+that does is 8v7, so totals below 15 seed at even sizes only. From the store on 2026-12-07
+(about 850k games), pairs within 50 Elo at 8v8 under a fit of the well-played policies plus
+mirror games, the larger side scored 0.61 at ratio up to 1.05, 0.71 up to 1.10, 0.79 up to 1.15,
+0.84 up to 1.20, 0.89 up to 1.25, 0.94 up to 1.5 and over 0.97 beyond, much the same from 9-16
+to 65-128 total ships (2v1 scores 0.975). The cap keeps the expected score near 0.8, where
+p(1 - p) is still about two thirds of its maximum. `policies` reports, per
 policy, the base Elo at 8 ships, `elo_per_doubling` at 1, 8 and 64 ships, `curvature` (the
 change in Elo per doubling per doubling) and `effective_elo` per size. The crossover solves
 strength_stronger(M) = strength_weaker(N) for M (unique because strengths rise); its interval

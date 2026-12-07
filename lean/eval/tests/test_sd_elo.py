@@ -147,6 +147,7 @@ def test_fit_recovers_quadratic_scaling_and_joint_crossover():
     fit = Fit.solve(equal, "a")
     assert fit.status == "rank_deficient"
     assert fit.rank == fit.design.width - 2
+    assert fit.unidentified == set("abc") and not fit.fitted("a")
     assert fit.covariance is None
     for n, m in ((1, 2), (16, 32)):
         assert not Fit.solve(equal, "a").usable
@@ -296,7 +297,7 @@ def test_archive_flush_is_atomic_repeatable_and_resumable(tmp_path):
 
 def test_sampler_floor_rotation_full_band_and_pending_covariance():
     from lean.eval.sd_batch import DEFAULT_BUCKETS
-    from lean.eval.sd_sample import Sampler, fisher_gain, update
+    from lean.eval.sd_sample import SEEDING_RATIO, Sampler, fisher_gain, update
 
     counts, _ = synthetic_counts()
     fit = Fit.solve(counts, "a")
@@ -324,6 +325,11 @@ def test_sampler_floor_rotation_full_band_and_pending_covariance():
     assert len({game.cell for game in games}) > 60
     assert any("d" in game.cell[:2] for game in games)
     assert any(game.cell[0] == game.cell[1] for game in games)
+    # d has no fitted parameters, so its games stay near even; fitted pairs use every ratio.
+    ratios = {True: [], False: []}
+    for a, b, n, m in (game.cell for game in games):
+        ratios["d" in (a, b)].append(max(n, m) / min(n, m))
+    assert max(ratios[True]) <= SEEDING_RATIO < 2 < max(ratios[False])
     assert np.trace(sampler.target @ draw.covariance) < np.trace(sampler.target @ fit.covariance)
 
     pair = fit.design.pair("a", "b")

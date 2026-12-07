@@ -331,6 +331,8 @@ class Fit:
     beta: np.ndarray | None = None
     covariance: np.ndarray | None = None
     unratable: dict[str, int] = dataclasses.field(default_factory=dict)
+    # Members with a parameter that a rank-deficient fit cannot pin down.
+    unidentified: frozenset[str] = frozenset()
 
     @classmethod
     def solve(
@@ -355,6 +357,9 @@ class Fit:
             rank = int(np.sum(eigenvalues > eigenvalues[-1] * design.width * np.finfo(float).eps))
             fit = cls(design, counts, rank, "rank_deficient", unratable=unratable)
             if rank != design.width:
+                fit.unidentified = frozenset(
+                    unidentified_members(design, gram(games.astype(float)))
+                )
                 return fit
             separated = separated_cells(design, x, games, score)
             if not separated.any():
@@ -442,6 +447,11 @@ class Fit:
     @property
     def usable(self) -> bool:
         return self.status == "identified"
+
+    def fitted(self, member: str) -> bool:
+        """Whether the fit has the member's parameters pinned down: false for a member with no
+        eligible games, an unratable one, or one a rank-deficient fit cannot identify."""
+        return member in self.design.low_slopes and member not in self.unidentified
 
     def contrast(self, row: np.ndarray) -> tuple[float, float]:
         if not self.usable:

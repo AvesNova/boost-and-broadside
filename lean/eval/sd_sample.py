@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from functools import cache
 from itertools import combinations, combinations_with_replacement, product
@@ -16,17 +17,22 @@ TARGET_SIZES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
 # Starting seconds per game. Sizes 8 and 128 come from the laptop refill benchmark.
 STARTING_COST = dict(zip(DEFAULT_BUCKETS, (0.035, 0.04, 0.05, 0.10, 0.20, 0.38, 0.75), strict=True))
 COVERAGE_SHARE = 0.25
+# Games involving a policy the fit has not pinned down use only sizes with larger side : smaller
+# side at most this (even sizes always qualify), so they stay informative.
+SEEDING_RATIO = 1.15
 DRAW_LOT = 32
 
 
 @cache
-def sizes_in(bucket: int, self_play: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def sizes_in(
+    bucket: int, self_play: bool, max_ratio: float = math.inf
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     sizes = np.array(
         [
             (n, m)
             for n in range(1, MAX_SHIPS + 1)
             for m in range(n + 1 if self_play else 1, MAX_SHIPS + 1)
-            if bucket // 2 < n + m <= bucket
+            if bucket // 2 < n + m <= bucket and max(n, m) <= max_ratio * min(n, m)
         ],
         dtype=int,
     ).reshape(-1, 2)
@@ -74,7 +80,10 @@ def update(covariance, rows, fisher_weight):
 class Candidates:
     def __init__(self, fit: Fit, counts: Counter, a: str, b: str, bucket: int):
         self.a, self.b = a, b
-        self.sizes, self.features, density = sizes_in(bucket, a == b)
+        seeding = not (fit.fitted(a) and fit.fitted(b))
+        self.sizes, self.features, density = sizes_in(
+            bucket, a == b, SEEDING_RATIO if seeding else math.inf
+        )
         self.cells = [(a, b, int(n), int(m)) for n, m in self.sizes]
         self.seen = np.array([counts[cell] for cell in self.cells], dtype=float)
         self.density = density
@@ -124,7 +133,7 @@ class Sampler:
             self.members,
             key=lambda a: (
                 recent.get(a, -1),
-                a in self.fit.design.low_slopes,
+                self.fit.fitted(a),
                 appearances[a],
                 seen[a],
                 a,
@@ -188,11 +197,11 @@ class BatchSampler:
         self.coverage_share = sampler.coverage_share
         self.covariance = sampler.fit.covariance if sampler.fit.usable else None
         self.rng = np.random.default_rng(seed)
-        self.groups = [
+        groups = (
             Candidates(sampler.fit, sampler.counts, a, b, bucket)
             for a, b in combinations_with_replacement(sorted(roster), 2)
-            if len(sizes_in(bucket, a == b)[0])
-        ]
+        )
+        self.groups = [group for group in groups if len(group.cells)]
         self.cells = [cell for group in self.groups for cell in group.cells]
         self.ends = np.cumsum([len(group.cells) for group in self.groups])
         self.density = np.concatenate([group.density for group in self.groups])
