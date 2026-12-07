@@ -322,6 +322,12 @@ class League:
         self.persona_table = self._persona_table(ScriptedConfig())
         self.width = 0  # W = C, the network slots' row capacity (prepare)
         self.league_envs = 0  # L (prepare)
+        # With the league games in several batches (prepare_parts): each batch's L_k, C_k, C_k
+        # as a 0-d device tensor and its table positions (W_k,); None otherwise.
+        self.part_envs: list[int] | None = None
+        self.part_widths: list[int] | None = None
+        self.part_capacity: list[Tensor] | None = None
+        self.part_positions: list[Tensor] | None = None
         self.slot_state = [FREE] * self.slot_count
         self.slot_holder: list[int | None] = [None] * self.slot_count
         self.slot_source: list[tuple | None] = [None] * self.slot_count
@@ -873,13 +879,44 @@ class League:
         self.allocate(rows, averages, policy)
         return member
 
+    def part_width(self, league_envs: int) -> int:
+        """A batch's row capacity per network slot: C = ceil(capacity_factor * L / S), at most
+        L (the same every segment of a run)."""
+        return min(league_envs, math.ceil(self.capacity_factor * league_envs / self.slot_count))
+
     def prepare(self, league_envs: int, slot: Tensor) -> None:
         """Before a segment: set the capacity (C = ceil(capacity_factor * L / S), the same
         every segment of a run), free the emptied slots, run level 1 and build the network
         table (NetworkTable) of the network slots holding weights on W = C rows (None while
         there are none: every league game scripted). One host read (the rows per slot)."""
         rows = self.slot_rows(slot)
-        width = min(league_envs, math.ceil(self.capacity_factor * league_envs / self.slot_count))
+        width = self.part_width(league_envs)
+        self.part_envs = self.part_widths = None
+        self._prepare(league_envs, width, rows, [(rows, width)])
+
+    def prepare_parts(self, league_envs: list[int], slots: list[Tensor]) -> None:
+        """prepare for league games held in several batches (packed games, lean.learn.packing:
+        one batch per team size), each with its own row capacity per slot C_k (part_width of
+        its L_k) and table width; level 1 reads the batches' rows together, L = sum L_k and C =
+        sum C_k (a slot's rows over every batch). PartLeague draws and routes one batch's
+        games. One host read per batch."""
+        widths = [self.part_width(envs) for envs in league_envs]
+        part_rows = [self.slot_rows(slot) for slot in slots]
+        rows = [sum(counts) for counts in zip(*part_rows, strict=True)]
+        self.part_envs, self.part_widths = list(league_envs), widths
+        self.part_capacity = [
+            torch.full((), width, dtype=torch.long, device=self.device) for width in widths
+        ]
+        self.part_positions = [torch.arange(width, device=self.device) for width in widths]
+        self._prepare(
+            sum(league_envs), sum(widths), rows, list(zip(part_rows, widths, strict=True))
+        )
+
+    def _prepare(
+        self, league_envs: int, width: int, rows: list[int], parts: list[tuple[list[int], int]]
+    ) -> None:
+        """prepare's work for L = `league_envs` at C = `width` with `rows` per slot entry;
+        `parts` each batch's rows per slot and its own width (no slot may hold more)."""
         self.width, self.league_envs = width, league_envs
         self.capacity.fill_(width)
         self.free_drained(rows)
@@ -902,12 +939,13 @@ class League:
         if not networks or league_envs == 0:
             self.table = None
             return
-        over = [index for index in networks if rows[index] > width]
-        if over:
-            raise RuntimeError(
-                f"league slots {over} hold {[rows[index] for index in over]} rows, more than "
-                f"the table width {width} (level 2 never deals past it)"
-            )
+        for part_rows, part_width in parts:
+            over = [index for index in networks if part_rows[index] > part_width]
+            if over:
+                raise RuntimeError(
+                    f"league slots {over} hold {[part_rows[index] for index in over]} rows, "
+                    f"more than the table width {part_width} (level 2 never deals past it)"
+                )
         filler = self.slot_weights[networks[0]]
         held = [
             filler if self.slot_weights[index] is None else self.slot_weights[index]
@@ -1205,6 +1243,71 @@ def load_snapshot(directory: Path | None, steps: int, device) -> dict[str, Tenso
             f"snapshot {steps} is not in the checkpoint and no snapshot directory is given"
         )
     return torch.load(snapshot_path(directory, steps), map_location=device, weights_only=True)
+
+
+class PartLeague:
+    """One batch's view of a League whose league games are held in several batches (packed
+    games, lean.learn.packing; League.prepare_parts): the same members, tallies, slots and
+    weights, with the batch's own row capacity per slot C_k. `draw` caps a network member at
+    its loaded slots x C_k rows of this batch (a scripted member at L_k) and routes the
+    batch's games over its slots by C_k; `table` is the league's with this batch's W_k = C_k
+    rows per slot. What the rollout reads of a league (rollout.redeal, league_actions,
+    scripted_rows, advance) and nothing else."""
+
+    lopsided = False
+
+    def __init__(self, league: League, part: int):
+        self.league, self.part = league, part
+
+    @property
+    def template(self):
+        return self.league.template
+
+    @property
+    def slot_network(self) -> Tensor:
+        return self.league.slot_network
+
+    @property
+    def slot_persona(self) -> Tensor:
+        return self.league.slot_persona
+
+    @property
+    def persona_table(self) -> Tensor:
+        return self.league.persona_table
+
+    @property
+    def parameter_rows(self) -> tuple[str, ...]:
+        return self.league.parameter_rows
+
+    @property
+    def table(self) -> NetworkTable | None:
+        table = self.league.table
+        if table is None:
+            return None
+        return dataclasses.replace(table, positions=self.league.part_positions[self.part])
+
+    def record(self, *arguments) -> None:
+        self.league.record(*arguments)
+
+    def capacity(self) -> Tensor:
+        """(members,) long: the rows each member may hold in this batch."""
+        league = self.league
+        width, part_width = max(1, league.width), league.part_widths[self.part]
+        loaded = torch.div(league.member_capacity, width, rounding_mode="floor")
+        scripted = (league.member_capacity > 0).long() * league.part_envs[self.part]
+        return torch.where(league.scripted, scripted, loaded * part_width)
+
+    def draw(self, member: Tensor, slot: Tensor, done: Tensor, generator) -> tuple[Tensor, Tensor]:
+        """League.draw over this batch's league games (L_k,) within its capacities."""
+        league = self.league
+        drawn = member_draws(
+            league.probabilities(), self.capacity(), league.scripted, member, done, generator
+        )
+        league.dealt = league.dealt.index_add(0, drawn, done.to(league.dealt.dtype))
+        new_member = torch.where(done, drawn, member)
+        return new_member, member_routes(
+            new_member, slot, league.member_slots, league.part_capacity[self.part]
+        )
 
 
 def pfsp(win_rate: Tensor, present: Tensor, floor: float) -> Tensor:

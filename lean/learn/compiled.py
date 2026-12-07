@@ -15,37 +15,64 @@ import functools
 from types import SimpleNamespace
 
 from lean.contract import compile_graph
-from lean.learn import rollout, training
+from lean.learn import packing, rollout, training
 
 
-class PerEnvironments:
-    """`function` (its second argument a game state) compiled once per environment count:
-    the scripted agent's call runs on the league environments and, while the teacher is on,
-    the self-play ones (rollout.scripted_moves); at self_play_share 0.5 both are one graph,
-    otherwise each count has its own, both compiled on the first tick."""
+class PerShape:
+    """`function` compiled once per key, `key(*arguments)` (a tuple of sizes): the scripted
+    agent's call per environment count and slot count (it runs on the league environments
+    and, while the teacher is on, the self-play ones, rollout.scripted_moves; at
+    self_play_share 0.5 both are one graph), and a packed run's per-part calls, one graph per
+    part's sizes (lean.learn.packing). Each compiles on its first call."""
 
-    def __init__(self, function, shapes: str):
-        self.function, self.shapes, self.compiled = function, shapes, {}
+    def __init__(self, function, shapes: str, key, cuda_graphs: bool = False):
+        self.function, self.shapes, self.key = function, shapes, key
+        self.cuda_graphs, self.compiled = cuda_graphs, {}
 
-    def __call__(self, first, state, *arguments):
-        envs = state.exists.shape[0]
-        if envs not in self.compiled:
-            self.compiled[envs] = compile_graph(self.function, self.shapes)
-        return self.compiled[envs](first, state, *arguments)
+    def __call__(self, *arguments, **keywords):
+        key = self.key(*arguments)
+        if key not in self.compiled:
+            self.compiled[key] = compile_graph(self.function, self.shapes, self.cuda_graphs)
+        return self.compiled[key](*arguments, **keywords)
+
+
+def _state_sizes(first, state, *arguments) -> tuple:
+    return tuple(state.exists.shape)
+
+
+def _advance_sizes(config, game_config, policy, opponent, state, *arguments) -> tuple:
+    return tuple(state.exists.shape)
+
+
+def _game_tokens(config, policy, observation, *arguments) -> tuple:
+    """The game tokens of a micro-batch's globals: () unpacked, (G,) packed (one graph per
+    part's G with the "row_per_size" layout)."""
+    return tuple(observation.globals.shape[2:-1])
+
+
+def _network_sizes(template, bf16, parameters, buffers, positions, slot_network, views, *rest):
+    return tuple(views[0].ship.shape[:2])
 
 
 @functools.cache
 def graphs(shapes: str = "static") -> SimpleNamespace:
     """The compiled functions: act, advance, scripted_actions, league_networks
-    (lean.learn.rollout), minibatch_values and minibatch_loss (lean.learn.training), and
+    (lean.learn.rollout), a packed run's packed_act, packed_advance and
+    packed_league_networks (lean.learn.packing: one graph of the packed rows' act, one per
+    part's sizes of the others), minibatch_values and minibatch_loss (lean.learn.training), and
     minibatch_loss_cuda_graphs, the loss replayed as CUDA graphs under static shapes
     (LearnConfig.loss_cuda_graphs). Each compiles on its first call."""
     return SimpleNamespace(
         act=compile_graph(rollout.act, shapes),
         advance=compile_graph(rollout.advance, shapes),
-        scripted_actions=PerEnvironments(rollout.scripted_actions, shapes),
+        scripted_actions=PerShape(rollout.scripted_actions, shapes, _state_sizes),
         league_networks=compile_graph(rollout.league_networks, shapes),
-        minibatch_values=compile_graph(training.minibatch_values, shapes),
-        minibatch_loss=compile_graph(training.minibatch_loss, shapes),
-        minibatch_loss_cuda_graphs=compile_graph(training.minibatch_loss, shapes, cuda_graphs=True),
+        packed_act=compile_graph(packing.packed_act, shapes),
+        packed_advance=PerShape(rollout.advance, shapes, _advance_sizes),
+        packed_league_networks=PerShape(rollout.league_networks, shapes, _network_sizes),
+        minibatch_values=PerShape(training.minibatch_values, shapes, _game_tokens),
+        minibatch_loss=PerShape(training.minibatch_loss, shapes, _game_tokens),
+        minibatch_loss_cuda_graphs=PerShape(
+            training.minibatch_loss, shapes, _game_tokens, cuda_graphs=True
+        ),
     )

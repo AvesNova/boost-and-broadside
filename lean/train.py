@@ -22,8 +22,9 @@ command: python -m lean.eval. `--exploit` (lean.exploit) trains a fresh learner 
 stage against one frozen target agent and scores it against the target at every checkpoint.
 
 Progress is counted in environment steps (`steps`: environments x ticks) and in agent steps
-(`agent_steps`: steps x the ships in a game at the deal, both teams: 2 x
-LearnConfig.team_size_maximum). Each update line shows both, cumulative over the stage, and
+(`agent_steps`: steps x the ships an environment deals, both teams, agent_steps: 2 x
+LearnConfig.team_size_maximum, or with a size mix its mean, lean.learn.packing
+.ships_per_environment). Each update line shows both, cumulative over the stage, and
 the rates `steps_per_second` and `agent_steps_per_second`.
 
 Checkpoints: with `--out`, every LearnConfig.checkpoint_every environment steps of a stage
@@ -165,8 +166,9 @@ from lean.learn import (
     update,
 )
 from lean.learn import parallel as data_parallel
-from lean.learn.config import LEARNING_RATE_DECAYS
+from lean.learn.config import LEARNING_RATE_DECAYS, check_size_mix
 from lean.learn.diagnostics import game_metrics
+from lean.learn.packing import PackedGames, packed_layout, ships_per_environment
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.schedule_free import ScheduleFreeAdamW
@@ -396,7 +398,7 @@ def save_run(
             {
                 "league": stage.league.state(),
                 "game_state": stage.state,
-                "carry": dataclasses.replace(stage.carry, next_episodes=None),
+                "carry": stage.carry.without_deals(),
                 "random": random_states(generator, device, deals),
             },
             temporary,
@@ -415,7 +417,7 @@ def save_run(
         stage=stage.name,
         updates=stage.index,
         steps=stage.steps,
-        agent_steps=stage.steps * ships_per_game(config),
+        agent_steps=agent_steps(config, stage.steps),
         adam_steps=stage.adam_steps,
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
@@ -424,7 +426,7 @@ def save_run(
         league=stage.league.state(),
         game_state=stage.state,
         # The next segment's deals are drawn afresh when it starts (collect), so they are not kept.
-        carry=dataclasses.replace(stage.carry, next_episodes=None),
+        carry=stage.carry.without_deals(),
         random=random_states(generator, device, deals),
         plan=plan,
     )
@@ -535,9 +537,16 @@ def restored_stage(
     )
 
 
-def ships_per_game(config: LearnConfig) -> int:
-    """The ships in a game at the deal, both teams (the largest team size the run deals)."""
-    return 2 * config.team_size_maximum
+def agent_steps(config: LearnConfig, steps: int) -> int:
+    """The agent steps of `steps` environment steps: one per ship an environment deals, both
+    teams (lean.learn.packing.ships_per_environment: 2 x team_size_maximum without a size
+    mix)."""
+    return int(steps * ships_per_environment(config))
+
+
+def environments(state) -> int:
+    """The environments of a stage's games (a game state, or a packed run's PackedGames)."""
+    return state.envs if isinstance(state, PackedGames) else state.exists.shape[0]
 
 
 def run_stage(
@@ -570,7 +579,7 @@ def run_stage(
     checkpoints = SnapshotSchedule((config.checkpoint_every,))
     if out is not None:
         league.snapshot_directory = out / SNAPSHOTS
-    envs = stage.state.exists.shape[0]
+    envs = environments(stage.state)
     processes = 1 if parallel is None else parallel.processes
     main = parallel is None or parallel.main
     previous_dealt = league.dealt.tolist()
@@ -657,7 +666,7 @@ def run_stage(
             member = league.after_update(
                 policy, stage.averages, before, stage.steps, stage.carry.member, stage.carry.slot
             )
-            stage.carry = dataclasses.replace(stage.carry, member=member)
+            stage.carry = stage.carry.with_member(member)
         if parallel is not None:
             parallel.agree(
                 torch.cat([league.membership().to(device), data_parallel.fingerprint(policy)]),
@@ -666,7 +675,7 @@ def run_stage(
         stage.index += 1
         elapsed = time.perf_counter() - began
         rate = update_steps / elapsed
-        metrics["perf/agent_steps_per_second"] = rate * ships_per_game(config)
+        metrics["perf/agent_steps_per_second"] = rate * float(ships_per_environment(config))
         collect_seconds = timing.collect_seconds(began)
         metrics["perf/update_seconds"] = elapsed
         metrics["perf/collect_seconds"] = collect_seconds
@@ -704,7 +713,7 @@ def run_stage(
                 memory = f" peak_resident_gib {metrics['perf/peak_resident_gib']:.2f}"
             print(
                 f"{stage.name} update {index} steps {stage.steps} agent_steps "
-                f"{stage.steps * ships_per_game(config)} "
+                f"{agent_steps(config, stage.steps)} "
                 f"scripted_win_rate {win_rate:.3f} "
                 f"league_members {league.present_count()} snapshots {league.snapshots} "
                 f"league_slots [{loaded}] closing {summary['closing']} draining "
@@ -786,7 +795,7 @@ def run_stage(
                         rate,
                         metrics,
                         peak,
-                        stage.steps * ships_per_game(config),
+                        agent_steps(config, stage.steps),
                     )
                 )
         path = None if out is None else out / CHECKPOINTS / f"{stage.name}_{stage.steps:012d}.pt"
@@ -831,13 +840,13 @@ def run_stage(
             stage=stage.name,
             updates=stage.index,
             steps=stage.steps,
-            agent_steps=stage.steps * ships_per_game(config),
+            agent_steps=agent_steps(config, stage.steps),
             adam_steps=stage.adam_steps,
             teacher=dataclasses.asdict(stage.teacher),
         )
         print(
             f"{stage.name}: saved {out / f'{stage.name}.pt'} ({stage.steps} environment steps, "
-            f"{stage.steps * ships_per_game(config)} agent steps)",
+            f"{agent_steps(config, stage.steps)} agent steps)",
             flush=True,
         )
         if score is not None and scored_steps != stage.steps:
@@ -1629,6 +1638,16 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 parallel,
                 device,
             )
+        try:
+            check_size_mix(config)
+            if config.packing != "off":
+                if processes > 1:
+                    raise ValueError("packing does not support a data-parallel run")
+                if arguments.auto_size:
+                    raise ValueError("packing does not support --auto-size")
+                packed_layout(config, envs)
+        except ValueError as error:
+            parser.error(str(error))
         updates = config.rl_updates if arguments.updates is None else arguments.updates
         if arguments.exploit is not None and arguments.updates is None:
             updates = exploit.default_updates(envs, config)

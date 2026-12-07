@@ -310,6 +310,20 @@ class LearnConfig:
     # The share of environments dealt at team_size_maximum on both teams (drawn per deal from
     # the generator); the rest follow the range and equal_teams. 0 draws every environment so.
     fixed_size_share: float = 0.0
+    # A size mix by rows (lean/learn/NOTES.md "Packed games"): (team size, row weight) pairs,
+    # equal teams, team_size_maximum the largest size. A row is one network row of
+    # 2 x team_size_maximum ship slots. Without packing each environment is a row: its size is
+    # drawn per deal with probability by the weights, the slots past it empty. With packing
+    # each size is its own batch of games and team_size_maximum / size games share a row, so
+    # the weights are the rows' shares (each size's compute and agent steps). Empty: the deal
+    # follows the range above.
+    size_mix: tuple = ()
+    # How a size mix's small games fill the network's rows (PACKING_LAYOUTS): "off" (each game
+    # its own row, empty slots padded), "fixed_row" (every row 2 x team_size_maximum ship
+    # slots and team_size_maximum game tokens, a row of larger games leaving the spare game
+    # tokens unused: one row shape for every size) or "row_per_size" (each size's rows with
+    # only their own games' tokens: one row shape per size, so more compiled graphs).
+    packing: str = "off"
     # The scripted agent's personas, drawn per ship at every deal (lean.scripted.personas):
     # the spread of the persona box around the yardstick; 0 plays the yardstick itself.
     persona_spread: float = 0.0
@@ -387,6 +401,47 @@ class LearnConfig:
 
 
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
+PACKING_LAYOUTS = ("off", "fixed_row", "row_per_size")
+
+
+def size_mix_sizes(config: LearnConfig) -> tuple[int, ...]:
+    """The size mix's team sizes in its order (empty without a mix)."""
+    return tuple(int(size) for size, _ in config.size_mix)
+
+
+def size_mix_weights(config: LearnConfig) -> tuple[float, ...]:
+    """The size mix's row weights in its order (empty without a mix)."""
+    return tuple(float(weight) for _, weight in config.size_mix)
+
+
+def check_size_mix(config: LearnConfig) -> None:
+    """ValueError for a size mix or packing the deal cannot honour: an unknown layout, packing
+    without a mix, a size outside 1 to team_size_maximum, the largest size not
+    team_size_maximum, a size twice, a weight not above 0, and with packing the lopsided
+    league or a size that does not divide team_size_maximum (its games would not fill a
+    row)."""
+    if config.packing not in PACKING_LAYOUTS:
+        raise ValueError(f"packing is {config.packing!r}, not one of {PACKING_LAYOUTS}")
+    if not config.size_mix:
+        if config.packing != "off":
+            raise ValueError("packing needs a size_mix")
+        return
+    sizes, weights = size_mix_sizes(config), size_mix_weights(config)
+    largest = config.team_size_maximum
+    if any(size < 1 or size > largest for size in sizes) or max(sizes) != largest:
+        raise ValueError(
+            f"size_mix sizes {sizes} must lie in 1 to team_size_maximum ({largest}) and reach it"
+        )
+    if len(set(sizes)) != len(sizes):
+        raise ValueError(f"size_mix names a size twice: {sizes}")
+    if any(weight <= 0.0 for weight in weights):
+        raise ValueError(f"size_mix weights {weights} must be above 0")
+    if config.packing != "off" and config.lopsided_splits:
+        raise ValueError("packing does not support the lopsided league (lopsided_splits)")
+    if config.packing != "off" and any(largest % size for size in sizes):
+        raise ValueError(
+            f"packing needs every size_mix size to divide team_size_maximum ({largest}): {sizes}"
+        )
 
 
 def stage_warmup_steps(config: LearnConfig, cloning: bool) -> int:

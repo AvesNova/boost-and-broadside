@@ -55,7 +55,12 @@ from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
 from lean.model.geometry import support_cross_entropy
-from lean.model.policy import incoming_targets, next_state_cross_entropy, seen_targets
+from lean.model.policy import (
+    Packing,
+    incoming_targets,
+    next_state_cross_entropy,
+    seen_targets,
+)
 from lean.model.privileged import PRIVILEGED_COLUMNS
 from lean.model.state_critic import STATE_COLUMNS
 from lean.model.value import decode_value, hl_gauss_targets
@@ -243,8 +248,9 @@ def critic_input_names(policy, store: RolloutStore) -> tuple[str, ...]:
 
 def critic_inputs(batch: dict) -> dict:
     """minibatch_loss's and minibatch_values' critic keywords (CRITIC_INPUTS) from a
-    micro-batch of store.batches: the records the batch holds."""
-    return {name: batch[name] for name in CRITIC_INPUTS if name in batch}
+    micro-batch of store.batches: the records the batch holds, and a packed run's "packing"
+    (lean.model.Packing, RolloutStore.batches)."""
+    return {name: batch[name] for name in CRITIC_INPUTS + ("packing",) if name in batch}
 
 
 def masked_sum(values: Tensor, mask: Tensor) -> Tensor:
@@ -291,12 +297,14 @@ def minibatch_values(
     support: ValueSupport | None = None,
     privileged: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
+    packing: Packing | None = None,
 ) -> tuple[Tensor, Tensor]:
     """The critic's decoded values (T, B, N, LEVELS) of one batch of views, zero outside
     `own`, and the support's centres (LEVELS, BINS). `support` (returns.value_support) the
     critic's support on the device, else built here. `privileged` (T, B, N,
     PRIVILEGED_COLUMNS): the privileged critic's record (Policy.sequence), or None.
-    `opponent_win_rate` (T, B): the opponent-win-rate critic's input, or None."""
+    `opponent_win_rate` (T, B): the opponent-win-rate critic's input, or None. `packing`: a
+    packed run's (Policy.sequence)."""
     with precision(carry.device, config.bf16):
         value_logits = policy.sequence(
             observation,
@@ -305,6 +313,7 @@ def minibatch_values(
             position_offset,
             privileged,
             opponent_win_rate=opponent_win_rate,
+            packing=packing,
         ).value_logits
     value_logits = value_logits.float()
     if support is None:
@@ -348,6 +357,7 @@ def minibatch_loss(
     errors: bool = False,
     privileged: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
+    packing: Packing | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]] | tuple[Tensor, dict[str, Tensor], dict[str, Tensor]]:
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
@@ -368,7 +378,8 @@ def minibatch_loss(
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
     units to the measures. `privileged` (T, B, N, PRIVILEGED_COLUMNS): the privileged
     critic's record (Policy.sequence; the value term then reads it), or None;
-    `opponent_win_rate` (T, B) the opponent-win-rate critic's input, likewise.
+    `opponent_win_rate` (T, B) the opponent-win-rate critic's input, likewise; `packing` a
+    packed run's (Policy.sequence; lean.learn.packing).
 
     The measures beyond the loss terms (logging-22; extra reductions, none written back):
     the policy's per factor (diagnostics.factor_measures), the teacher's
@@ -388,6 +399,7 @@ def minibatch_loss(
             position_offset,
             privileged,
             opponent_win_rate=opponent_win_rate,
+            packing=packing,
         )
     # The losses in float32.
     logits, value_logits, next_state, hit_logits = (output.float() for output in outputs[:4])
@@ -609,7 +621,10 @@ def target_pass(
             )
         else:
             value, centres = batch["value"], store.centres
-        value = fallen_team_values(value, batch["own"], batch["fallen"])
+        packing = batch.get("packing")
+        value = fallen_team_values(
+            value, batch["own"], batch["fallen"], None if packing is None else packing.slot_game
+        )
         segments = store.segments
         last = views[views.numel() - views.numel() // segments :]  # each seat's last segment
         advantages, targets = generalised_advantages(

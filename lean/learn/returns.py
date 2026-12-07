@@ -74,7 +74,8 @@ def generalised_advantages(
 
     reward, value: (T, E, N, LEVELS); bootstrap: (E, N, LEVELS), the value after the last
     tick; done: (T, E) bool, the episode ended on that tick (a time-limit end is a true
-    termination: nothing is bootstrapped across it); discount, gae_lambda: per tick, the same
+    termination: nothing is bootstrapped across it), or (T, E, N) per ship slot (a packed
+    row's slots, each its game's); discount, gae_lambda: per tick, the same
     for every level (LearnConfig.discount, gae_lambda; queue item 28).
     `value` and `bootstrap` are the critic's values on the valued rows (`own`), its living
     team-mates' mean value on a fallen ship's rows (fallen_team_values) and zero elsewhere.
@@ -84,16 +85,20 @@ def generalised_advantages(
     A_t = delta_t + discount * lambda * (1 - done_t) * A_(t+1) runs backwards in time as
     lean.model's linear scan over the reversed ticks (one pass, float32).
     """
-    alive = (~done).to(reward.dtype)[:, :, None, None]
+    alive = (~done).to(reward.dtype)[..., None]
+    if done.dim() == 2:
+        alive = alive[..., None]
     next_value = torch.cat([value[1:], bootstrap[None]])
     delta = reward + discount * next_value * alive - value
-    decay = discount * gae_lambda * alive  # (T, E, 1, 1)
+    decay = discount * gae_lambda * alive  # (T, E, 1, 1) or (T, E, N, 1)
     reversed_advantage, _ = linear_scan(decay.flip(0), delta.flip(0), torch.zeros_like(bootstrap))
     advantage = reversed_advantage.flip(0)
     return advantage, advantage + value
 
 
-def fallen_team_values(value: Tensor, own: Tensor, fallen: Tensor) -> Tensor:
+def fallen_team_values(
+    value: Tensor, own: Tensor, fallen: Tensor, slot_game: Tensor | None = None
+) -> Tensor:
     """A fallen ship's value for the returns (option C on the team-wide levels, author
     2026-11-28 ~04:05 and ~13:30): on the team-wide levels (the outcome, and the objective
     levels when they train) its living team-mates' mean value at the same tick and level; on
@@ -107,11 +112,18 @@ def fallen_team_values(value: Tensor, own: Tensor, fallen: Tensor) -> Tensor:
     the same view and tick (zero when none lives: the team is out and the episode has
     ended). A perfect critic on every team-mate predicts the same match outcome, so the
     outcome reaches a ship's ticks before its death at the discount (gamma^k), not at
-    (gamma lambda)^k as through zero values. Its death penalty is paid as before."""
+    (gamma lambda)^k as through zero values. Its death penalty is paid as before.
+
+    `slot_game` (..., N) long, broadcast against `own` without its tick axis (a packed row's
+    slots' games, lean.model.Packing): the mean is over the own rows of the same game."""
     own_levels = len(OWN_LEVEL_NAMES)
     team = value[..., own_levels:]
     weight = own.to(value.dtype)[..., None]
-    mean = (team * weight).sum(-2, keepdim=True) / weight.sum(-2, keepdim=True).clamp(min=1.0)
+    if slot_game is None:
+        mean = (team * weight).sum(-2, keepdim=True) / weight.sum(-2, keepdim=True).clamp(min=1.0)
+    else:
+        same = (slot_game[..., :, None] == slot_game[..., None, :]).to(value.dtype)
+        mean = (same @ (team * weight)) / (same @ weight).clamp(min=1.0)
     return torch.cat([value[..., :own_levels], torch.where(fallen[..., None], mean, team)], -1)
 
 

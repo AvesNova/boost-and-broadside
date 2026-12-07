@@ -205,6 +205,7 @@ class Packing(NamedTuple):
 
     slot_game: Tensor
 
+
 # The rotary reach in arena radii: twice the arena diameter (author 2026-11-25: held at a constant
 # ratio of the arena; revisit if the map gets too large).
 ROTARY_REACH_ARENA_RADII = 4.0
@@ -1302,7 +1303,10 @@ class Policy(nn.Module):
             # tokens and every field of the row (shared by its games). A game token is always a
             # key of its own game, so every query has one.
             token_game = torch.cat(
-                [torch.arange(games, device=slot_game.device).expand(ticks, envs, games), slot_game],
+                [
+                    torch.arange(games, device=slot_game.device).expand(ticks, envs, games),
+                    slot_game,
+                ],
                 -1,
             )
             same_game = token_game[..., :, None] == token_game[..., None, :]

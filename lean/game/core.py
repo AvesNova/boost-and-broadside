@@ -2793,12 +2793,22 @@ def spawn(
     )
 
 
-def deal(config: GameConfig, envs: int, slots: int, team_sizes: Tensor, generator, device) -> State:
+def deal(
+    config: GameConfig,
+    envs: int,
+    slots: int,
+    team_sizes: Tensor,
+    generator,
+    device,
+    fields: Tensor | None = None,
+) -> State:
     """A fresh state of (E, N): team 0 in the first team_sizes[:, 0] slots, team 1 in the
     next team_sizes[:, 1], the rest not existing (parked at the centre at spawn speed). The rows
     that every fresh deal starts with (no bullets, tick 0) are shared fixed tensors: `reset`
     copies them, `take_deal` only selects from them, so a deal may be held and taken from
-    later (lean.learn draws one per environment once per segment)."""
+    later (lean.learn draws one per environment once per segment). `fields` (E, 5, F), when
+    given, are the deal's fields in place of a fresh draw (a packed game keeps its row's map:
+    lean.learn.packing)."""
     device = torch.device(device)
     team_sizes = team_sizes.to(device=device, dtype=torch.long)
     slot = slot_indices(slots, device).ship.expand(envs, slots)
@@ -2811,7 +2821,9 @@ def deal(config: GameConfig, envs: int, slots: int, team_sizes: Tensor, generato
     # stays one number.
     ship_type = names[torch.where(exists, rank % len(config.lineup), 0)]
     constants = ship_constants(config, ship_type)
-    if config.field_count > 0:
+    if fields is not None:
+        fields = fields.to(device)
+    elif config.field_count > 0:
         fields = draw_fields(config, envs, generator, device)
     else:  # no medium
         fields = filled((envs, 5, 0), 0.0, torch.float32, device)

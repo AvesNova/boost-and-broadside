@@ -21,12 +21,12 @@ from lean.contract import (
     split_joint,
     whole_state,
 )
-from lean.learn.config import LearnConfig
+from lean.learn.config import LearnConfig, size_mix_sizes, size_mix_weights
 from lean.learn.diagnostics import tick_game_sums
-from lean.learn.pool import lopsided_rungs
+from lean.learn.pool import lopsided_rungs, sample_categorical
 from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
-from lean.model import draw_position_offset, next_state_target
+from lean.model import Packing, draw_position_offset, next_state_target
 from lean.model.agent import (
     agent_step,
     precision,
@@ -121,7 +121,8 @@ class NextEpisodes:
     within one segment. With the lopsided league (LearnConfig.lopsided_splits) the pool holds
     `blocks` blocks of P deals, block k dealt at rung k (lean.learn.pool.lopsided_rungs; block
     0 the run's own deal, the self-play games' and rung 0's): the k-th game to start takes
-    deal k of its game's rung's block.
+    deal k of its game's rung's block. With `inherit` (a packed run's groups that keep their
+    map, lean.learn.packing) environment e takes deal e instead, whatever the order.
     """
 
     state: object  # a game deal of P environments at the state's N (lean.game.deal)
@@ -132,6 +133,7 @@ class NextEpisodes:
     position_offset: Tensor  # (P, 2)
     taken: Tensor  # () long
     blocks: int = 1
+    inherit: bool = False
 
 
 @dataclass
@@ -170,6 +172,14 @@ class CollectCarry:
     # (L,) long, each league environment's lopsided rung this episode (lean.learn.pool:
     # League.draw_splits); None without the lopsided league.
     split: Tensor | None = None
+
+    def with_member(self, member: Tensor) -> CollectCarry:
+        """The carry with the league environments' members `member` (L,)."""
+        return dataclasses.replace(self, member=member)
+
+    def without_deals(self) -> CollectCarry:
+        """The carry without the segment's drawn deals (a checkpoint's: drawn afresh)."""
+        return dataclasses.replace(self, next_episodes=None)
 
 
 @dataclass
@@ -262,6 +272,8 @@ class Rollout:
     game_sums: Tensor | None = None
     privileged: Tensor | None = None
     opponent_win_rate: Tensor | None = None
+    # A packed run's layout (lean.learn.packing.PackLayout): the seat axis is its packed rows.
+    packing: object = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
     TICK_FIELDS = (
@@ -364,11 +376,17 @@ def draw_team_sizes(config: LearnConfig, envs: int, generator, device=None) -> T
     """Ships per team, (E, 2) long, uniform over the configured range; the two teams of
     an environment are equal when `equal_teams`, else drawn independently; each environment
     is instead at team_size_maximum on both teams with probability `fixed_size_share`.
-    `device` defaults to the generator's."""
+    With a size mix (LearnConfig.size_mix) both teams take one of its sizes, drawn by its
+    weights. `device` defaults to the generator's."""
     if not 0.0 <= config.fixed_size_share <= 1.0:
         raise ValueError(f"fixed_size_share is {config.fixed_size_share}, not in [0, 1]")
     span = config.team_size_maximum - config.team_size_minimum + 1
     device = generator_device(generator) if device is None else device
+    if config.size_mix:
+        weights = torch.tensor(size_mix_weights(config), device=device)
+        chosen = sample_categorical(weights, envs, generator)
+        sizes = torch.tensor(size_mix_sizes(config), device=device).index_select(0, chosen)
+        return sizes[:, None].expand(envs, 2).clone()
     sizes = config.team_size_minimum + torch.randint(
         0, span, (envs, 2), **random_keywords(generator, device)
     )
@@ -678,7 +696,13 @@ def start(
 ):
     """Deal E environments and build the carry. Returns (state, CollectCarry). `deals` (a
     generator; default `generator`) draws the deals (team sizes, the game's reset, learner
-    team, personas, position offset), `generator` the league members."""
+    team, personas, position offset), `generator` the league members. A packed run
+    (LearnConfig.packing) starts through lean.learn.packing.start: (PackedGames,
+    PackedCarry), `envs` its environment groups."""
+    if config.packing != "off":
+        from lean.learn import packing
+
+        return packing.start(config, game_config, policy, opponent, envs, generator, deals=deals)
     device = generator_device(generator)
     deals = generator if deals is None else deals
     sizes = draw_team_sizes(config, envs, deals, device)
@@ -771,6 +795,8 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
     per_block = pool.learner_team.shape[0] // pool.blocks
     # The k-th environment to finish in this segment takes deal k (modulo P) of its block.
     index = (pool.taken + torch.cumsum(done.long(), 0) - 1) % per_block
+    if pool.inherit:
+        index = torch.arange(envs, device=done.device)
     league_done = done[self_play:]
     member, slot = draw_members(opponent, carry.member, carry.slot, league_done, generator)
     split = carry.split
@@ -844,11 +870,18 @@ def _policy_chunk(
     reset: Tensor | None,
     privileged: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
+    slot_game: Tensor | None = None,
 ):
     """One chunk of chunked_step: Policy.step on a chunk's rows (a nested compile region,
     decorated here, outside any traced code)."""
     return policy.step(
-        Obs(*fields), carry, offset, reset, privileged, opponent_win_rate=opponent_win_rate
+        Obs(*fields),
+        carry,
+        offset,
+        reset,
+        privileged,
+        opponent_win_rate=opponent_win_rate,
+        packing=None if slot_game is None else Packing(slot_game),
     )
 
 
@@ -857,6 +890,7 @@ def chunked_step(
     chunks: int,
     privileged: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
+    packing: Packing | None = None,
 ):
     """`policy`'s step (Policy.step: (view, carry, offset, reset) -> (logits, value_logits,
     carry), rows on dimension 0 of the view and 1 of the carry) run over `chunks` equal row
@@ -867,13 +901,21 @@ def chunked_step(
     once and called per chunk, so the compile does not grow with the chunks. Under a dynamic
     compile the caller makes one call (act: compile_shapes "dynamic"): Dynamo (PyTorch 2.15)
     cannot trace the region with unspecialised sizes and numbers ("Freevar has no source").
-    `privileged` (rows, N, PRIVILEGED_COLUMNS) and `opponent_win_rate` (rows,), each or None:
-    Policy.step's, chunked with the rows."""
+    `privileged` (rows, N, PRIVILEGED_COLUMNS), `opponent_win_rate` (rows,) and `packing`
+    (lean.model.Packing, slot_game (rows, N)), each or None: Policy.step's, chunked with the
+    rows."""
+    slot_game = None if packing is None else packing.slot_game
     if chunks <= 1:
-        if privileged is None and opponent_win_rate is None:
+        if privileged is None and opponent_win_rate is None and packing is None:
             return policy.step
         return lambda view, carry, offset, reset=None: policy.step(
-            view, carry, offset, reset, privileged, opponent_win_rate=opponent_win_rate
+            view,
+            carry,
+            offset,
+            reset,
+            privileged,
+            opponent_win_rate=opponent_win_rate,
+            packing=packing,
         )
 
     def forward(view, carry: Tensor, offset: Tensor, reset: Tensor | None = None):
@@ -892,6 +934,7 @@ def chunked_step(
                     None if reset is None else reset[part],
                     None if privileged is None else privileged[part],
                     None if opponent_win_rate is None else opponent_win_rate[part],
+                    None if slot_game is None else slot_game[part],
                 )
             )
         logits, value_logits, carries = zip(*parts, strict=True)
@@ -1144,7 +1187,28 @@ def collect(
     generator object. `deals` (a generator), when given, draws the segment's deals
     (NextEpisodes) instead, compiled or not: a stream of deals that the policy's own draws
     do not move. Nothing is read back to the host in the loop.
+
+    A packed run (LearnConfig.packing; `state` and `carry` from its start) collects through
+    lean.learn.packing.collect.
     """
+    if config.packing != "off":
+        from lean.learn import packing
+
+        return packing.collect(
+            config,
+            game_config,
+            policy,
+            opponent,
+            state,
+            carry,
+            ticks,
+            generator,
+            compiled=compiled,
+            store=store,
+            segment=segment,
+            teacher=teacher,
+            deals=deals,
+        )
     envs, slots = state.exists.shape
     device = state.exists.device
     self_play = envs - carry.member.shape[0]

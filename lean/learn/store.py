@@ -58,6 +58,13 @@ it overwrites it, which finished a micro-batch earlier.
 
 On the CPU, or with `stream=False`, the same arrays live on the device and `batches`
 indexes them directly (the same types, no copies).
+
+Packed games (lean.learn.packing). A packed run's seats are its packed rows (`packing`, its
+PackLayout): `done` is per ship slot (T, V + 1, N), its game's; `reset` and the globals per
+game token (T, V + 1, G, ...); the carry holds G game tokens. `batches` adds "packing"
+(lean.model.Packing, each view's slots' games). With the "row_per_size" layout every
+micro-batch holds one part's views (`batch_index`, `chain_index`) and is cut to the part's
+own game tokens (globals, reset, carry).
 """
 
 import dataclasses
@@ -67,6 +74,7 @@ import torch
 from torch import Tensor
 
 from lean.contract import BULLET_SLOTS, EPISODE_CONSTANT, SEAT_AXIS, Obs
+from lean.model import Packing
 
 # Per-tick records kept on the device: one byte per token, counted and indexed there.
 RESIDENT = (
@@ -130,6 +138,12 @@ def unresolved_rows(done: Tensor, closed: bool, life: int = BULLET_SLOTS) -> Ten
     return unresolved
 
 
+def per_slot(mask: Tensor, labels: Tensor) -> Tensor:
+    """`mask` (T, S) or (T, S, N), a seat's or a packed row's slots', broadcast against
+    `labels` (T, S, N)."""
+    return mask if mask.dim() == labels.dim() else mask[..., None]
+
+
 def widened(value: Tensor) -> Tensor:
     """A stored record back in the type the learner computes with: float32 or long (bool kept)."""
     if value.is_floating_point():
@@ -165,6 +179,8 @@ class RolloutStore:
         self.timing = False
         self.host_wait = self.host_gather = 0.0
         self._stall_events: list = []
+        # A packed run's layout (lean.learn.packing.PackLayout, set by its collect), else None.
+        self.packing = None
 
     # ------------------------------------------------------------------ sizes
 
@@ -325,14 +341,17 @@ class RolloutStore:
             earlier = labels[:, earlier_columns]
             if previous_hit_label is not None:
                 earlier.copy_(torch.maximum(earlier, stored("hit_label", previous_hit_label)))
-            earlier.masked_fill_(closed[: self.ticks, :, None], -1)
+            earlier.masked_fill_(per_slot(closed[: self.ticks], earlier), -1)
             unresolved = (closed if last else unresolved_rows(window, False))[self.ticks :]
-        labels[:, columns] = stored("hit_label", hit_label).masked_fill(unresolved[..., None], -1)
+        labels[:, columns] = stored("hit_label", hit_label).masked_fill(
+            per_slot(unresolved, hit_label), -1
+        )
 
     @classmethod
     def of(cls, rollout, stream: bool = False) -> RolloutStore:
         """A one-segment store holding a collected (unstreamed) Rollout."""
         store = cls(1, stream)
+        store.packing = rollout.packing
         ticks = rollout.done.shape[0]
         store.begin_segment(0, ticks, rollout.initial_carry, rollout.deal_table)
         for tick in range(ticks):
@@ -387,14 +406,38 @@ class RolloutStore:
     ) -> tuple[Tensor, list[int]]:
         """Micro-batches of views: `order` (V,) split into `minibatches` near-equal parts, each
         into micro-batches of `size` views with the last padded by the spare view. Returns
-        the index (M, size) long on the host and each micro-batch's minibatch."""
+        the index (M, size) long on the host and each micro-batch's minibatch. With the packed
+        "row_per_size" layout a minibatch's views are split by part first, so that a
+        micro-batch holds one part's views."""
         rows, owners = [], []
-        for part, views in enumerate(torch.tensor_split(order, min(minibatches, order.numel()))):
-            for start in range(0, views.numel(), size):
-                chunk = views[start : start + size]
-                rows.append(torch.cat([chunk, chunk.new_full((size - chunk.numel(),), self.views)]))
-                owners.append(part)
+        for minibatch, views in enumerate(
+            torch.tensor_split(order, min(minibatches, order.numel()))
+        ):
+            for group in self._by_part(views):
+                for start in range(0, group.numel(), size):
+                    chunk = group[start : start + size]
+                    rows.append(
+                        torch.cat([chunk, chunk.new_full((size - chunk.numel(),), self.views)])
+                    )
+                    owners.append(minibatch)
         return torch.stack(rows), owners
+
+    def _by_part(self, views: Tensor) -> list[Tensor]:
+        """`views` (host, long) in one group, or by part (in order, empty ones left out) with
+        the packed "row_per_size" layout."""
+        if self.packing is None or self.packing.mode != "row_per_size":
+            return [views]
+        parts = self.packing.view_parts(views, self.seats)
+        groups = [views[parts == part] for part in range(len(self.packing.parts))]
+        return [group for group in groups if group.numel() > 0]
+
+    def _seat_ranges(self) -> list[tuple[int, int]]:
+        """The seat ranges a target-pass row stays within: every seat, or each part's rows
+        with the packed "row_per_size" layout."""
+        if self.packing is None or self.packing.mode != "row_per_size":
+            return [(0, self.seats)]
+        starts = self.packing.row_starts()
+        return list(zip(starts, starts[1:] + [self.seats], strict=True))
 
     def chain_index(self, size: int) -> Tensor:
         """Micro-batches of whole seats for the target pass: (M, U x k) long on the host, k =
@@ -404,13 +447,14 @@ class RolloutStore:
         (returns.join_segments)."""
         per_row = max(1, size // self.segments)
         rows = []
-        for start in range(0, self.seats, per_row):
-            chosen = torch.arange(start, min(start + per_row, self.seats))
-            columns = torch.arange(self.segments)[:, None] * self.seats + chosen[None, :]
-            padding = torch.full(
-                (self.segments, per_row - chosen.numel()), self.views, dtype=torch.long
-            )
-            rows.append(torch.cat([columns, padding], 1).flatten())
+        for first, end in self._seat_ranges():
+            for start in range(first, end, per_row):
+                chosen = torch.arange(start, min(start + per_row, end))
+                columns = torch.arange(self.segments)[:, None] * self.seats + chosen[None, :]
+                padding = torch.full(
+                    (self.segments, per_row - chosen.numel()), self.views, dtype=torch.long
+                )
+                rows.append(torch.cat([columns, padding], 1).flatten())
         return torch.stack(rows)
 
     def batches(self, names: tuple[str, ...], index: Tensor):
@@ -427,12 +471,14 @@ class RolloutStore:
         large = tuple(name for name in names if name in self.data)
         small = tuple(name for name in names if name in self.resident)
 
-        def finish(batch: dict, views: Tensor) -> dict:
+        def finish(batch: dict, views: Tensor, row: int) -> dict:
             for name in small:
                 batch[name] = self.resident[name].index_select(1, views)
             batch = {name: widened(value) for name, value in batch.items()}
             batch["carry"] = batch["carry"].movedim(0, SEAT_AXIS).contiguous()
             batch["views"] = views
+            if self.packing is not None:
+                self._packed(batch, views, index[row, :1])
             return batch
 
         if not self.pinned:
@@ -440,7 +486,7 @@ class RolloutStore:
                 views = index_device[row]
                 batch = {name: self.data[name].index_select(1, views) for name in large}
                 batch["carry"] = self.carry.index_select(0, views)
-                yield finish(batch, views)
+                yield finish(batch, views, row)
             return
 
         compute = torch.cuda.current_stream(self.device)
@@ -478,8 +524,31 @@ class RolloutStore:
                 self._stall_events.append((before, after))
             if row + 1 < index.shape[0]:
                 issue(row + 1)  # gathered on the host while the device works on this one
-            yield finish(dict(slot["device"]), index_device[row])
+            yield finish(dict(slot["device"]), index_device[row], row)
             slot["released"].record(compute)
+
+    def _packed(self, batch: dict, views: Tensor, first: Tensor) -> None:
+        """A packed run's micro-batch: "packing" (each view's slots' games) and, with the
+        "row_per_size" layout, the globals, reset and carry cut to the part's own game tokens
+        (the part of `first`, the micro-batch's first view on the host)."""
+        layout = self.packing
+        if layout.mode != "row_per_size":
+            slot_game = layout.slot_game(self.device).index_select(0, views % self.seats)
+            batch["packing"] = Packing(slot_game)
+            return
+        # Every view, the padding spare view too, as the part's rows.
+        part = int(layout.view_parts(first, self.seats)[0])
+        slot_game = layout.part_slot_game(part, self.device)
+        batch["packing"] = Packing(slot_game.expand(views.shape[0], layout.slots))
+        games = layout.call_games(part)
+        if games == layout.games:
+            return
+        if "globals" in batch:
+            batch["globals"] = batch["globals"][:, :, :games]
+        if "reset" in batch:
+            batch["reset"] = batch["reset"][:, :, :games]
+        carry = batch["carry"]
+        batch["carry"] = torch.cat([carry[:, :, :games], carry[:, :, layout.games :]], 2)
 
     def _slots(self, names: tuple[str, ...], size: int) -> list[dict]:
         """Two staging slots for micro-batches of `size` views of `names`: pinned host and
