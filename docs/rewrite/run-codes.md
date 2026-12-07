@@ -56,7 +56,8 @@ RL seed), `Next state 010, seed 0` (`Next state 010, BC seed 0, RL seed 1`). A B
 `bc:ns010-s0`. Tags come from the settings against the baseline: `ns<next-state coefficient x
 100, three digits>` always, `+opp` opponent win-rate critic, `+ego` state critic,
 `+e<epochs>m<minibatches>` (it takes the learning rate and warm-up that scale with the
-minibatch count), `+v<N>` N v N specialist, and any other changed setting as `+<name>=<value>`.
+minibatch count), `+lop<rungs>` the lopsided league (`+lop3v4-3v5-2v4`), `+v<N>` N v N
+specialist, and any other changed setting as `+<name>=<value>`.
 Names for directories: BC `B7A_<slug>`, RL `B7AR8A_<slug>` (slug: the tags), systemd unit
 `bnb-<code>`, rating output `out-<code>`. Existing runs are not renamed.
 

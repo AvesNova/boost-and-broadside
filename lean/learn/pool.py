@@ -288,6 +288,23 @@ class League:
         self.ended = torch.zeros(self.members, device=device)
         self.decided = torch.zeros(self.members, device=device)
         self.dealt = torch.zeros(self.members, device=device)
+        # The lopsided league (lopsided_rungs; off: no rungs, nothing below is made).
+        self.rungs = lopsided_rungs(config)
+        self.lopsided = bool(self.rungs)
+        if self.lopsided:
+            self.log_ratios = rung_log_ratios(self.rungs, device)
+            self.handicap_top = float(self.log_ratios[-1])
+            self.lopsided_config = config
+            # handicap (members,) doublings of the ship ratio; handicap_step () the
+            # controller's step per game, 0 until the league opens (so the BC stage keeps
+            # rung 0); split_dealt, split_games and split_score (members, K) the games dealt,
+            # ended and their scores (a draw 1/2) per rung, not decayed.
+            self.handicap = torch.zeros(self.members, device=device)
+            self.handicap_step = torch.zeros((), device=device)
+            rungs = len(self.rungs)
+            self.split_dealt = torch.zeros(self.members, rungs, device=device)
+            self.split_games = torch.zeros(self.members, rungs, device=device)
+            self.split_score = torch.zeros(self.members, rungs, device=device)
         self.scripted = torch.tensor(
             [kind in (SCRIPTED_KIND, PERSONA_KIND) for kind in self.kinds], device=device
         )
@@ -385,12 +402,42 @@ class League:
         new_member = torch.where(done, drawn, member)
         return new_member, member_routes(new_member, slot, self.member_slots, self.capacity)
 
-    def record(self, member: Tensor, finished: Tensor, won: Tensor, drawn: Tensor) -> None:
+    def draw_splits(self, member: Tensor, split: Tensor, done: Tensor, generator) -> Tensor:
+        """The lopsided league's rung for the league environments in `done` (L,) bool, drawn
+        from their (new) `member`'s handicap (rung_weights: the two rungs around it); the
+        others keep `split` (L,) long. Counts the draws in split_dealt. In the tick: no host
+        reads."""
+        handicap = self.handicap.index_select(0, member.clamp(min=0))
+        lower, fraction = lower_rung(handicap, self.log_ratios)
+        uniform = torch.rand(
+            member.shape[0], dtype=handicap.dtype, **random_keywords(generator, handicap.device)
+        )
+        drawn = lower + (uniform < fraction).long()
+        rungs = len(self.rungs)
+        flat = member.clamp(min=0) * rungs + drawn
+        self.split_dealt = (
+            self.split_dealt.flatten()
+            .index_add(0, flat, (done & (member >= 0)).to(self.split_dealt.dtype))
+            .view_as(self.split_dealt)
+        )
+        return torch.where(done, drawn, split)
+
+    def record(
+        self,
+        member: Tensor,
+        finished: Tensor,
+        won: Tensor,
+        drawn: Tensor,
+        split: Tensor | None = None,
+    ) -> None:
         """Add the league games that ended: member, finished, won, drawn are (L,) over the
         league environments. Each game decays its member's tallies by `decay` before it
         counts. Games of one member ending on the same tick are taken in every order
         equally: n games give games * d^n + (1 - d^n) / (1 - d), and each win counts
-        (1 - d^n) / (n (1 - d)), which is exact for n = 1. RETIRED members are skipped."""
+        (1 - d^n) / (n (1 - d)), which is exact for n = 1. RETIRED members are skipped.
+        With the lopsided league, `split` (L,) the games' rungs: each game moves its member's
+        handicap by handicap_step x (score - lopsided_target) within [0, the top rung's
+        log2 ratio] and adds to the per-rung tallies."""
         counted = (finished & (member >= 0)).to(self.games.dtype)
         index = torch.where(member >= 0, member, self.members)  # RETIRED to a spare entry
         spare = torch.zeros(self.members + 1, device=self.games.device, dtype=self.games.dtype)
@@ -405,12 +452,38 @@ class League:
         self.decided = self.decided + count - draws
         self.wins = self.wins * factor + wins * per_game
         self.draws = self.draws * factor + draws * per_game
+        if self.lopsided and split is not None:
+            score = counted * (won.to(counted.dtype) + 0.5 * drawn.to(counted.dtype))
+            target = self.lopsided_config.lopsided_target
+            excess = spare.index_add(0, index, score - counted * target)
+            self.handicap = (self.handicap + self.handicap_step * excess[:-1]).clamp(
+                0.0, self.handicap_top
+            )
+            rungs = len(self.rungs)
+            flat = index * rungs + split
+            spare_rungs = torch.zeros(
+                (self.members + 1) * rungs, device=self.games.device, dtype=self.games.dtype
+            )
+            shape = self.split_games.shape
+            self.split_games = self.split_games + spare_rungs.index_add(0, flat, counted)[
+                : self.members * rungs
+            ].view(shape)
+            self.split_score = self.split_score + spare_rungs.index_add(0, flat, score)[
+                : self.members * rungs
+            ].view(shape)
+
+    LOPSIDED_TALLIES = ("handicap", "split_dealt", "split_games", "split_score")
+
+    def tally_names(self) -> tuple[str, ...]:
+        """The tallies `tallies`, `merge` and `membership` carry: TALLIES, then with the
+        lopsided league LOPSIDED_TALLIES."""
+        return self.TALLIES + (self.LOPSIDED_TALLIES if self.lopsided else ())
 
     TALLIES = ("games", "wins", "draws", "ended", "decided", "dealt")
 
     def tallies(self) -> dict[str, Tensor]:
         """Copies of the tallies (TALLIES), for `merge` after the next collect."""
-        return {name: getattr(self, name).clone() for name in self.TALLIES}
+        return {name: getattr(self, name).clone() for name in self.tally_names()}
 
     def merge(self, previous: dict[str, Tensor], sum_many) -> None:
         """Data-parallel: the tallies of every process's games since `previous` (`tallies`,
@@ -438,6 +511,14 @@ class League:
         self.ended = previous["ended"] + count
         self.decided = previous["decided"] + decided
         self.dealt = previous["dealt"] + dealt
+        if self.lopsided:
+            # Each process's handicap steps and per-rung counts since `previous` add up.
+            changes = sum_many(
+                [getattr(self, name) - previous[name] for name in self.LOPSIDED_TALLIES]
+            )
+            for name, change in zip(self.LOPSIDED_TALLIES, changes, strict=True):
+                setattr(self, name, previous[name] + change)
+            self.handicap = self.handicap.clamp(0.0, self.handicap_top)
 
     def membership(self) -> Tensor:
         """(1-D float) the pool's members and snapshots: present, each snapshot member's
@@ -447,7 +528,7 @@ class League:
             [
                 self.present.double().cpu(),
                 torch.tensor(steps + [float(self.taken)], dtype=torch.float64),
-                *(getattr(self, name).double().cpu() for name in self.TALLIES),
+                *(getattr(self, name).double().cpu().flatten() for name in self.tally_names()),
             ]
         )
 
@@ -646,6 +727,21 @@ class League:
         self.games[member] = 0.0
         self.wins[member] = 0.0
         self.draws[member] = 0.0
+        if self.lopsided:
+            self.handicap[member] = 0.0
+            for name in ("split_dealt", "split_games", "split_score"):
+                getattr(self, name)[member] = 0.0
+
+    def start_handicaps(self) -> None:
+        """The lopsided controller starts: every member's handicap from its win rate
+        (handicap_from_win_rate; an unplayed member's 0.5 gives 0), the step per game
+        lopsided_step."""
+        self.handicap = torch.where(
+            self.present,
+            handicap_from_win_rate(self.win_rates(), self.lopsided_config, self.handicap_top),
+            0.0,
+        )
+        self.handicap_step = torch.full_like(self.handicap_step, self.lopsided_config.lopsided_step)
 
     def _drop(self, member: int, rows: list[int]) -> None:
         """A member leaves the pool: its slots without games free, the others drain (their
@@ -693,6 +789,8 @@ class League:
         if averages.count > 0:
             self._start_member(UNIFORM)
         self.opened = True
+        if self.lopsided:
+            self.start_handicaps()
         rows = [0] * self.entries if slot is None else self.slot_rows(slot)
         self.free_drained(rows)
         self.allocate(rows, averages, policy)
@@ -897,6 +995,80 @@ class League:
             out["league/sampling_entropy"] = entropy / math.log(count)
         return out
 
+    def rung_names(self) -> list[str]:
+        """Each rung as "<live>v<league>"."""
+        return [f"{live}v{league}" for live, league in self.rungs]
+
+    def lopsided_metrics(self, previous: dict[str, list] | None = None) -> dict[str, float]:
+        """The lopsided league per present member, by label: `lopsided/handicap/<label>` (h,
+        doublings), `lopsided/ship_ratio/<label>` (2^h), `lopsided/split_share/<label>/<rung>`
+        (the games dealt since `previous`, lopsided_snapshot's, else since the start) and
+        `lopsided/win_rate/<label>/<rung>` (the score per game ended at that rung, since the
+        start; absent before one ended); over every member `lopsided/split_share/<rung>`,
+        `lopsided/win_rate/<rung>` and `lopsided/occupied_slot_share` (the dealt games' ships
+        over the slots, by games). One host read."""
+        if not self.lopsided:
+            return {}
+        flags = self.present.tolist()
+        handicap = self.handicap.tolist()
+        dealt, games, score = (
+            getattr(self, name).tolist() for name in ("split_dealt", "split_games", "split_score")
+        )
+        if previous is not None:
+            dealt = [
+                [now - before for now, before in zip(row, old, strict=True)]
+                for row, old in zip(dealt, previous["split_dealt"], strict=True)
+            ]
+        names = self.rung_names()
+        out: dict[str, float] = {}
+        totals = [0.0] * len(names)
+        ended, scored = [0.0] * len(names), [0.0] * len(names)
+        for member, flag in enumerate(flags):
+            if not flag:
+                continue
+            label = self.labels[member]
+            out[f"lopsided/handicap/{label}"] = handicap[member]
+            out[f"lopsided/ship_ratio/{label}"] = 2.0 ** handicap[member]
+            member_total = sum(dealt[member])
+            for rung, name in enumerate(names):
+                totals[rung] += dealt[member][rung]
+                ended[rung] += games[member][rung]
+                scored[rung] += score[member][rung]
+                if member_total > 0:
+                    out[f"lopsided/split_share/{label}/{name}"] = dealt[member][rung] / member_total
+                if games[member][rung] > 0:
+                    out[f"lopsided/win_rate/{label}/{name}"] = (
+                        score[member][rung] / games[member][rung]
+                    )
+        whole = sum(totals)
+        slots = 2 * self.rungs[0][0]
+        if whole > 0:
+            occupied = 0.0
+            for rung, name in enumerate(names):
+                out[f"lopsided/split_share/{name}"] = totals[rung] / whole
+                occupied += totals[rung] / whole * sum(self.rungs[rung]) / slots
+            out["lopsided/occupied_slot_share"] = occupied
+        for rung, name in enumerate(names):
+            if ended[rung] > 0:
+                out[f"lopsided/win_rate/{name}"] = scored[rung] / ended[rung]
+        return out
+
+    def lopsided_snapshot(self) -> dict[str, list] | None:
+        """The per-rung dealt counts now (lopsided_metrics' `previous`); None when off."""
+        return {"split_dealt": self.split_dealt.tolist()} if self.lopsided else None
+
+    def lopsided_line(self) -> str:
+        """The update line's lopsided part: per present member its label, ship ratio 2^h and
+        win rate (League.win_rates), "label ratio:rate"."""
+        flags = self.present.tolist()
+        ratios = (2.0**self.handicap).tolist()
+        rates = self.win_rates().tolist()
+        return " ".join(
+            f"{self.labels[member]} {ratios[member]:.2f}:{rates[member]:.2f}"
+            for member, flag in enumerate(flags)
+            if flag
+        )
+
     # ---- checkpoints
 
     TENSORS = (
@@ -919,8 +1091,15 @@ class League:
         averages' from the averages, a snapshot's from its host weights); the snapshots'
         host weights are, unless written to `snapshot_directory` (then None: read back from
         there)."""
+        lopsided = {}
+        if self.lopsided:
+            lopsided = {
+                name: getattr(self, name) for name in (*self.LOPSIDED_TALLIES, "handicap_step")
+            }
+            lopsided["rungs"] = self.rungs
         return {
             **{name: getattr(self, name) for name in self.TENSORS},
+            **lopsided,
             "persona_table": self.persona_table,
             "parameter_rows": self.parameter_rows,
             "slot_state": list(self.slot_state),
@@ -972,6 +1151,16 @@ class League:
         self.league_envs = state["league_envs"]
         if state.get("frozen", False):
             self._freeze()
+        if self.lopsided:
+            if "handicap" in state:
+                if tuple(tuple(rung) for rung in state["rungs"]) != self.rungs:
+                    raise ValueError(
+                        f"the checkpoint's lopsided rungs {state['rungs']} are not {self.rungs}"
+                    )
+                for name in (*self.LOPSIDED_TALLIES, "handicap_step"):
+                    setattr(self, name, state[name].to(self.device).clone())
+            elif self.opened:  # a fork onto a pool that played without the controller
+                self.start_handicaps()
         self.template = template(policy)
         self.stored = {}
         for steps, weights in state["stored"].items():
@@ -1086,3 +1275,75 @@ def member_routes(member: Tensor, slot: Tensor, member_slots: Tensor, capacity: 
     column = (rank.clamp(min=0) // capacity.clamp(min=1)).clamp(max=columns - 1)
     routed = member_slots.flatten().index_select(0, owner * columns + column)
     return torch.where(valid, routed, slot)
+
+
+# ---- the lopsided league (LearnConfig.lopsided_splits; lean/learn/NOTES.md "Lopsided league")
+
+
+def lopsided_rungs(config: LearnConfig) -> tuple[tuple[int, int], ...]:
+    """The lopsided league's rungs as (live ships, league ships): rung 0 the run's own deal
+    (team_size_maximum a side), then LearnConfig.lopsided_splits; empty with the feature off.
+    Each split keeps the live side at 1 to team_size_maximum ships (the teacher record's rows
+    per seat), the game within the run's 2 x team_size_maximum slots, the league side larger
+    and its ratio at most lopsided_ratio_maximum; the ratios rise rung by rung."""
+    if not config.lopsided_splits:
+        return ()
+    if not config.equal_teams:
+        raise ValueError("lopsided_splits needs equal_teams: rung 0 is an even deal")
+    largest = config.team_size_maximum
+    rungs = [(largest, largest)]
+    for split in config.lopsided_splits:
+        live, league = (int(count) for count in split)
+        if not 1 <= live <= largest:
+            raise ValueError(f"lopsided split {split}: the live side needs 1 to {largest} ships")
+        if live + league > 2 * largest:
+            raise ValueError(f"lopsided split {split}: more than the {2 * largest} slots")
+        if league <= live:
+            raise ValueError(f"lopsided split {split}: the league side must be the larger")
+        if league / live > config.lopsided_ratio_maximum + 1e-9:
+            raise ValueError(
+                f"lopsided split {split}: ratio {league / live:.3g} above "
+                f"lopsided_ratio_maximum {config.lopsided_ratio_maximum}"
+            )
+        previous_live, previous_league = rungs[-1]
+        if league / live <= previous_league / previous_live:
+            raise ValueError(f"lopsided split {split}: the rungs' ratios must rise")
+        rungs.append((live, league))
+    return tuple(rungs)
+
+
+def rung_log_ratios(rungs: tuple[tuple[int, int], ...], device=None) -> Tensor:
+    """(K,) float32 each rung's log2 ship ratio (league / live)."""
+    return torch.tensor(
+        [math.log2(league / live) for live, league in rungs], dtype=torch.float32, device=device
+    )
+
+
+def rung_weights(handicap: Tensor, log_ratios: Tensor) -> Tensor:
+    """(..., K) each rung's share for handicaps `handicap` (...,) in doublings: the two rungs
+    around h by linear interpolation in log2 ratio (so the expected log2 ratio is h), all on
+    the nearest end past the rungs."""
+    count = log_ratios.shape[0]
+    lower, fraction = lower_rung(handicap, log_ratios)
+    weights = functional.one_hot(lower, count).to(handicap.dtype) * (1.0 - fraction)[..., None]
+    upper = (lower + 1).clamp(max=count - 1)
+    return weights + functional.one_hot(upper, count).to(handicap.dtype) * fraction[..., None]
+
+
+def lower_rung(handicap: Tensor, log_ratios: Tensor) -> tuple[Tensor, Tensor]:
+    """The rung at or below each handicap (...,) long (at most K - 2) and the fraction of the
+    way to the next one (...,) in [0, 1]."""
+    count = log_ratios.shape[0]
+    lower = (handicap[..., None] >= log_ratios[1:]).sum(-1).clamp(max=count - 2)
+    low, high = log_ratios[lower], log_ratios[lower + 1]
+    fraction = ((handicap - low) / (high - low)).clamp(0.0, 1.0)
+    return lower, fraction
+
+
+def handicap_from_win_rate(win_rate: Tensor, config: LearnConfig, top: float) -> Tensor:
+    """The handicap (doublings) a win rate implies at lopsided_elo_per_doubling Elo per
+    doubling of the ship ratio: 400 log10(p / (1 - p)) / that, p within [0.5, 0.995], within
+    [0, top]."""
+    rate = win_rate.clamp(0.5, 0.995)
+    elo = 400.0 * torch.log10(rate / (1.0 - rate))
+    return (elo / config.lopsided_elo_per_doubling).clamp(0.0, top)

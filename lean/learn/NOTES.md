@@ -10,6 +10,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train --stage bc --out DIR              # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the hand-off: DIR/rl.pt
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
+    python -m lean.train --fork CKPT --out NEW --updates N [--settings F]  # CKPT continued in NEW
     python -m lean.train --smoke --device cpu [--stage bc|rl]     # tiny, eager
     python -m lean.train ... --wandb online|offline|off    # W&B (default online; off without --out)
     TORCH_ELASTIC_SHUTDOWN_TIMEOUT=600 torchrun --standalone --nproc_per_node N -m lean.train ...
@@ -363,6 +364,82 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   git, code, console and system metadata (host, user name, command line) are off. A resume from
   a checkpoint before the last logged update logs those updates again (a graceful stop leaves
   none).
+
+## Lopsided league (queue item Q4; `LearnConfig.lopsided_splits`, off by default)
+
+League games (not the self-play half) dealt as uneven splits with the live policy on the
+smaller side, each member handicapped so the live policy's win rate against it sits near
+`lopsided_target` (0.5); every member, the scripted ones included. Off (`lopsided_splits` empty,
+the default) nothing below is built, drawn or logged, and the deals, tallies and checkpoints are
+the ones made before the option existed.
+
+- Rungs (`pool.lopsided_rungs`): rung 0 is the run's own deal (4v4), then each split (live,
+  league). A split keeps the live side at 1 to `team_size_maximum` ships (the teacher record's
+  rows per seat), the game within the 2 x `team_size_maximum` slots (slots are shared between
+  the teams, `game.deal`), the league side larger, its ratio at most `lopsided_ratio_maximum`
+  (2.0), the ratios rising. The arm's rungs: 4v4, 3v4 (1.33), 3v5 (1.67), 2v4 (2.0); 3v5 fills
+  all 8 slots, 3v4 leaves 1 empty, 2v4 2. 2v3 (1.5, 3 empty) is left out: mixing 3v4 and 3v5
+  reaches the same ratios on fuller games.
+- Handicap h per member, in doublings of the ship ratio (`League.handicap`, (members,) on the
+  device): a game's rung is drawn at its deal, in the tick, from its member's h: the two rungs
+  around h by linear interpolation in log2 ratio (`rung_weights`, `lower_rung`), so the expected
+  log2 ratio is h and fractional ratios come from the mix. Past the top rung all games are the top
+  rung.
+- Controller (`League.record`, in the tick): each ended game moves its member's h by
+  `lopsided_step` (0.005) x (score - target), score 1 a win, 1/2 a draw, 0 a loss, within [0, the
+  top rung's log2 ratio]: wins push toward bigger handicaps, losses toward smaller. A per-game step
+  (an Elo-style update) rather than one per update from the decayed tallies: the tallies
+  remember about 100 games, which for a member at PFSP's floor (about 2 games an update at 17
+  members and 270 league games an update) is about 50 updates. At about 1,100 Elo per doubling
+  (equal-strength scripted games), the score's slope near 0.5 is about 1.6 per doubling, so the
+  loop's time constant is about 1 / (0.005 x 1.6) = 125 games and its noise about 0.02 doublings
+  (20 Elo); a member's games in flight (about 60 at an equal share of 1,024 league games) delay
+  the reading, and 0.005 keeps step x slope x delay near 0.5 (stable).
+- Start: the step is 0 until the league opens (the BC stage stays at rung 0). At `open` and when a
+  checkpoint without the controller is loaded with it on (`--fork`), each present member starts
+  at the h its win rate p implies, 400 log10(p / (1 - p)) / `lopsided_elo_per_doubling` (1,100),
+  p within [0.5, 0.995] (so at most 0.84 doublings): without it a member the live policy beats at
+  99% sits at PFSP's floor and would need about 300 games to climb. A member joining (a new
+  snapshot) starts at 0.
+- Deals (`rollout.draw_next_episodes`, `redeal`): the segment's deal pool holds a block of E
+  deals per rung (block 0 the run's own deal, drawn as before; block k at rung k's sizes with the
+  live side the learner team), so the shapes stay fixed for the run (one compile); a finished
+  league game draws its member, then its rung (`League.draw_splits`), then takes the next deal of
+  that rung's block. Self-play games always take block 0. A run's first league games (and the
+  games in progress at a fork) are rung 0. `CollectCarry.split` (L,) holds each league game's
+  rung.
+- Bookkeeping that needs no change: rewards, returns and value targets are per ship and per seat
+  (`rewards.reward_step`, `returns.fallen_team_values`) and read the slots that exist; the
+  outcome pays every ship of a team +-10; team-shared payments split over the receiving team's
+  living ships, so a ship of the smaller team gets a larger share of each such event (each event
+  stays zero-sum between the teams). There is no survival reward: a ship earns only by damage,
+  kills and the outcome. What an outnumbered ship can gain by surviving is the discount on a
+  later loss (10 x 0.9997^t: a loss 1,000 ticks later costs 7.4 instead of 10).
+- Logging: per present member `lopsided/handicap/<label>`, `lopsided/ship_ratio/<label>` (2^h),
+  `lopsided/split_share/<label>/<rung>` (games dealt this update), `lopsided/win_rate/<label>/
+  <rung>` (score per game ended at that rung, since the start); over all members
+  `lopsided/split_share/<rung>`, `lopsided/win_rate/<rung>`, `lopsided/occupied_slot_share`
+  (ships dealt over slots, by games), in W&B under `lopsided/` (no workspace section: the views
+  test plots only series a default run logs). train.log adds a line per
+  update: `rl update N lopsided [<label> <ratio>:<win rate> ...] split_shares [4v4:.. 3v4:..
+  ...] occupied_slot_share X` (the win rate the decayed tally PFSP reads).
+- Cost: the networks and the game run on all 8 slots whatever the rung, so an empty slot is
+  wasted compute: at the pre-check's win rates (B4DR10D, RL updates 96-192) the handicaps
+  imply about 6% of league slots (3% of all) empty and 3.25 live ships per league game against
+  4, so about 6% fewer trained ship rows per update. `agent_steps` still counts 2 x
+  team_size_maximum ships per environment tick; occupied ship-ticks are in `game/ship_minutes`
+  and `game/opponent/ship_minutes`.
+- PFSP reads the same tallies, now of handicapped games: as every member nears 0.5 the target
+  shares flatten towards uniform, so the scripted members (5 of 17) get more league games than
+  without the handicap (their 4v4 win rates near 1.0 kept them at the floor).
+- Data-parallel: `merge` adds each process's handicap steps and per-rung counts.
+- `--fork CKPT --out NEW --updates N [--settings F]` (lean/train.py): a resume of CKPT into a new
+  run directory (snapshots copied in), with F's learn fields among `train.FORK_FIELDS` (the
+  lopsided settings) over the checkpoint's; live weights, averages, optimiser, league, teacher
+  term, games in progress and generators continue, so a fork without settings repeats the
+  source run's next updates (to rounding). The new directory resumes with `--resume NEW`.
+- Tests: `tests/test_lopsided.py` (the rungs' rules, the deal blocks, redeal by handicap, the
+  controller's direction and range, the state round trip and the fork's start).
 
 ## Options (llm-options-46, each off by default)
 

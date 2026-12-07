@@ -736,7 +736,12 @@
   "model.game_token": "full",
   "model.globals_in_ships": false,
   "learn.fixed_size_share": 0.0,
-  "model.temporal": true
+  "model.temporal": true,
+  "learn.lopsided_elo_per_doubling": 1100.0,
+  "learn.lopsided_ratio_maximum": 2.0,
+  "learn.lopsided_splits": [],
+  "learn.lopsided_step": 0.005,
+  "learn.lopsided_target": 0.5
  },
  "epochs": [
   {

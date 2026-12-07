@@ -276,6 +276,20 @@ def test_a_16_v_16_specialist_gets_the_v_tag():
     assert names(parse("B1A"), registry).medium == "bc:ns002+v16-s0"
 
 
+def test_a_lopsided_league_gets_the_lop_tag_on_its_rl_stage():
+    mapping = {**MAPPING, "learn.lopsided_splits": "rl"}
+    baseline = {**BASELINE, "learn.lopsided_splits": []}
+    registry = Registry(baseline, {}, mapping)
+    config = resolved(**{"learn.lopsided_splits": [[3, 4], [3, 5], [2, 4]]})
+    plain = flatten(resolved(), mapping)
+    registry.assign(plain, plain)
+    registry.assign(None, flatten(config, mapping))
+    generated = names(parse("B1AR2A"), registry)
+    assert generated.medium == "bc:ns002-s0 → rl:ns002+lop3v4-3v5-2v4-s0"
+    assert generated.words.endswith("RL: lopsided league 3v4 3v5 2v4, seed 0")
+    assert generated.directory == "B1AR2A_ns002-lop3v4-3v5-2v4"
+
+
 def test_manifest_round_trip_and_checks(tmp_path, registry):
     registry.assign(*(registry.flat(resolved()),) * 2)
     path = tmp_path / "runs.md"

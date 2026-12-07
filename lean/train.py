@@ -4,6 +4,7 @@
     python -m lean.train --stage bc --out DIR  # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR  # RL from a BC checkpoint
     python -m lean.train --resume DIR          # continue from DIR's latest checkpoint
+    python -m lean.train --fork CKPT --out NEW --updates N [--settings F]  # CKPT continued in NEW
     python -m lean.train --smoke [--stage ...] # a few tiny updates on the CPU
     python -m lean.train --exploit RUN/rl.pt:ema --out DIR  # RL against one frozen target
 
@@ -34,6 +35,10 @@ counters, the games in progress (game state and carry) and the random generators
 `--resume` (a checkpoint, or a directory: its latest) continues the run with its own
 settings and plan; `--updates` may extend RL. A resumed run gives the same updates as one
 that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
+`--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
+snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided league's)
+over the checkpoint's and `--updates` the stage's new total; without settings it repeats the
+source run's next updates.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -231,6 +236,15 @@ GENERATOR_SEED_OFFSET = 1_000_003
 # The deal generator's seed less the default generators' (another large prime).
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
+# The LearnConfig fields `--fork` may change from its checkpoint's (the lopsided league's: none
+# changes a shape the checkpoint holds).
+FORK_FIELDS = (
+    "lopsided_splits",
+    "lopsided_ratio_maximum",
+    "lopsided_target",
+    "lopsided_step",
+    "lopsided_elo_per_doubling",
+)
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
 # critic's, the state critic's and the opponent-win-rate critic's (a checkpoint without the
 # module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES).
@@ -560,6 +574,7 @@ def run_stage(
     processes = 1 if parallel is None else parallel.processes
     main = parallel is None or parallel.main
     previous_dealt = league.dealt.tolist()
+    previous_splits = league.lopsided_snapshot()
     peak_so_far = 0.0
     scored_steps = None
     host_memory = autosize.Memory(device)
@@ -658,6 +673,8 @@ def run_stage(
         metrics["perf/learn_seconds"] = elapsed - collect_seconds
         metrics.update(league.metrics(previous_dealt))
         previous_dealt = league.dealt.tolist()
+        metrics.update(league.lopsided_metrics(previous_splits))
+        previous_splits = league.lopsided_snapshot()
         if main:
             metrics.update(gpu_state(device))
         if main:
@@ -699,6 +716,19 @@ def run_stage(
                 f"advantage_shares [{shares}]",
                 flush=True,
             )
+            if league.lopsided:
+                # Per member: the ship ratio its handicap deals (league / live) and the live
+                # policy's win rate against it; then the update's games by rung.
+                rung_shares = " ".join(
+                    f"{name}:{metrics.get(f'lopsided/split_share/{name}', 0.0):.2f}"
+                    for name in league.rung_names()
+                )
+                print(
+                    f"{stage.name} update {index} lopsided [{league.lopsided_line()}] "
+                    f"split_shares [{rung_shares}] occupied_slot_share "
+                    f"{metrics.get('lopsided/occupied_slot_share', 1.0):.3f}",
+                    flush=True,
+                )
             detail = " ".join(f"{name}={metrics[name]:.4g}" for name in DETAIL if name in metrics)
             print(f"{stage.name} update {index} detail {detail}", flush=True)
             if "gradient/actor_share" in metrics:
@@ -936,6 +966,42 @@ def latest_checkpoint(path: Path) -> Path:
     if not found:
         raise FileNotFoundError(f"no checkpoint in {path / CHECKPOINTS}")
     return found[-1]
+
+
+def forked_run(arguments, parser, device, rank: int, processes: int):
+    """`--fork`: (the checkpoint, its LearnConfig with --settings' learn fields over it, its
+    plan with the output in --out, the fork's path and those settings added, --updates
+    planned, its source run's snapshot directory)."""
+    path = arguments.fork
+    resumed = load_checkpoint(path, device)
+    settings = (
+        {section: {} for section in SETTINGS_SECTIONS}
+        if arguments.settings is None
+        else read_settings(arguments.settings)
+    )
+    other = [section for section in ("game", "model") if settings[section]]
+    unknown = sorted(set(settings["learn"]) - set(FORK_FIELDS))
+    if other or unknown:
+        parser.error(
+            f"--fork changes only the learn fields {', '.join(FORK_FIELDS)}: not "
+            f"{', '.join(other + unknown)}"
+        )
+    config = with_settings(LearnConfig(**resumed["learn_config"]), settings["learn"])
+    plan = resumed_plan(resumed["plan"], arguments.out)
+    plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
+    plan["settings"] = {
+        **plan["settings"],
+        "learn": {**plan["settings"].get("learn", {}), **settings["learn"]},
+    }
+    plan["fork"] = str(path)
+    plan["updates"] = arguments.updates
+    if plan.get("processes", 1) != processes:
+        parser.error(
+            f"{path} is from a run of {plan.get('processes', 1)} processes: fork it with as many"
+        )
+    if rank > 0:
+        resumed = {**resumed, **load_checkpoint(rank_path(path, rank), device)}
+    return resumed, config, plan, path.parent.parent / SNAPSHOTS
 
 
 def resumed_plan(plan: dict, run_directory: Path) -> dict:
@@ -1216,6 +1282,15 @@ def main() -> None:
         "--resume", type=Path, default=None, help="a checkpoint, or a run directory (its latest)"
     )
     parser.add_argument(
+        "--fork",
+        type=Path,
+        default=None,
+        help=(
+            "a checkpoint continued as a new run in --out (a resume into another directory), "
+            "with --settings' learn fields among FORK_FIELDS over its own; --updates the total"
+        ),
+    )
+    parser.add_argument(
         "--gradient-diagnostics-every",
         type=int,
         default=None,
@@ -1351,6 +1426,28 @@ def main() -> None:
         parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
     if arguments.settings is not None and arguments.resume is not None:
         parser.error("--settings is for a fresh run: a resumed run keeps its own")
+    if arguments.fork is not None:
+        given = [
+            name
+            for name, value in (
+                ("--resume", arguments.resume),
+                ("--start", arguments.start),
+                ("--exploit", arguments.exploit),
+                ("--team-size", arguments.team_size),
+                ("--auto-size", arguments.auto_size or None),
+            )
+            if value is not None
+        ]
+        if given:
+            parser.error(f"--fork continues its checkpoint: not with {', '.join(given)}")
+        if arguments.out is None or arguments.updates is None:
+            parser.error("--fork needs --out (a new run directory) and --updates (the total)")
+        if not arguments.fork.is_file():
+            parser.error(f"--fork {arguments.fork}: a checkpoint file")
+        if arguments.out.resolve() == arguments.fork.resolve().parent.parent:
+            parser.error("--fork writes into a new run directory, not its checkpoint's")
+        if any((arguments.out / "checkpoints").glob("*.pt")):
+            parser.error(f"{arguments.out} has checkpoints: continue it with --resume")
     if arguments.auto_size and arguments.resume is not None:
         parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
     if arguments.privileged_critic and arguments.resume is not None:
@@ -1391,7 +1488,15 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     game_config = game.GameConfig(training_spawn=True)
 
     resumed = None
-    if arguments.resume is not None:
+    if arguments.fork is not None:
+        resumed, config, plan, snapshots = forked_run(arguments, parser, device, rank, processes)
+        if main:
+            print(
+                f"fork: {arguments.fork} ({resumed['stage']} update {resumed['updates']}, "
+                f"{resumed['steps']} steps) into {arguments.out}",
+                flush=True,
+            )
+    elif arguments.resume is not None:
         path = latest_checkpoint(arguments.resume)
         resumed = load_checkpoint(path, device)
         # The run directory holds the checkpoints directory and the snapshots.
