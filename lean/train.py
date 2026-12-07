@@ -37,8 +37,8 @@ settings and plan; `--updates` may extend RL. A resumed run gives the same updat
 that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
 snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided league's)
-over the checkpoint's and `--updates` the stage's new total; without settings it repeats the
-source run's next updates.
+over the checkpoint's (any other setting must equal the checkpoint's) and `--updates` the
+stage's new total; without settings it repeats the source run's next updates.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -979,19 +979,34 @@ def forked_run(arguments, parser, device, rank: int, processes: int):
         if arguments.settings is None
         else read_settings(arguments.settings)
     )
-    other = [section for section in ("game", "model") if settings[section]]
-    unknown = sorted(set(settings["learn"]) - set(FORK_FIELDS))
-    if other or unknown:
+    source_game = resumed["plan"].get("settings", {}).get("game", {})
+    own = {
+        "learn": LearnConfig(**resumed["learn_config"]),
+        "model": resumed["model_config"],
+        "game": with_settings(game.GameConfig(training_spawn=True), source_game),
+    }
+    # A setting equal to the checkpoint's is a restatement, not a change.
+    changed = [
+        f"{section}.{name}"
+        for section in SETTINGS_SECTIONS
+        for name in settings[section]
+        if with_settings(own[section], {name: settings[section][name]}) != own[section]
+        and not (section == "learn" and name in FORK_FIELDS)
+    ]
+    if changed:
         parser.error(
             f"--fork changes only the learn fields {', '.join(FORK_FIELDS)}: not "
-            f"{', '.join(other + unknown)}"
+            f"{', '.join(changed)}"
         )
-    config = with_settings(LearnConfig(**resumed["learn_config"]), settings["learn"])
+    config = with_settings(own["learn"], settings["learn"])
     plan = resumed_plan(resumed["plan"], arguments.out)
     plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
     plan["settings"] = {
         **plan["settings"],
-        "learn": {**plan["settings"].get("learn", {}), **settings["learn"]},
+        "learn": {
+            **plan["settings"].get("learn", {}),
+            **{name: value for name, value in settings["learn"].items() if name in FORK_FIELDS},
+        },
     }
     plan["fork"] = str(path)
     plan["updates"] = arguments.updates
