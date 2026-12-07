@@ -386,7 +386,9 @@ def inherited_episodes(
     envs, slots = state.exists.shape
     device = state.exists.device
     sizes = torch.full((envs, 2), config.team_size_maximum, dtype=torch.long, device=device)
-    dealt = game.deal(game_config, envs, slots, sizes, generator, device, state.fields)
+    # A copy: the deal's fields are not the state's own tensor (a compiled advance is
+    # specialised on which of its inputs alias).
+    dealt = game.deal(game_config, envs, slots, sizes, generator, device, state.fields.clone())
     return NextEpisodes(
         state=dealt,
         persona=scripted.personas(
