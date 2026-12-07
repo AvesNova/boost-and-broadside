@@ -60,6 +60,8 @@
  "learn.team_size_maximum": "both",
  "learn.equal_teams": "both",
  "learn.fixed_size_share": "both",
+ "learn.size_mix": "both",
+ "learn.packing": "both",
  "learn.persona_spread": "both",
  "learn.self_play_share": "both",
  "learn.league_snapshot_steps": "rl",

@@ -23,7 +23,9 @@ other packages: `lean/contract.py`.
   sandbox; games end only by a wipe); `clock_ticks=n` ends games at n ticks as draws (short
   test games only).
 - `reset` / `deal` / `take_deal`: fresh states at given team sizes (unused slots `exists=False`);
-  the learner draws deals once per segment and takes them as environments finish.
+  the learner draws deals once per segment and takes them as environments finish. `deal`'s
+  `fields` (E, F, ...) deals on those fields instead of drawing them (a packed group's games
+  on one map, lean/learn/NOTES.md "Packed games").
 - `step(config, state, action, noise)`: one tick. The tick applies `state.pending` (the previous
   tick's action, neutral after a deal) and stores `action` as the new pending one: the one-tick
   delay, for every agent. Stages: `_fire`, `_fly`, `_move_bullets`, `_hit_test` (swept closest

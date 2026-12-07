@@ -465,6 +465,30 @@ counts, the depth scale, shapes and the empty carry, no dependence on the incomi
 resets, a CPU training step). At the default, outputs on a fixed input are bitwise equal to
 core's before the setting (rotary and body frame), with the same state-dict keys.
 
+## Packed games (queue item Q1, 2026-12-08; nothing changes without `packing`)
+
+`Policy.step` and `sequence` take `packing` (`Packing(slot_game)`, (B, N) long: each ship
+slot's game in its row; lean/learn/NOTES.md "Packed games"). A row then holds G games: G
+game tokens lead its trunk (the observation's globals (..., G, GLOBAL_FEATURES), each game
+its own globals and the shared map centre through the same game projection), then the N
+ship slots; the carry is (blocks, B, G + N, 4, state_width) (`initial_carry`'s `games`).
+
+- **Attention** is block-diagonal with a per-query mask (rows, 1, Q, K): a trunk token
+  attends the trunk tokens of its own game (its game token and its game's ships) and every
+  field key (the games of a row share one map). With key-count scaling each query's
+  log_keys counts its own game's keys.
+- **Resets** are per game token (reset (T, B, G)); the temporal sublayer's fresh and keep
+  masks take each token's game's (`token_reset`), so the games of a row restart at their own
+  ticks.
+- Rotary game-token angles, `globals_in_ships` (each slot its game's globals) and the
+  "register" mode (one register per game) follow the game axis.
+- Rejected with ValueError: game_token "cross" and "none" (no trunk token per game), and the
+  privileged, state and opponent-win-rate critics (a record per seat, not per game).
+- The default path is unchanged (no packing: the same code and shapes, the same checkpoint
+  keys; no new parameter).
+
+Tests: `tests/test_packing.py`.
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the

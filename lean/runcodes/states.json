@@ -741,7 +741,9 @@
   "learn.lopsided_ratio_maximum": 2.0,
   "learn.lopsided_splits": [],
   "learn.lopsided_step": 0.005,
-  "learn.lopsided_target": 0.5
+  "learn.lopsided_target": 0.5,
+  "learn.size_mix": [],
+  "learn.packing": "off"
  },
  "epochs": [
   {
