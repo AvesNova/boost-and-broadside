@@ -1,3 +1,13 @@
+# tick-cuda-graphs progress (agent, 2026-12-09)
+
+- 04:25 Started. Branch tick-cuda-graphs off core 06f0167f. GPU busy with 026c until ~04:30,
+  then held by 026d while data/queue/hold-tick-graph exists. Plan: manual CUDA-graph capture of
+  the whole collection tick (existing compiled calls captured, no new compile), recaptured once
+  per segment (512 ticks); league tallies the tick reassigns are copied back in place inside the
+  graph. Code first (CPU), then profile + measure on the GPU. ETA first numbers 05:30 (worst 06:30).
+
+---
+
 # feat/lethality progress (game v12, gpubox4)
 
 ## Playable now

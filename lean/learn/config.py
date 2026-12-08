@@ -234,6 +234,12 @@ class LearnConfig:
     # bound the micro-batch at 2 views (RTX 5060 Ti, RL at 2,048 environments: the loss
     # loop 134 s -> 78 s per update).
     loss_cuda_graphs: bool = True
+    # The rollout's compiled tick (act, the scripted agent, the league networks, advance; a
+    # packed run's every part) captured as one CUDA graph per segment and replayed every tick
+    # (lean.learn.tick_graph; compile_shapes "static" on a GPU only). Speed only: the same
+    # kernels, one host call a tick in place of one launch per kernel, which bound the tick on
+    # a slow host.
+    collect_cuda_graphs: bool = True
     # The rollout's live-policy step (rollout.act) runs its seats in this many equal chunks
     # (rollout.chunked_step; the league networks' slot tables stay whole; one call under
     # compile_shapes "dynamic"). Speed only: the rows

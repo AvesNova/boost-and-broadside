@@ -735,7 +735,10 @@ def collect(
         from lean.learn.rollout import scripted_actions as scripted_call
 
         act_part = packed_act
-    from lean.learn.rollout import league_actions
+    from lean.learn.rollout import kept_records, league_actions, replays_ticks
+    from lean.learn.tick_graph import TickGraph, league_holders
+
+    replay_graph = replays_ticks(config, compiled, device, ticks)
 
     if opponent.league is not None:
         opponent.league.prepare_parts(
@@ -783,7 +786,8 @@ def collect(
         part, item = layout.parts[index], carries[index]
         return seats(item.learner_team, part.self_play)
 
-    for tick in range(ticks):
+    def step(roots):
+        states, carries, live = list(roots[0]), list(roots[1]), roots[2]
         acted = act_part(
             config,
             game_config,
@@ -797,7 +801,7 @@ def collect(
             support,
         )
         live = acted.policy_carry
-        deal_rows, part_records, teachers = [], [], []
+        deal_rows, part_records, teachers, outcomes, sums = [], [], [], [], []
         for index, part in enumerate(layout.parts):
             seat_environment, _ = seat_rows(index)
             deal_rows.append(
@@ -835,20 +839,55 @@ def collect(
                 league_move,
                 generator,
             )
-            hit_outcomes[index].append(tick_records.pop("hit_outcome"))
-            game_sums.append(tick_records.pop("game"))
-            if horizon_targets[index] is not None:
-                horizon_targets[index].extend(tick_records)
+            outcomes.append(tick_records.pop("hit_outcome"))
+            sums.append(tick_records.pop("game"))
             part_records.append(tick_records)
             teachers.append(teacher_record)
-        tick_records = packed_records(layout, acted, part_records, deal_rows, teachers)
+        roots = (states, carries, live)
+        if horizons:  # the records are packed after HorizonTargets extends each part's
+            return roots, (outcomes, sums, (acted, part_records, deal_rows, teachers))
+        return roots, (
+            outcomes,
+            sums,
+            packed_records(layout, acted, part_records, deal_rows, teachers),
+        )
+
+    horizons = horizon_targets[0] is not None
+    graph = None
+    for tick in range(ticks):
+        if graph is None:
+            (states, carries, live), outputs = step((states, carries, live))
+            if tick == 0 and replay_graph:
+                graph = TickGraph(step, (states, carries, live), league_holders(opponent.league))
+        else:
+            outputs = graph.replay(None if store is None else store.copy_stream)
+        outcomes, sums, tick_records = outputs
+        for index in range(len(layout.parts)):
+            outcome, game_sum = outcomes[index], sums[index]
+            if graph is not None:
+                outcome, game_sum = outcome.clone(), game_sum.clone()
+            hit_outcomes[index].append(outcome)
+            game_sums.append(game_sum)
+        if horizons:
+            acted, part_records, deal_rows, teachers = tick_records
+            for index, targets in enumerate(horizon_targets):
+                if graph is not None:
+                    part_records[index] = kept_records(part_records[index], False, True)
+                targets.extend(part_records[index])
+            tick_records = packed_records(layout, acted, part_records, deal_rows, teachers)
         if not teacher:
             tick_records.pop("teacher", None)
         if store is not None:
             store.write_tick(segment, tick, tick_records)
         else:
+            if graph is not None:
+                tick_records = kept_records(tick_records, True, False)
             for name, item in tick_records.items():
                 records.setdefault(name, []).append(item)
+    if graph is not None:
+        states, carries, live = graph.roots
+        states, carries = list(states), list(carries)
+        del graph
 
     final = act_part(
         config, game_config, policy, opponents, states, carries, live, layout, generator, support
