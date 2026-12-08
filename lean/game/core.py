@@ -2658,20 +2658,42 @@ def field_mask(fields: Tensor) -> Tensor:
 def draw_fields(config: GameConfig, envs: int, generator, device) -> Tensor:
     """Each environment's fields, (E, 5, F) (v2's new_map; rows as State.fields), F =
     `field_slots`: P pair slots, field P + i field i rotated by 180 degrees about the centre,
-    then the centre slot (when there is one). An environment with count k uses the first k // 2
-    pairs and, for an odd k, the centre slot; its other slots are parked (radius 0 at
-    PARKED_FIELD, level 0)."""
-    slots, pairs = field_slots(config), config.field_count // 2
+    then the centre slot (when there is one). An environment with count k (draw_field_counts)
+    uses the first k // 2 pairs and, for an odd k, the centre slot; its other slots are parked
+    (radius 0 at PARKED_FIELD, level 0)."""
+    uniforms = torch.rand((envs, field_slots(config), 4), **random_keywords(generator, device))
+    count = draw_field_counts(config, envs, generator, device)
+    pairs = config.field_count // 2
+    pair_used = torch.arange(pairs, device=device) < torch.div(count, 2, rounding_mode="floor")
+    used = _with_centre_slot(pair_used, count, field_slots(config))
+    return parked_fields(_field_pool(config, uniforms), used)
+
+
+def draw_field_counts(config: GameConfig, envs: int, generator, device) -> Tensor:
+    """(E, 1) long: each environment's field count, uniform over the whole numbers from
+    field_count_minimum (at most field_count) to field_count."""
     least = min(config.field_count_minimum, config.field_count)
-    scale = config.arena_radius / MAP_SCALE_RADIUS
-    uniforms = torch.rand((envs, slots, 4), **random_keywords(generator, device))
     count_draw = torch.rand((envs, 1), **random_keywords(generator, device))
-    count = least + (count_draw * (config.field_count - least + 1)).long().clamp_max(
+    return least + (count_draw * (config.field_count - least + 1)).long().clamp_max(
         config.field_count - least
     )
-    pair_used = torch.arange(pairs, device=device) < torch.div(count, 2, rounding_mode="floor")
-    centre_used = (count % 2 == 1).expand(envs, slots - 2 * pairs)
-    used = torch.cat([pair_used, pair_used, centre_used], 1)
+
+
+def field_pool(config: GameConfig, envs: int, generator, device) -> Tensor:
+    """(E, 5, F): every field slot in use, drawn as draw_fields draws the slots in use (point-
+    symmetric pairs, the centre slot at the centre): the pool a packed row's games take their
+    subsets from (pair_subsets, regroup_fields)."""
+    uniforms = torch.rand((envs, field_slots(config), 4), **random_keywords(generator, device))
+    return _field_pool(config, uniforms)
+
+
+def _field_pool(config: GameConfig, uniforms: Tensor) -> Tensor:
+    """(E, 5, F) every slot in use, from uniforms (E, F, 4): pair i from row i (pair slot P + i
+    its mirror image, the same radius and level), the centre slot from its own row."""
+    envs, slots = uniforms.shape[:2]
+    pairs = config.field_count // 2
+    device = uniforms.device
+    scale = config.arena_radius / MAP_SCALE_RADIUS
     drawn = torch.cat([uniforms[:, :pairs], uniforms[:, :pairs], uniforms[:, 2 * pairs :]], 1)
     disc = config.field_disc_fraction * config.arena_radius
     distance = disc * torch.sqrt(uniforms[:, :pairs, 0])
@@ -2687,14 +2709,78 @@ def draw_fields(config: GameConfig, envs: int, generator, device) -> Tensor:
     level = torch.tensor([-2.0, -1.0, 1.0, 2.0], device=device)[index]
     return torch.stack(
         [
-            torch.where(used, torch.cat([x, -x, centre], 1), PARKED_FIELD),
-            torch.where(used, torch.cat([y, -y, centre], 1), PARKED_FIELD),
-            torch.where(used, radius, 0.0),
+            torch.cat([x, -x, centre], 1),
+            torch.cat([y, -y, centre], 1),
+            radius,
             torch.full_like(radius, config.field_band_width),
-            torch.where(used, level * card.LN_SQRT2, 0.0),
+            level * card.LN_SQRT2,
         ],
         1,
     )
+
+
+def _with_centre_slot(pair_used: Tensor, count: Tensor, slots: int) -> Tensor:
+    """(E, F) bool slots in use, F = `slots`: the pairs in use (E, P) on both halves, then the
+    centre slot (when F has one) for an odd count (E, 1)."""
+    envs, pairs = pair_used.shape
+    centre_used = (count % 2 == 1).expand(envs, slots - 2 * pairs)
+    return torch.cat([pair_used, pair_used, centre_used], 1)
+
+
+def pair_subsets(config: GameConfig, count: Tensor, generator, device) -> Tensor:
+    """(E, F) bool: each environment's field slots for a count (E, 1) long (draw_field_counts):
+    count // 2 pairs chosen uniformly among the P pairs (both slots of each), and the centre
+    slot for an odd count. Static shapes."""
+    envs, pairs = count.shape[0], config.field_count // 2
+    order = torch.rand((envs, pairs), **random_keywords(generator, device))
+    rank = order.argsort(-1).argsort(-1)
+    pair_used = rank < torch.div(count, 2, rounding_mode="floor")
+    return _with_centre_slot(pair_used, count, field_slots(config))
+
+
+def parked_fields(fields: Tensor, used: Tensor) -> Tensor:
+    """`fields` (E, 5, F) with the slots not `used` (E, F) bool parked: radius 0 at
+    PARKED_FIELD, level 0 (the band width kept)."""
+    parked = torch.stack(
+        [
+            torch.full_like(fields[:, FIELD_X], PARKED_FIELD),
+            torch.full_like(fields[:, FIELD_Y], PARKED_FIELD),
+            torch.zeros_like(fields[:, FIELD_RADIUS]),
+            fields[:, FIELD_BAND],
+            torch.zeros_like(fields[:, FIELD_TARGET]),
+        ],
+        1,
+    )
+    return torch.where(used[:, None], fields, parked)
+
+
+def regroup_fields(
+    config: GameConfig, fields: Tensor, done: Tensor, games: int, generator
+) -> Tensor:
+    """The fields (E, 5, F) of packed games after a re-deal, E = groups x `games` consecutive
+    environments (a packed row's games, each its own subset of the row's F slots): in each
+    group the slots no live game (not `done` (E,) bool) uses are redrawn (field_pool) and the
+    slots in use keep their fields; each environment in `done` then takes a fresh subset of
+    the group's slots (draw_field_counts, pair_subsets). The other environments keep theirs.
+    Point-symmetric as the pool is: a game uses whole pairs. Static shapes; the draws are made
+    whatever `done` holds."""
+    envs, _, slots = fields.shape
+    if slots == 0:
+        return fields
+    device, groups = fields.device, envs // games
+    fresh = field_pool(config, groups, generator, device)
+    count = draw_field_counts(config, envs, generator, device)
+    subset = pair_subsets(config, count, generator, device)
+    live_use = (field_mask(fields) & ~done[:, None]).view(groups, games, slots)
+    in_use = live_use.any(1)
+    first_user = live_use.long().argmax(1)  # a live game using the slot (its fields: the row's)
+    held = (
+        fields.view(groups, games, 5, slots)
+        .gather(1, first_user[:, None, None, :].expand(groups, 1, 5, slots))
+        .squeeze(1)
+    )
+    pool = torch.where(in_use[:, None], held, fresh).repeat_interleave(games, 0)
+    return torch.where(done[:, None, None], parked_fields(pool, subset), fields)
 
 
 @built_once
@@ -2807,8 +2893,8 @@ def deal(
     that every fresh deal starts with (no bullets, tick 0) are shared fixed tensors: `reset`
     copies them, `take_deal` only selects from them, so a deal may be held and taken from
     later (lean.learn draws one per environment once per segment). `fields` (E, 5, F), when
-    given, are the deal's fields in place of a fresh draw (a packed game keeps its row's map:
-    lean.learn.packing)."""
+    given, are the deal's fields in place of a fresh draw (a packed game's subset of its row's
+    fields: regroup_fields, lean.learn.packing)."""
     device = torch.device(device)
     team_sizes = team_sizes.to(device=device, dtype=torch.long)
     slot = slot_indices(slots, device).ship.expand(envs, slots)

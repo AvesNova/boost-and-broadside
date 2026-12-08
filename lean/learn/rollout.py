@@ -121,8 +121,11 @@ class NextEpisodes:
     within one segment. With the lopsided league (LearnConfig.lopsided_splits) the pool holds
     `blocks` blocks of P deals, block k dealt at rung k (lean.learn.pool.lopsided_rungs; block
     0 the run's own deal, the self-play games' and rung 0's): the k-th game to start takes
-    deal k of its game's rung's block. With `inherit` (a packed run's groups that keep their
-    map, lean.learn.packing) environment e takes deal e instead, whatever the order.
+    deal k of its game's rung's block. With `group_games` g > 0 (a packed run's part, its
+    environments in groups of g games, one packed row each; lean.learn.packing) `state` is
+    None: a finished environment is dealt on the tick it ends, on its group's fields
+    (grouped_deal), and environment e takes the learner team, persona and position offset e,
+    whatever the order.
     """
 
     state: object  # a game deal of P environments at the state's N (lean.game.deal)
@@ -133,7 +136,7 @@ class NextEpisodes:
     position_offset: Tensor  # (P, 2)
     taken: Tensor  # () long
     blocks: int = 1
-    inherit: bool = False
+    group_games: int = 0
 
 
 @dataclass
@@ -193,6 +196,8 @@ class Rollout:
     observation fields constant within an episode (lean.contract.EPISODE_CONSTANT) and
     the position offset, once per deal (rows r < E: environment r as the segment started;
     E + k: the segment's deal k). A RolloutStore keeps these instead of the per-tick copies.
+    A packed run's table holds only the position offset (its fields are stored per tick,
+    lean.learn.packing.packed_table).
     action: (T, S, N) long joint actions sampled on that tick's observation. teacher: (T, S,
     M, TEACHER_WIDTH) float16 the scripted agent's distribution there on the seat's own rows
     only (its living ships in own_slots' order, M = LearnConfig.team_size_maximum; zero past
@@ -782,20 +787,22 @@ def draw_next_episodes(
     )
 
 
-def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generator):
+def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generator, dealt=None):
     """Deal the environments in `done` (E,) bool afresh from carry.next_episodes, in order
     (new team sizes, learner team, personas and position offset), and draw their league
     members (from the league's tallies as they stand, within the members' row capacities,
-    League.draw). The carries are left as they are: `reset` marks the environments, and the
-    next step (Policy.step's reset, as the update's sequence reads it) treats their carry as
-    zero. Nothing is read back."""
+    League.draw). `dealt`: the game deal of every environment for a pool of groups
+    (NextEpisodes.group_games; grouped_deal), environment e taking its row e. The carries
+    are left as they are: `reset` marks the environments, and the next step (Policy.step's
+    reset, as the update's sequence reads it) treats their carry as zero. Nothing is read
+    back."""
     envs = done.shape[0]
     self_play = envs - carry.member.shape[0]
     pool = carry.next_episodes
     per_block = pool.learner_team.shape[0] // pool.blocks
     # The k-th environment to finish in this segment takes deal k (modulo P) of its block.
     index = (pool.taken + torch.cumsum(done.long(), 0) - 1) % per_block
-    if pool.inherit:
+    if pool.group_games:
         index = torch.arange(envs, device=done.device)
     league_done = done[self_play:]
     member, slot = draw_members(opponent, carry.member, carry.slot, league_done, generator)
@@ -803,7 +810,7 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
     if split is not None and opponent.league is not None and opponent.league.lopsided:
         split = opponent.league.draw_splits(member, split, league_done, generator)
         index = index + per_block * torch.cat([torch.zeros_like(index[:self_play]), split])
-    state = game.take_deal(state, done, pool.state, index)
+    state = game.take_deal(state, done, pool.state if dealt is None else dealt, index)
 
     def take(fresh: Tensor, old: Tensor) -> Tensor:
         return select_environments(done, fresh.index_select(0, index), old)
@@ -1124,8 +1131,26 @@ def advance(
         opponent=league_move.carry,
         ledger=ledger,
     )
-    state, carry = redeal(opponent, next_state, carry, done, generator)
+    games = carry.next_episodes.group_games
+    dealt = None
+    if games:
+        dealt = grouped_deal(config, game_config, next_state, done, games, generator)
+    state, carry = redeal(opponent, next_state, carry, done, generator, dealt)
     return state, carry, records
+
+
+def grouped_deal(config: LearnConfig, game_config, state, done: Tensor, games: int, generator):
+    """A fresh deal (lean.game.deal) of every environment of a packed part (groups of `games`
+    consecutive environments, NextEpisodes.group_games) at the part's team size, on the
+    fields game.core.regroup_fields gives after the re-deal of `done` (E,) bool: in each group
+    the field pairs no live game uses redrawn, each environment in `done` a fresh subset of
+    the group's pairs. Drawn on every tick (static shapes); only the environments in `done`
+    take it (redeal)."""
+    envs, slots = state.exists.shape
+    device = state.exists.device
+    fields = game.core.regroup_fields(game_config, state.fields, done, games, generator)
+    sizes = torch.full((envs, 2), config.team_size_maximum, dtype=torch.long, device=device)
+    return game.deal(game_config, envs, slots, sizes, generator, device, fields)
 
 
 def deal_table(game_config, state, carry: CollectCarry) -> dict[str, Tensor]:

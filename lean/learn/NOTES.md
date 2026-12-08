@@ -624,19 +624,43 @@ row of N = 2 x team_size_maximum ship slots.
   512 x 2 2v2 games and 1,024 4v4 games, 4,096 games, every slot occupied. Agent steps are
   environment steps x `packing.ships_per_environment` (exact: 4 at that mix, 32 ships per 8
   games' ticks; without a mix 2 x team_size_maximum as before).
-- **A group's games share one map**: the fields are drawn per group (`start_part`), the
-  learner team and position offset too (one observation frame a row), and a finished game is
-  re-dealt on its group's map (`inherited_episodes`: `game.deal` with the state's fields;
-  `NextEpisodes.inherit`, environment e takes deal e). So a group keeps its map, learner team
-  and offset for the whole run: the run sees as many maps as groups, not one per game. The
-  largest size (g = 1) deals a fresh map per game as before. **Open for the author** (below).
+- **Each game its own subset of the row's fields** (author's decision 2026-12-08, replacing
+  "a group keeps its map for the run"): a row keeps F = field_count slots (no extra rows),
+  and each of its games uses a subset of them by whole point-symmetric pairs (and the centre
+  slot for an odd count), its count drawn as `draw_fields` draws counts (uniform
+  field_count_minimum..field_count), the pairs chosen uniformly (`game.core.pair_subsets`;
+  `field_pool`, every slot drawn; `parked_fields`). A game's own state parks the slots outside
+  its subset, so its physics and sight never see them; a slot several games use holds the same
+  field in each. Every game is point-symmetric about the row's arena centre (it uses whole
+  pairs of a symmetric pool).
+- **Re-deals stay per game and immediate**: a finished game is dealt on the tick it ends
+  (`rollout.grouped_deal`, inside the part's advance, drawn every tick for static shapes;
+  `NextEpisodes.group_games`, no pre-dealt state): first the row's field pairs no live game
+  uses are redrawn (`game.core.regroup_fields`: new position, radius, band and level by
+  `draw_fields`' distributions), then the game draws a fresh subset of the row's pairs. Fields
+  a live game uses never change mid-game, and no game waits for the rest of its row. The
+  start (`start_part`) deals each group from one pool the same way. The largest size (g = 1)
+  deals a fresh map per game as before (`draw_next_episodes`).
+- **One frame a row (unchanged)**: a row's games share the learner team and the position
+  offset (one observation frame a row): they are drawn per group at the start and a re-dealt
+  game keeps its row's.
+- **Attention**: the packed observation holds the row's F field slots once (each slot as a
+  game using it sees it, `packed_observation`) and a field mask per game, (rows, G, F); a
+  ship attends only its own game's field slots, and with game_token "cross" the map memory
+  holds one cross game-token row per game (G rows, then the F field slots), each a key only
+  for its own game's ships (`Policy._forward`'s block-diagonal mask). A packed call given a
+  row-wide (..., F) field mask raises.
 - **League opponents are not packed**: each part's league games play their member's network
   at the part's size (rows of 2 x size slots) through `pool.PartLeague`, a view of the league
   with the part's capacities (`League.prepare_parts`), so every game draws its own member
   (PFSP unchanged). Only the live policy's rows are packed.
 - **Storage and losses per game**: `done` is per slot (T, V + 1, N), its game's;
-  `reset` and the globals are per game token (T, V + 1, G, ...); the deal row is the row's
-  first seat's (its games share the map and offset). GAE takes the per-slot `done`
+  `reset`, the globals and the field mask are per game token (T, V + 1, G, ...); the deal
+  row is the row's first seat's (its games share the offset). A packed run's store keeps the
+  fields per tick (`RolloutStore.observation_names`: a row's fields change within a segment
+  when a re-deal redraws unused pairs) and its deal table only the position offset
+  (`packing.packed_table`): +208 bytes per row-tick at F = 13, G = 4 (field 52, field_pos
+  104, mask 52), about +16% of the per-tick records (a CPU collect, carry excluded). GAE takes the per-slot `done`
   (`returns.generalised_advantages`), a fallen ship's team value is its own game's living
   ships' mean (`fallen_team_values`' `slot_game`), the teacher's record is the row's own
   ships in slot order (`packed_teacher`, as the loss's `own_slots` reads it). The store adds
@@ -648,29 +672,36 @@ row of N = 2 x team_size_maximum ship slots.
   (`RolloutStore.batch_index`, `chain_index`) and are cut to g tokens (`RolloutStore._packed`).
 - **Compiled**: the packed act is one static graph; each part's advance, scripted call and
   league networks one static graph per part's sizes (`compiled.PerShape`).
-- **Rejected, with an error**: game_token "cross" and "none" (no per-game trunk token), the
-  privileged, state and opponent-win-rate critics (`Policy._check_packing`), the lopsided
+- **Rejected, with an error**: the privileged, state and opponent-win-rate critics (`Policy._check_packing`), the lopsided
   league, a data-parallel run, `--auto-size`, a size that does not divide team_size_maximum,
   and environment groups that do not split into whole groups by the weights
   (`config.check_size_mix`, `packing.packed_layout`, lean.train).
-- **Supported**: game_token "full" (default) and "register", `globals_in_ships`, no
-  temporal sublayer, GRU, body frame, key-count scaling, longer next-state horizons.
+- **Supported**: every game_token mode: "full" (default), "register", "cross" (one map
+  memory row per game) and "none" (a game with no living ship and no field in use keys its own
+  ship slots); `globals_in_ships`, no temporal sublayer, GRU, body frame, key-count scaling,
+  longer next-state horizons.
 - **The Q2 recipe** as settings: `{"learn": {"team_size_minimum": 1, "team_size_maximum": 4,
-  "size_mix": [[1, 1], [2, 1], [4, 2]], "packing": "fixed_row"}}` (or "row_per_size"), BC
-  and RL from scratch.
+  "size_mix": [[1, 1], [2, 1], [4, 2]], "packing": "fixed_row"}, "model": {"game_token":
+  "cross"}}` (or "row_per_size"), BC and RL from scratch; "cross" if it wins the seed-2
+  comparison (queue), else drop the "model" entry (the default "full").
 - **Bench**: `data/queue/jobs/015-packing-bench.sh` (plain 4v4, padded 1:1:2, packed
   fixed_row and row_per_size: real agent steps/s collecting and learning, peak memory) writes
   `data/queue/packing-bench.md`.
 
-Tests: `lean/model/tests/test_packing.py` (packed 1v1 and 2v2 rows equal the unpacked games
-for every output, the carry and the gradients within rounding, across the supported model
-options, resets at different ticks, a row of fewer game tokens, no attention between a
-row's games, the rejected modes) and `tests/test_packing.py` (the layout, agent steps, the
-mix checks, the unpacked mix's draws, a group's shared map, learner team and offset and its
-re-deal on the same map, the gather/split round trip, the teacher's row order, per-slot GAE
-and per-game team values equal to per-game, a two-segment collect's static shapes and the
-micro-batches of both layouts, the CPU smoke run of both layouts; slow: compiled collect and
-update for both layouts).
+Tests: `lean/model/tests/test_packing.py` (packed 1v1 and 2v2 rows, each game its own field
+subset, equal the unpacked games given the same subset for every output, the carry and the
+gradients within rounding, across the model options including "cross" and "none", resets at
+different ticks, a row of fewer game tokens, no attention between a row's games, to another
+game's token or to fields outside a game's subset, a row-wide field mask and the critics
+rejected) and `lean/learn/tests/test_packing.py` (the layout, agent steps, the mix checks,
+the unpacked mix's draws, a group's games on subsets of one pool with one learner team and
+offset, subsets by symmetric pairs with counts from minimum to maximum, unused pairs redrawn
+and used ones kept at a re-deal with a fresh subset for the re-dealt game, a finished game
+dealt at once with the others untouched, the packed observation's fields and masks, the
+gather/split round trip, the teacher's row order, per-slot GAE and per-game team values
+equal to per-game, a two-segment collect's static shapes and the micro-batches of both
+layouts, the CPU smoke run of both layouts with game_token "full" and "cross"; slow:
+compiled collect and update for both layouts).
 
 ## Gradient decomposition (item 11, 2026-11-28)
 
@@ -799,12 +830,11 @@ start through loads, closings, several slots per member and a retention drop).
 
 ## Open
 
-- Packed games: a packed group keeps its map, learner team and position offset for the whole
-  run (its games share one map and one frame, and its re-deals inherit them), so a packed run
-  trains on as many maps as groups. Alternatives for the author: re-deal a group's map when
-  all its games have ended (games wait for each other), or a fresh map per segment for the
-  whole group (games cut at the segment). Also open: league opponents play unpacked per part
-  (each game its own member) rather than in packed rows per member.
+- Packed games: league opponents play unpacked per part (each game its own member) rather
+  than in packed rows per member. The per-tick field storage of a packed run (+16% of the
+  per-tick records) could shrink (a bit-packed mask, or a per-row field table versioned at
+  re-deals) if memory binds. The packed compiled graphs (the advance now deals on every
+  tick) are not re-run on a GPU since the per-game fields (CPU only, 2026-12-08).
 
 - 16v16 and 64v64 on a GPU: peak memory, steps per second, the probe's layout and the compile
   tripwire are not measured (the work of 2026-11-30 had no GPU): on the node,

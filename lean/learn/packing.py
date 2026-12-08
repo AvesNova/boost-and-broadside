@@ -11,13 +11,19 @@ ships' team values per game).
 
 A part's environments come in groups of g = team_size_maximum / size consecutive
 environments, one group per learner row (and one more per self-play group, the other team's
-seats). The games of a group share one map: the same fields, arena centre and position
-offset, and the same learner team (one observation frame). A finished game is re-dealt into
-its group's map (lean.game.deal with the group's fields; `NextEpisodes.inherit`): a group's
-map stays the same while the run lasts. Groups of one game (g = 1, the largest size) are dealt
-as without packing, a fresh map per game. League opponents are not packed: each part's
-league games play their member's network at the part's own size (rows of 2 x size ship
-slots, PartLeague's capacities), so each game draws its own member.
+seats). The games of a group share the row's F field slots, the arena centre, the position
+offset and the learner team (one observation frame), and each game uses its own subset of the
+row's fields: whole point-symmetric pairs (and the centre slot for an odd count), its count
+drawn as lean.game.core.draw_fields draws counts. A game's physics and sight see only its
+subset (the other slots are parked in its state), and its ships attend only its subset's
+field slots (the packed observation's field_mask is per game). A finished game is dealt on
+the tick it ends (rollout.grouped_deal, NextEpisodes.group_games): the row's field pairs no
+live game uses are redrawn, then the game draws a fresh subset of the row's pairs
+(lean.game.core.regroup_fields); fields in use by a live game never change, and no game waits
+for another. Groups of one game (g = 1, the largest size) are dealt as without packing, a
+fresh map per game. League opponents are not packed: each part's league games play their
+member's network at the part's own size (rows of 2 x size ship slots, PartLeague's
+capacities), so each game draws its own member.
 
 Layouts (LearnConfig.packing): "fixed_row", every row G = team_size_maximum game tokens (one
 shape: a row of fewer games leaves the rest unused, never attended); "row_per_size", each
@@ -48,7 +54,6 @@ from lean.learn.rollout import (
     Rollout,
     assemble_hit_labels,
     chunked_step,
-    deal_table,
     draw_members,
     draw_next_episodes,
     fallen,
@@ -62,8 +67,6 @@ from lean.model.value import decode_value
 
 # The observation's per-slot fields (packed by reshaping a row's seats' slots side by side).
 SLOT_FIELDS = ("ship", "pos", "heading", "key_mask", "own", "visible", "since_seen", "pending")
-# The observation's per-map fields (one per row: its games share the map).
-MAP_FIELDS = ("field", "field_pos", "field_mask")
 # Per-slot records of a tick (advance's and the decision's), packed like SLOT_FIELDS.
 SLOT_RECORDS = (
     "reward",
@@ -294,25 +297,21 @@ def part_opponent(opponent: Opponent, part: int) -> Opponent:
     return Opponent(opponent.scripted_config, league)
 
 
-def grouped(values: Tensor, games: int) -> Tensor:
-    """(groups x games, ...) with each group's games taking its first game's values."""
-    lead = values.shape[0] // games
-    first = values.view(lead, games, *values.shape[1:])[:, :1]
-    return first.expand(lead, games, *values.shape[1:]).reshape(values.shape)
-
-
 def start_part(
     config: LearnConfig, game_config, policy, opponent: Opponent, part: Part, generator, deals
 ):
-    """Deal one part's environments (rollout.start at the part's size, its groups' games on one
-    map, learner team and position offset each). Returns (state, CollectCarry)."""
+    """Deal one part's environments (rollout.start at the part's size; a group's games on
+    subsets of one pool of fields, game.core.field_pool and pair_subsets, with one learner
+    team and position offset). Returns (state, CollectCarry)."""
     device = generator.device if generator is not None else torch.device("cpu")
     envs, slots = part.envs, part.slots
     sizes = torch.full((envs, 2), part.team_size, dtype=torch.long, device=device)
     fields = None
-    if game_config.field_count > 0:
-        fields = game.core.draw_fields(game_config, part.groups, deals, device)
-        fields = fields.repeat_interleave(part.games, 0)
+    if game_config.field_count > 0 and part.games > 1:
+        pool = game.core.field_pool(game_config, part.groups, deals, device)
+        count = game.core.draw_field_counts(game_config, envs, deals, device)
+        subset = game.core.pair_subsets(game_config, count, deals, device)
+        fields = game.core.parked_fields(pool.repeat_interleave(part.games, 0), subset)
     state = game.deal(game_config, envs, slots, sizes, deals, device, fields)
     shared = ("bullets", "bullet_state", "tick", "pending")
     state = dataclasses.replace(state, **{name: getattr(state, name).clone() for name in shared})
@@ -377,27 +376,30 @@ def start(
     return PackedGames(states), PackedCarry(live, carries, layout)
 
 
-def inherited_episodes(
-    config: LearnConfig, game_config, opponent: Opponent, state, carry: CollectCarry, generator
+def grouped_episodes(
+    config: LearnConfig,
+    game_config,
+    opponent: Opponent,
+    state,
+    carry: CollectCarry,
+    part: Part,
+    generator,
 ) -> NextEpisodes:
-    """The next segment's deals of a part whose groups share a map: environment e's next game
-    on its own map (its fields, as the group's), learner team and position offset; one deal
-    per environment (NextEpisodes.inherit: environment e takes deal e)."""
+    """The next segment's deals of a part of groups (part.games > 1): no game deal (each
+    finished game is dealt on the tick it ends, rollout.grouped_deal), environment e keeps its
+    learner team and position offset (its row's) and takes persona e
+    (NextEpisodes.group_games)."""
     envs, slots = state.exists.shape
     device = state.exists.device
-    sizes = torch.full((envs, 2), config.team_size_maximum, dtype=torch.long, device=device)
-    # A copy: the deal's fields are not the state's own tensor (a compiled advance is
-    # specialised on which of its inputs alias).
-    dealt = game.deal(game_config, envs, slots, sizes, generator, device, state.fields.clone())
     return NextEpisodes(
-        state=dealt,
+        state=None,
         persona=scripted.personas(
             opponent.scripted_config, envs, slots, generator, device, config.persona_spread
         ),
         learner_team=carry.learner_team.clone(),
         position_offset=carry.position_offset.clone(),
         taken=torch.zeros((), dtype=torch.long, device=device),
-        inherit=True,
+        group_games=part.games,
     )
 
 
@@ -430,13 +432,21 @@ def seat_slots(values: Tensor, part: Part) -> Tensor:
 
 def packed_observation(observation: Obs, part: Part, games: int) -> Obs:
     """A part's seat views (seats, ...) as its packed rows: the slots side by side, the
-    globals one row per game (zero past the part's games, up to `games`), the map once."""
+    globals and the field masks one row per game (zero and False past the part's games, up to
+    `games`), the row's fields once (each slot as a game using it sees it; zero where no game
+    does)."""
     fields = {}
     for name in SLOT_FIELDS:
         fields[name] = slot_rows(getattr(observation, name), part)
     fields["globals"] = game_rows(observation.globals, part, games, 0.0)
-    for name in MAP_FIELDS:
-        fields[name] = first_rows(getattr(observation, name), part)
+    fields["field_mask"] = game_rows(observation.field_mask, part, games, False)
+    in_use = observation.field_mask.reshape(part.rows, part.games, -1)
+    first_user = in_use.long().argmax(1)  # (rows, F): a game using the slot (game 0 if none)
+    for name in ("field", "field_pos"):
+        values = getattr(observation, name)
+        values = values.reshape(part.rows, part.games, *values.shape[1:])
+        index = first_user[:, None, :, None].expand(part.rows, 1, *values.shape[2:])
+        fields[name] = values.gather(1, index).squeeze(1)
     return Obs(**fields)
 
 
@@ -577,12 +587,12 @@ def packed_act(
     own = torch.cat([row.own for row in rows])
     log_probability = torch.log_softmax(logits, -1).gather(-1, joint[..., None]).squeeze(-1)
     value = decode_value(value_logits.float(), support.centres, support.knees) * own[..., None]
-    # The stored rows hold G globals rows whatever the call's layout.
+    # The stored rows hold G rows of globals and field masks whatever the call's layout.
     observation = Obs(
         **{
             field.name: torch.cat(
                 [padded_games(getattr(row, field.name), layout.games) for row in rows]
-                if field.name == "globals"
+                if field.name in ("globals", "field_mask")
                 else [getattr(row, field.name) for row in rows]
             )
             for field in dataclasses.fields(Obs)
@@ -667,17 +677,19 @@ def packed_records(
     return records
 
 
-def packed_table(game_config, states: list, carries: list) -> tuple[dict, list[int]]:
-    """The segment's deal table over every part (each part's rollout.deal_table, in order)
-    and each part's first row in it."""
-    tables = [
-        deal_table(game_config, state, carry) for state, carry in zip(states, carries, strict=True)
-    ]
-    offsets, row = [], 0
-    for table in tables:
+def packed_table(carries: list) -> tuple[dict, list[int]]:
+    """The segment's deal table over every part (the parts in order; each part's
+    environments as the segment starts, then its NextEpisodes' rows) and each part's first
+    row in it. It holds only the position offset: a packed row's fields change within a
+    segment (a game's re-deal redraws the pairs no live game uses), so the store keeps the
+    fields per tick (RolloutStore, packed)."""
+    offsets, row, pieces = [], 0, []
+    for carry in carries:
         offsets.append(row)
-        row += next(iter(table.values())).shape[0]
-    return {name: torch.cat([table[name] for table in tables]) for name in tables[0]}, offsets
+        piece = torch.cat([carry.position_offset, carry.next_episodes.position_offset])
+        pieces.append(piece)
+        row += piece.shape[0]
+    return {"position_offset": torch.cat(pieces)}, offsets
 
 
 @torch.no_grad()
@@ -733,8 +745,8 @@ def collect(
     for index, part in enumerate(layout.parts):
         state, item = states[index], carries[index]
         if part.games > 1:
-            episodes = inherited_episodes(
-                configs[index], game_config, opponents[index], state, item, draws
+            episodes = grouped_episodes(
+                configs[index], game_config, opponents[index], state, item, part, draws
             )
         else:
             episodes = draw_next_episodes(
@@ -750,7 +762,7 @@ def collect(
         carries[index] = dataclasses.replace(
             item, next_episodes=episodes, deal_row=torch.arange(part.envs, device=device)
         )
-    table, table_rows = packed_table(game_config, states, carries)
+    table, table_rows = packed_table(carries)
     support = value_support(config, policy.config.value_bins, device)
     initial_carry = carry.policy
     live = carry.policy

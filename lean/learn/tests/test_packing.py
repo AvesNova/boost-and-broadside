@@ -1,6 +1,7 @@
-"""Packed games (lean.learn.packing): the layout, the deal (a group's games on one map, kept
-across re-deals), gathering seats into packed rows and splitting them again, the per-game
-returns, the store's micro-batches and a packed smoke run of lean.train."""
+"""Packed games (lean.learn.packing): the layout, the deal (a group's games on subsets of one
+field pool by symmetric pairs, the unused pairs redrawn at each re-deal), gathering seats
+into packed rows and splitting them again, the per-game returns, the store's micro-batches
+and a packed smoke run of lean.train."""
 
 import dataclasses
 import json
@@ -117,44 +118,182 @@ def packed_run(layout: str = "fixed_row", groups: int = 4):
     return config, game_config, policy, opponent, generator, games, carry
 
 
-def test_a_group_shares_its_map_learner_team_and_offset():
-    *_, games, carry = packed_run()
+def assert_symmetric_pairs(fields, config: game.GameConfig):
+    """Each environment's fields (E, 5, F) use whole pairs, each pair point-symmetric about
+    the arena centre (the same radius, band and level), the centre slot at the centre."""
+    from lean.game.core import FIELD_X, FIELD_Y, field_mask
+
+    pairs = config.field_count // 2
+    used = field_mask(fields)
+    assert torch.equal(used[:, :pairs], used[:, pairs : 2 * pairs])
+    first, second = fields[:, :, :pairs], fields[:, :, pairs : 2 * pairs]
+    in_use = used[:, :pairs]
+    for row in range(5):
+        expected = -first[:, row] if row in (FIELD_X, FIELD_Y) else first[:, row]
+        assert torch.equal(
+            torch.where(in_use, second[:, row], 0.0), torch.where(in_use, expected, 0.0)
+        )
+    if fields.shape[-1] > 2 * pairs:
+        centre = fields[:, :2, 2 * pairs]
+        assert (centre[used[:, 2 * pairs]] == 0).all()
+
+
+def assert_one_pool(fields, games: int):
+    """Within each group of `games` environments a slot in use by several games holds the
+    same field in each."""
+    from lean.game.core import field_mask
+
+    envs, rows, slots = fields.shape
+    grouped = fields.view(envs // games, games, rows, slots)
+    used = field_mask(fields).view(envs // games, games, slots)
+    for one in range(games):
+        for two in range(games):
+            both = (used[:, one] & used[:, two])[:, None]
+            assert torch.equal(
+                torch.where(both, grouped[:, one], 0.0), torch.where(both, grouped[:, two], 0.0)
+            )
+
+
+def test_a_groups_games_take_subsets_of_one_pool():
+    """A group's games share the learner team and offset (one frame a row) and each uses its
+    own subset of the group's field pool, by symmetric pairs."""
+    *_, games, carry = packed_run(groups=8)
+    game_config = game.GameConfig(training_spawn=True)
     assert isinstance(games, PackedGames) and isinstance(carry, PackedCarry)
     for part, state, part_carry in zip(carry.layout.parts, games.states, carry.parts, strict=True):
         assert state.exists.shape == (part.envs, part.slots)
-        for values in (state.fields, part_carry.learner_team, part_carry.position_offset):
+        for values in (part_carry.learner_team, part_carry.position_offset):
             grouped = values.view(part.groups, part.games, *values.shape[1:])
             assert torch.equal(grouped, grouped[:, :1].expand_as(grouped))
-        # Different groups draw different maps.
-        if part.groups > 1 and state.fields.numel():
-            assert not torch.equal(state.fields[0], state.fields[part.games])
+        assert_symmetric_pairs(state.fields, game_config)
+        assert_one_pool(state.fields, part.games)
+        if part.games > 1:  # the games of a group do not all use the same subset
+            used = game.core.field_mask(state.fields).view(part.groups, part.games, -1)
+            assert not (used == used[:, :1]).all()
 
 
-def test_a_regrouped_game_keeps_its_groups_map():
-    from lean.learn.packing import inherited_episodes, part_config, part_opponent
+def test_pair_subsets_are_whole_pairs_with_counts_from_minimum_to_maximum():
+    from lean.game.core import draw_field_counts, field_pool, pair_subsets, parked_fields
+
+    config = game.GameConfig(field_count=7, field_count_minimum=1)
+    generator = torch.Generator().manual_seed(5)
+    count = draw_field_counts(config, 4000, generator, "cpu")
+    used = pair_subsets(config, count, generator, "cpu")
+    assert used.shape == (4000, game.core.field_slots(config))
+    assert torch.equal(used.sum(-1), count[:, 0])
+    assert set(count[:, 0].tolist()) == set(range(1, 8))
+    pairs = config.field_count // 2
+    # Every pair is chosen about as often (the subset is not the first pairs).
+    shares = used[:, :pairs].float().mean(0)
+    assert (shares - shares.mean()).abs().max() < 0.05
+    fields = parked_fields(field_pool(config, 4000, generator, "cpu"), used)
+    assert torch.equal(game.core.field_mask(fields), used)
+    assert_symmetric_pairs(fields, config)
+
+
+def test_regroup_redraws_the_unused_pairs_and_keeps_the_used_ones():
+    from lean.game.core import field_mask, regroup_fields
+
+    config = game.GameConfig()
+    groups, games = 6, 4
+    generator = torch.Generator().manual_seed(6)
+    pool = game.core.field_pool(config, groups, generator, "cpu").repeat_interleave(games, 0)
+    count = game.core.draw_field_counts(config, groups * games, generator, "cpu")
+    subset = game.core.pair_subsets(config, count, generator, "cpu")
+    fields = game.core.parked_fields(pool, subset)
+    done = torch.zeros(groups * games, dtype=torch.bool)
+    done[[1, 2, 9, 23]] = True
+    new = regroup_fields(config, fields, done, games, generator)
+    assert new.shape == fields.shape
+    assert torch.equal(new[~done], fields[~done])  # the live games keep their fields
+    assert_symmetric_pairs(new, config)
+    assert_one_pool(new, games)
+    live_use = (field_mask(fields) & ~done[:, None]).view(groups, games, -1).any(1)
+    old_pool = pool.view(groups, games, 5, -1)[:, 0]
+    new_used = field_mask(new).view(groups, games, -1)
+    new_fields = new.view(groups, games, 5, -1)
+    redrawn_slots = 0
+    for group in range(groups):
+        for environment in range(games):
+            used = new_used[group, environment]
+            held = used & live_use[group]
+            fresh = used & ~live_use[group]
+            values = new_fields[group, environment]
+            # Slots a live game uses: unchanged; the slots no live game used: redrawn.
+            assert torch.equal(values[:, held], old_pool[group][:, held])
+            if done.view(groups, games)[group, environment]:
+                assert (values[2, fresh] != old_pool[group][2, fresh]).all()
+                redrawn_slots += int(fresh.sum())
+    assert redrawn_slots > 0
+    # A re-dealt game takes a fresh subset (over many draws not always its old one).
+    changed = 0
+    for seed in range(20):
+        redrawn = regroup_fields(config, fields, done, games, torch.Generator().manual_seed(seed))
+        changed += int(not torch.equal(field_mask(redrawn)[1], field_mask(fields)[1]))
+    assert changed > 10
+
+
+def test_a_finished_game_is_dealt_at_once_on_its_groups_fields():
+    """Re-deals stay per game and immediate: the finished games start afresh on the tick they
+    end (nothing waits for the rest of the group), on fields consistent with the group's live
+    games; the others are untouched; the learner team and offset are the row's."""
+    from lean.learn.packing import grouped_episodes, part_config, part_opponent
+    from lean.learn.rollout import grouped_deal
 
     config, game_config, policy, opponent, generator, games, carry = packed_run()
     index = 0  # the 1v1 part, four games a group
     part, state, part_carry = carry.layout.parts[index], games.states[index], carry.parts[index]
-    episodes = inherited_episodes(
-        part_config(config, part),
+    configuration = part_config(config, part)
+    episodes = grouped_episodes(
+        configuration,
         game_config,
         part_opponent(opponent, index),
         state,
         part_carry,
+        part,
         generator,
     )
+    assert episodes.state is None and episodes.group_games == part.games
     part_carry = dataclasses.replace(part_carry, next_episodes=episodes)
+    state = dataclasses.replace(state, tick=state.tick + 7)
     done = torch.zeros(part.envs, dtype=torch.bool)
     done[[1, 2]] = True
+    dealt = grouped_deal(configuration, game_config, state, done, part.games, generator)
     new_state, new_carry = redeal(
-        part_opponent(opponent, index), state, part_carry, done, generator
+        part_opponent(opponent, index), state, part_carry, done, generator, dealt
     )
-    assert torch.equal(new_state.fields, state.fields)
+    assert new_state.tick[done].tolist() == [0, 0]
+    assert (new_state.tick[~done] == 7).all()
+    assert torch.equal(new_state.fields[~done], state.fields[~done])
+    assert torch.equal(new_state.ships[~done], state.ships[~done])
+    assert not torch.equal(new_state.ships[1], state.ships[1])
+    assert_one_pool(new_state.fields, part.games)
+    assert_symmetric_pairs(new_state.fields, game_config)
     assert torch.equal(new_carry.learner_team, part_carry.learner_team)
     assert torch.equal(new_carry.position_offset, part_carry.position_offset)
     assert new_carry.deal_row[done].tolist() == [part.envs + 1, part.envs + 2]
-    assert not torch.equal(new_state.ships[1], state.ships[1])
+
+
+def test_packed_observation_holds_the_rows_fields_and_each_games_mask():
+    from lean.learn.packing import packed_observation
+    from lean.learn.rollout import seats
+    from lean.model.agent import seat_view
+
+    *_, games, carry = packed_run()
+    game_config = game.GameConfig(training_spawn=True)
+    part, state, part_carry = carry.layout.parts[0], games.states[0], carry.parts[0]
+    views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
+    observation = seat_view(views, *seats(part_carry.learner_team, part.self_play))
+    rows = packed_observation(observation, part, 4)
+    slots = observation.field_mask.shape[-1]
+    assert rows.field_mask.shape == (part.rows, 4, slots)
+    per_game = observation.field_mask.view(part.rows, part.games, slots)
+    assert torch.equal(rows.field_mask[:, : part.games], per_game)
+    for name in ("field", "field_pos"):
+        values = getattr(observation, name).view(part.rows, part.games, slots, -1)
+        row_values = getattr(rows, name)[:, None].expand_as(values)
+        mask = per_game[..., None]
+        assert torch.equal(torch.where(mask, row_values, 0.0), torch.where(mask, values, 0.0))
 
 
 def test_slot_rows_round_trip():
@@ -264,6 +403,8 @@ def test_packed_collect_keeps_its_shapes_and_micro_batches(layout):
         for game_index in slot_game[row].unique():
             columns = done[:, row, slot_game[row] == game_index]
             assert (columns == columns[:, :1]).all()
+    assert store.data["field_mask"].shape[:3] == (5, 2 * packing.rows + 1, packing.games)
+    assert set(store.constants) == {"position_offset"}
     index, _ = store.batch_index(torch.arange(store.views), 4, 2)
     for batch in store.batches(store.observation_names + ("reset",), index):
         parts = packing.view_parts(batch["views"].cpu(), store.seats)
@@ -274,6 +415,7 @@ def test_packed_collect_keeps_its_shapes_and_micro_batches(layout):
             assert (parts[real] == part).all()
             games_count = packing.parts[part].games
             assert batch["globals"].shape[2] == games_count
+            assert batch["field_mask"].shape[2] == games_count
             assert batch["reset"].shape[2] == games_count
             assert batch["carry"].shape[2] == games_count + packing.slots
         else:
@@ -284,8 +426,9 @@ def test_packed_collect_keeps_its_shapes_and_micro_batches(layout):
             assert packing.view_parts(seats, store.seats).unique().numel() == 1
 
 
+@pytest.mark.parametrize("game_token", ["full", "cross"])
 @pytest.mark.parametrize("layout", ["fixed_row", "row_per_size"])
-def test_packed_smoke_run(monkeypatch, tmp_path, layout, capsys):
+def test_packed_smoke_run(monkeypatch, tmp_path, layout, game_token, capsys):
     settings = tmp_path / "settings.json"
     settings.write_text(
         json.dumps(
@@ -295,7 +438,8 @@ def test_packed_smoke_run(monkeypatch, tmp_path, layout, capsys):
                     "team_size_maximum": 4,
                     "size_mix": [[1, 1], [2, 1], [4, 2]],
                     "packing": layout,
-                }
+                },
+                "model": {"game_token": game_token},
             }
         )
     )
