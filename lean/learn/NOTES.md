@@ -72,7 +72,9 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   (`record`, `draw`) are copied back into the tensors they held before the capture. A
   replay's records are overwritten by the next replay: the next replay waits for the store's
   copy stream, and collect's own lists take clones. Graph and no graph are bitwise equal on
-  the same seeds (600 ticks, plain and packed, league networks playing).
+  the same seeds (600 ticks, plain and packed, league networks playing). Open: in the real
+  trainer the graphs' pool keeps ~0.3 GiB live after each collect (peak +0.8 GiB an update);
+  not yet found (a plain collect loop does not grow).
 - `lean/train.py`: the stages, checkpoints, `--resume`, the graceful stop (`StopRequest`).
 - `parallel.py`: data-parallel training over torchrun processes (`DataParallel`, `start`):
   each process its share of the environments and its own rollout; `update(parallel=...)` sums

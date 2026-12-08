@@ -18,6 +18,22 @@
   copies, serial); packed 17.11 -> 16.72. Fixed: two alternating captures (one pool), so
   the copies of tick t overlap tick t+1. Next: plain re-measure, then a slow-host emulation
   (pinned to the 4 E-cores, 12-15) before/after for both. ETA 06:30 (worst 07:00).
+- 06:15 Slow host (E-cores): packed collect 41.7 -> 16.9 s/update (2.5x; tick 206 ms host vs
+  31 ms kernels before, 33 ms both after); plain stays GPU-bound here (14.06 -> 14.43 s).
+  Didn't: graph memory leaked ~0.5 GiB an update (peak 1.9 -> 3.9 GiB; one OOM at update 5):
+  each capture on a fresh stream left its pool's freed blocks unusable. Fixed: one capture
+  stream + one pool for the process (held by a tiny anchor graph). Also the per-tick copy-back
+  of the carried values (the policy carry ~113 MB) cost ~1.5 ms a tick: captures now chain
+  (capture 2 reads capture 1's outputs), one copy every two ticks. Bitwise equal again.
+  Next: re-measure after (laptop + E-cores, plain + packed). ETA 07:10 (worst 07:30).
+- 07:00 Final numbers (collect s/update, steady): laptop plain 14.13 -> 14.13, packed 17.11 ->
+  16.33; E-cores plain 14.06 -> 14.13, packed 41.7 -> 16.5. Learn unchanged.
+  OPEN (not fixed, blocks merging): in the real trainer the tick-graph pool keeps ~0.3 GiB
+  live after every collect (peak allocated +0.8 GiB an update: 2.1 -> 5.3 GiB over 5 plain
+  updates). A small collect loop (store or not, league networks) does not grow, so something
+  trainer-side keeps tensors made during capture or blocks freed with pending stream uses.
+  Probe: /tmp/claude-1000/s/504041325713/scratchpad/mem_probe.py. GPU hold released 06:58
+  for the rating queue; needs ~30 min of GPU to finish.
 
 ---
 
