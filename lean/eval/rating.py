@@ -1,5 +1,6 @@
 """Win rates, their standard errors, the adaptive allocation of games, a Bradley-Terry (Elo)
-fit, the choice of pairings by expected information, and the break-even team ratio."""
+fit, the choice of pairings by expected information (for any objective of contrasts), and the
+break-even team ratio."""
 
 import heapq
 import math
@@ -132,6 +133,68 @@ def rank_one(covariance: torch.Tensor, first: int, second: int, weight: float) -
     return covariance - torch.outer(column, column) * (weight / (1.0 + weight * spread))
 
 
+def lot_gains(
+    rating: torch.Tensor,
+    covariance: torch.Tensor,
+    pairs: list[tuple[int, int]],
+    contrasts: torch.Tensor,
+    target_variance: torch.Tensor,
+    lot: int,
+) -> torch.Tensor:
+    """(pairs,) how much one lot of `lot` games of each pairing would reduce the objective:
+    the sum over `contrasts` (K, agents) of max(variance - target, 0), the variance of a
+    contrast c being c^T covariance c and `target_variance` (K,) in nats squared. A lot's
+    expected information is lot x p (1 - p) at the fitted ratings, p = sigmoid(r_A - r_B);
+    it lowers c^T covariance c by w (c^T covariance d)^2 / (1 + w d^T covariance d), d = e_A -
+    e_B (Sherman-Morrison, as rank_one)."""
+    first = torch.tensor([pair[0] for pair in pairs])
+    second = torch.tensor([pair[1] for pair in pairs])
+    expected = torch.sigmoid(rating[first] - rating[second])
+    weight = lot * expected * (1.0 - expected)
+    projected = contrasts @ covariance  # (K, agents)
+    variance = (projected * contrasts).sum(1)
+    excess = (variance - target_variance).clamp(min=0.0)
+    columns = covariance[:, first] - covariance[:, second]  # (agents, pairs)
+    spread = columns[first, torch.arange(len(pairs))] - columns[second, torch.arange(len(pairs))]
+    along = projected[:, first] - projected[:, second]  # (K, pairs)
+    reduction = along.square() * (weight / (1.0 + weight * spread))
+    after = (variance[:, None] - reduction - target_variance[:, None]).clamp(min=0.0)
+    return (excess[:, None] - after).sum(0)
+
+
+def plan_contrasts(
+    rating: torch.Tensor,
+    covariance: torch.Tensor,
+    pairs: list[tuple[int, int]],
+    contrasts: torch.Tensor,
+    target_variance: float | torch.Tensor,
+    games: int,
+    lot: int = 8,
+) -> tuple[list[int], torch.Tensor]:
+    """Games for each of `pairs`, up to `games` in lots of `lot`: each lot goes to the pairing
+    whose expected information most reduces the objective (lot_gains), the covariance updated
+    by the lot (rank_one) before the next. Stops early when no pairing reduces it. Returns the
+    games per pairing and the covariance after them. `rating` and `covariance` in nats (the
+    anchor's variance zero); `target_variance` one number or one per contrast (infinite: the
+    contrast does not count)."""
+    added = [0] * len(pairs)
+    covariance = covariance.clone()
+    if not pairs or games < lot or len(contrasts) == 0:
+        return added, covariance
+    contrasts = torch.as_tensor(contrasts, dtype=torch.float64)
+    target = torch.as_tensor(target_variance, dtype=torch.float64).expand(len(contrasts))
+    for _ in range(games // lot):
+        gain = lot_gains(rating, covariance, pairs, contrasts, target, lot)
+        best = int(gain.argmax())
+        if float(gain[best]) <= 1e-12:
+            break
+        a, b = pairs[best]
+        expected = float(torch.sigmoid(rating[a] - rating[b]))
+        added[best] += lot
+        covariance = rank_one(covariance, a, b, lot * expected * (1.0 - expected))
+    return added, covariance
+
+
 def plan_pairings(
     rating: torch.Tensor,
     covariance: torch.Tensor,
@@ -140,41 +203,12 @@ def plan_pairings(
     games: int,
     lot: int = 8,
 ) -> list[int]:
-    """Games for each of `pairs`, up to `games` in lots of `lot`: each lot goes to the pairing
-    whose expected information (lot x p (1 - p) at the fitted ratings, p = sigmoid(r_A -
-    r_B)) most reduces the agents' variances in excess of `target_variance` (nats squared):
-    sum over agents of max(variance - target, 0) before less after, the covariance updated
-    by the lot (rank_one) before the next. Stops early when no pairing reduces the excess.
-    `rating` and `covariance` in nats (bradley_terry_fit; the anchor's variance zero);
-    `target_variance` one number or one per agent (infinite: the agent's variance does not
-    count)."""
-    added = [0] * len(pairs)
-    if not pairs or games < lot:
-        return added
-    covariance = covariance.clone()
-    first = torch.tensor([pair[0] for pair in pairs])
-    second = torch.tensor([pair[1] for pair in pairs])
-    expected = torch.sigmoid(rating[first] - rating[second])
-    weight = lot * expected * (1.0 - expected)
+    """plan_contrasts with one contrast per agent (its own rating): each lot to the pairing
+    that most reduces the agents' variances in excess of `target_variance` (one number or one
+    per agent; infinite: the agent's variance does not count)."""
+    contrasts = torch.eye(len(rating), dtype=torch.float64)
     target = torch.as_tensor(target_variance, dtype=torch.float64).expand(len(rating))
-    for _ in range(games // lot):
-        variance = covariance.diagonal()
-        excess = (variance - target).clamp(min=0.0)
-        if float(excess.sum()) <= 0.0:
-            break
-        columns = covariance[:, first] - covariance[:, second]  # (agents, pairs)
-        spread = (
-            columns[first, torch.arange(len(pairs))] - columns[second, torch.arange(len(pairs))]
-        )
-        reduction = columns.square() * (weight / (1.0 + weight * spread))
-        after = (variance[:, None] - reduction - target[:, None]).clamp(min=0.0)
-        gain = (excess[:, None] - after).sum(0)
-        best = int(gain.argmax())
-        if float(gain[best]) <= 1e-12:
-            break
-        added[best] += lot
-        covariance = rank_one(covariance, pairs[best][0], pairs[best][1], float(weight[best]))
-    return added
+    return plan_contrasts(rating, covariance, pairs, contrasts, target, games, lot)[0]
 
 
 def break_even(rows: list[tuple[int, int, float, float]]) -> dict:

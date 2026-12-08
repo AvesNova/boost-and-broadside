@@ -1,0 +1,286 @@
+import json
+import math
+
+import pytest
+
+from lean import game, scripted
+from lean.eval import Evaluator, ScriptedAgent, Store
+from lean.eval.planner import (
+    Agents,
+    ArmTest,
+    Leaderboard,
+    SizePlanner,
+    run_size,
+    size_allowed,
+    store_name,
+)
+from lean.eval.rate import arm_verdict, decision_agent, main
+from lean.eval.rating import ELO_PER_NAT
+from lean.eval.sd_elo import ANCHOR, Pool, canonical
+from lean.eval.store import NetworkAgent
+
+SIZE = 4
+
+
+class Everyone(Agents):
+    """Every agent of the pool is playable (planning tests play nothing)."""
+
+    def __init__(self, pool):
+        super().__init__(None, pool)
+
+    def available(self, identity):
+        return identity in self.pool.kinds
+
+    def agent(self, identity):
+        return identity if identity in self.pool.kinds else None
+
+
+def pool_of(ratings: dict[str, float], games: dict[tuple[str, str], int]) -> Pool:
+    """A pool of SIZE-vs-SIZE games: per pair the games at the expected score of the true
+    ratings (Elo); the anchor is scripted, the rest networks."""
+    counts = {}
+    for (a, b), played in games.items():
+        p = 1.0 / (1.0 + math.exp(-(ratings[a] - ratings[b]) / ELO_PER_NAT))
+        wins = round(played * p)
+        key, flipped = canonical(a, b, SIZE, SIZE)
+        counts[key] = (played - wins, wins, 0) if flipped else (wins, played - wins, 0)
+    kinds = {member: "network" for member in ratings}
+    kinds[ANCHOR] = "scripted"
+    return Pool({}, counts, {}, kinds)
+
+
+def ladder_pool(arm_elo: float, control_elo: float, head_to_head: int, link: int = 4000):
+    """The anchor and a chain of pool agents 1200..2200 (well linked), and the arm and the
+    control each with `head_to_head` games against the chain's nearest members and each
+    other."""
+    ratings = {ANCHOR: 1000.0, "arm": arm_elo, "control": control_elo}
+    chain = [ANCHOR]
+    for level in range(1200, 2400, 200):
+        ratings[f"pool{level}"] = float(level)
+        chain.append(f"pool{level}")
+    games = {(a, b): link for a, b in zip(chain, chain[1:], strict=False)}
+    for target in ("arm", "control"):
+        near = sorted(chain[1:], key=lambda member: abs(ratings[member] - ratings[target]))[:2]
+        for member in near:
+            games[target, member] = head_to_head
+    games["arm", "control"] = head_to_head
+    return pool_of(ratings, games), ratings
+
+
+def planner_for(pool, objective, **options) -> SizePlanner:
+    return SizePlanner(pool, SIZE, objective, Everyone(pool), **options)
+
+
+def test_a_decisive_win_stops_before_the_error_target():
+    """Decisive: the 99% interval excludes 0 (no margin beyond it), the error still above 50."""
+    pool, _ = ladder_pool(1600.0 + 240.0, 1600.0, head_to_head=12)
+    planner = planner_for(pool, ArmTest(["arm"], ["control"]))
+    value, error = planner.objective.gap(planner.state)
+    assert error > 50.0 and 2.5758 * error < value < 2.5758 * error + 50.0
+    assert planner.stop_reason() == "decisive"
+    assert ArmTest.verdict(value, error) == "win"
+    assert ArmTest.verdict(-value, error) == "loss"
+
+
+def test_the_averaged_weights_decide_and_only_their_gap_is_planned():
+    pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    pool.kinds["arm_live"] = pool.kinds["control_live"] = "network"
+    test = ArmTest(["arm_live", "arm"], ["control_live", "control"], decision=("arm", "control"))
+    planner = planner_for(pool, test)
+    assert planner.objective.gap(planner.state) == planner.state.result.gap("arm", "control")
+    contrasts, target = test.terms(planner.state)
+    assert contrasts.shape[0] == 1 == len(target)  # the decision gap only, no link terms
+    _, ranking = planner.roster()
+    assert set(ranking) == {"arm", "control"}
+    ids = ["id-live", "id-ema"]
+    objects = [_Named("id-live", "live"), _Named("id-ema", "ema")]
+    assert decision_agent(ids, objects) == "id-ema"
+    assert decision_agent(["id-live"], objects[:1]) == "id-live"
+
+
+class _Named(NetworkAgent):
+    """A network agent with a given id (no checkpoint file)."""
+
+    def __init__(self, identity, weights):
+        super().__init__("none", weights)
+        object.__setattr__(self, "given", identity)
+
+    @property
+    def id(self):
+        return self.given
+
+
+def test_a_level_gap_runs_to_the_error_target():
+    pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=12)
+    planner = planner_for(pool, ArmTest(["arm"], ["control"]))
+    value, error = planner.objective.gap(planner.state)
+    assert error > 50.0 and planner.stop_reason() is None
+    # The plan puts the games on the gap: its expected error falls.
+    roster, _ = planner.roster()
+    plan = planner.plan(2048, roster)
+    assert plan.games and all(a != b for a, b, _ in plan.games)
+    assert {pair for pair in plan.pairings} & {("arm", "control"), ("control", "arm")}
+    planner.take(plan)
+    contrasts, _ = planner.objective.terms(planner.state)
+    covariance = planner.state.with_pending(planner.pending)
+    after = float(contrasts[0] @ covariance @ contrasts[0]) ** 0.5 * ELO_PER_NAT
+    assert after < error
+    # Enough head-to-head games bring the error within 50 with the gap level.
+    pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=4000)
+    planner = planner_for(pool, ArmTest(["arm"], ["control"]))
+    value, error = planner.objective.gap(planner.state)
+    assert error <= 50.0 and planner.stop_reason() == "precision"
+    assert ArmTest.verdict(value, error) == "level"
+
+
+def test_the_cap_stops_a_size_whose_objective_is_not_met():
+    pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=12)
+    planner = planner_for(pool, ArmTest(["arm"], ["control"]), budget=64)
+    roster, _ = planner.roster()
+    plan = planner.plan(4096, roster)
+    assert len(plan.games) == 64  # never past the cap
+    planner.take(plan)
+    assert planner.stop_reason() == "cap"
+    assert planner.plan(4096, roster).games == []
+
+
+def test_opponents_are_the_nearest_rated_and_the_anchor_stays_in_the_roster():
+    pool, ratings = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    planner = planner_for(pool, Leaderboard(["arm"]), roster_limit=3)
+    ranked = planner.opponents("arm")
+    own = planner.state.elo("arm")
+    best = [opponent.agent for opponent in ranked[:2]]
+    nearest = sorted(
+        (member for member in planner.state.placed if member != "arm"),
+        key=lambda member: abs(planner.state.elo(member) - own),
+    )[:3]
+    assert set(best) <= set(nearest)
+    assert all(opponent.gain >= ranked[-1].gain for opponent in ranked)
+    roster, _ = planner.roster()
+    assert ANCHOR in roster and "arm" in roster
+    assert sum(planner.agents.network(member) for member in roster) <= 3
+    # The anchor is a candidate like any member (it ranks by its information).
+    assert ANCHOR in [opponent.agent for opponent in ranked]
+
+
+def test_an_unplaced_agent_is_seeded_against_the_anchor_and_a_spread_of_levels():
+    pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    pool.kinds["new"] = "network"
+    planner = planner_for(pool, ArmTest(["new"], ["control"]))
+    assert "new" not in planner.state.placed and planner.objective.gap(planner.state) is None
+    seeds = [opponent.agent for opponent in planner.opponents("new")]
+    assert seeds[0] == ANCHOR and len(seeds) >= 3
+    elos = [planner.state.elo(member) for member in seeds[1:]]
+    assert max(elos) - min(elos) > 500.0  # a spread, not one level
+    roster, _ = planner.roster()
+    plan = planner.plan(512, roster)
+    seeded = {(a, b) for (a, b), cell in plan.pairings.items() if cell["purpose"] == "seeding"}
+    assert ("new", ANCHOR) in seeded
+    assert all(size_allowed(SIZE, SIZE, placed=False) for _ in seeded)
+
+
+def test_the_arm_verdict():
+    assert arm_verdict(
+        {64: ("win", 120.0), 1: ("level", 5.0), 4: ("win", 50.0), 16: ("level", 9.0)}
+    ) == dict(verdict="winner", missing=[], close=False)
+    lost_small = arm_verdict(
+        {64: ("win", 120.0), 1: ("loss", -80.0), 4: ("win", 1.0), 16: ("win", 9.0)}
+    )
+    assert lost_small["verdict"] == "not a winner"
+    level = arm_verdict({64: ("level", 20.0), 1: ("win", 9.0), 4: ("win", 1.0), 16: ("win", 9.0)})
+    assert level["verdict"] == "not a winner" and level["close"]
+    behind = arm_verdict(
+        {64: ("win", 90.0), 1: ("level", -30.0), 4: ("win", 1.0), 16: ("win", 9.0)}
+    )
+    assert behind["verdict"] == "winner" and behind["close"]
+    missing = arm_verdict({64: ("win", 90.0), 1: ("level", -30.0)})
+    assert missing["verdict"] == "incomplete" and missing["missing"] == [4, 16]
+
+
+def test_store_rule():
+    assert store_name(4, 4) == "store-4v4.sqlite"
+    assert store_name(64, 64) == "store-64v64.sqlite"
+    assert store_name(4, 8) == "store-sd-elo.sqlite"
+    assert size_allowed(8, 7, placed=False) and not size_allowed(8, 6, placed=False)
+    assert size_allowed(8, 2, placed=True)
+
+
+GAME = game.GameConfig(clock_ticks=20)  # short games
+
+
+def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
+    """End to end on the CPU with scripted agents: the control is new to the pool (seeded),
+    the games go to store-1v1.sqlite, the in-memory pool matches a fresh read."""
+    yardstick = ScriptedAgent.of()
+    arm = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
+    control = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.3))
+    store = Store(tmp_path / "store-1v1.sqlite")
+    for agent in (yardstick, arm, control):
+        store.add_agent(agent)
+    conditions = store.add_conditions(GAME, (1, 1))
+    store.add_games(arm.id, yardstick.id, conditions, [0, 1] * 8, [0, 1] * 8, [10] * 16)
+    store.connection.close()
+    pool = Pool.read(tmp_path, GAME)
+    planner = SizePlanner(
+        pool, 1, ArmTest([arm.id], [control.id], target_elo=50.0),
+        Agents(tmp_path, pool, [control]), lot=4, budget=48,
+    )  # fmt: skip
+    assert control.id not in planner.state.placed
+    store = Store(tmp_path / store_name(1, 1))
+    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
+    run = run_size(planner, evaluator, envs=8, log=lambda line: None)
+    assert run.played > 0 and planner.spent <= 48
+    assert run.reason in ("cap", "decisive", "precision", "nothing_to_plan")
+    assert store.total_games() == 16 + run.played
+    store.connection.close()
+    assert Pool.read(tmp_path, GAME).counts == planner.pool.counts
+    assert not planner.pending
+
+
+def test_dry_run_plans_and_writes_nothing(tmp_path, capsys):
+    from lean import model
+    from lean.game import GameConfig
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    paths = []
+    for index in range(3):
+        policy = model.Policy(model.ModelConfig())
+        path = tmp_path / f"net{index}.pt"
+        save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+        paths.append(str(path))
+    arm, control, other = (NetworkAgent(path, "ema") for path in paths)
+    store = Store(tmp_path / "store-4v4.sqlite")
+    for agent in (ScriptedAgent.of(), arm, control, other):
+        store.add_agent(agent)
+    conditions = store.add_conditions(GameConfig(), (SIZE, SIZE))
+    for a, b, wins in ((other, ScriptedAgent.of(), 30), (arm, other, 20), (control, other, 16)):
+        results = [0] * wins + [1] * (40 - wins)
+        store.add_games(a.id, b.id, conditions, [i % 2 for i in range(40)], results, results)
+    store.connection.close()
+    before = (tmp_path / "store-4v4.sqlite").read_bytes()
+    out = tmp_path / "report"
+    main([
+        str(tmp_path), "--arm", f"net:{paths[0]}", "--control", f"net:{paths[1]}",
+        "--sizes", "4", "--dry-run", "--out", str(out),
+    ])  # fmt: skip
+    printed = capsys.readouterr().out
+    assert "roster:" in printed and "first call:" in printed and "opponents of" in printed
+    assert (tmp_path / "store-4v4.sqlite").read_bytes() == before
+    assert not (tmp_path / "leaderboard").exists()
+    report = json.loads((out / "report.json").read_text())
+    assert report["dry_run"] and report["sizes"][0]["played"] == 0
+    assert report["arm"]["verdict"] == "incomplete"
+
+
+def test_rate_needs_an_arm_and_a_control_together(tmp_path):
+    with pytest.raises(SystemExit):
+        main([str(tmp_path), "--arm", "yardstick"])
+
+
+def test_every_member_mode_plans_within_its_roster():
+    pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    planner = planner_for(pool, Leaderboard(target_elo=10.0), roster_limit=4)
+    roster, _ = planner.roster()
+    assert ANCHOR in roster and sum(planner.agents.network(m) for m in roster) <= 4
+    plan = planner.plan(256, roster)
+    assert plan.games and all({a, b} <= set(roster) for a, b, _ in plan.games)

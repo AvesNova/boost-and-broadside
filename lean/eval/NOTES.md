@@ -18,6 +18,7 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval ratio STORE net:DIR/rl.pt yardstick
     python -m lean.eval leaderboard POOL_DIR [--sizes 1 4 16 64] [--out DIR]
     python -m lean.eval gap POOL_DIR net:DIR/rl.pt:live net:OTHER/rl.pt --size 64
+    python -m lean.eval rate POOL_DIR --arm net:A.pt:ema,live --control net:B.pt:ema,live
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
 `net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
@@ -60,6 +61,96 @@ with its standard error, 95% interval and the fit id, which matches the table's 
 was added since. Agents: `net:CHECKPOINT[:live|ema|uniform]` (resolved to the store id from
 the file's hash), `yardstick`, `random` or an id. On the 1.03M-game pool the four sizes fit
 in about 3 s together.
+
+## Rating jobs: the planner and `rate`
+
+`python -m lean.eval rate POOL_DIR ...` replaces `data/ratings/rate.sh` and its fixed rungs.
+Every size's games come from one planner (`planner.py`) that reads the whole pool:
+
+    python -m lean.eval rate POOL_DIR --arm net:ARM.pt:ema,live --control net:CONTROL.pt:ema,live \
+        [--sizes 1 4 16 64] [--target-elo 50] [--budget 64=2500 ...] [--envs N] [--roster 8] \
+        [--out DIR] [--dry-run]
+    python -m lean.eval rate POOL_DIR net:DIR/rl.pt:live,ema [--sizes 1 4 16 64]
+    python -m lean.eval rate POOL_DIR --all --sizes 4
+
+The planner, per size and runner call: the bucket is the size (n-vs-n games only); the roster
+is the agents being rated, the anchor (the yardstick, always in) and each rated agent's most
+informative pool opponents in turn, up to `--roster` networks (default 8; scripted and random
+agents need no load); the games are lots of 8 (sides alternating), each to the pairing whose
+expected Fisher information (lot x p (1 - p) at the fitted ratings) most reduces the objective,
+the covariance updated after each lot (rank one, `rating.plan_contrasts`, of which the
+ladder's `plan_pairings` is the one-contrast-per-member case) with the games scheduled but not
+finished counted as expected information. Finished games go to the size's store after every
+segment and into the in-memory pool; when the waiting games run low (a quarter of the
+environments) the size is refitted from the whole pool (`leaderboard.fit_size`, the same fit
+the leaderboards publish, about 0.01 s per size on the 1.03M-game pool), the stop rule is
+checked and the next lots planned. A call stops scheduling and drains when the objective is
+met, the cap is spent, or (after a call's width of games) the best pairing inside its roster
+gains less than half the best in the pool; then the next call takes a fresh roster.
+
+Opponents: for each agent being rated, every agent the size's fit rates (and that can be
+played: a stored checkpoint path that exists and still hashes to its id, a stored scripted
+agent, the random agent) is a candidate, ranked by the objective's gain from one lot against
+it under the current fit. Near-rated agents carry the most information per game, so the top
+of the list is in practice the 2-3 nearest-rated agents above and below. The anchor is always
+in the roster, so every rating stays tied to it. An agent the fit has not placed (no games at
+the size, or unratable) is seeded against the anchor and the agents nearest to
+`SEEDING_LEVELS` (4) ratings spread evenly over the rated range, two lots waiting per
+pairing at most, until a refit places it. Games involving an unplaced agent keep the larger
+side at most `SEEDING_RATIO` times the smaller (`planner.size_allowed`; always true for the
+equal sizes played here).
+
+Objectives (the only per-use piece): `ArmTest` (the variance of the decision gap above the
+target, nothing else: games that only improve a rating's link to the yardstick are not part of
+it; the yardstick stays in the roster by rule and seeding still uses it) and
+`Leaderboard` (each named member's, or with `--all` every member's, variance above the target).
+When the expected information already reaches the targets, free slots go by the reduction of
+the objective's total variance. Caps (`--budget SIZE=GAMES`, new games scheduled; stored
+games count towards the objective, not the cap): 6,000 at 1v1 and 4v4, 3,000 at 16v16, 2,500
+at 64v64. Environments: 2,048 below 16v16, 1,024 below 32v32, 512 from there (`--envs`
+sets all sizes). The live and averaged weights of one checkpoint are two agents.
+
+The arm test: `--arm` and `--control` take one agent or several (both weights of a checkpoint
+typically). The decision gap is ema(arm) - ema(control), as the averaged agent is the product
+(one weights kind given for a side: that one), with its standard error from the fit's
+covariance (correlated errors cancel). Live - live (arm[i] - control[i] by position) and the
+mean of each side are reported alongside and do not decide; the live agents are loaded and
+seeded, and the roster's opponents are ranked for the decision pair. After every refill a
+size stops when the decision gap's 99% interval (2.58 standard errors) excludes 0
+(`decisive`: |gap| > 2.58 SE) or its standard error is within the target (`precision`), or
+the cap is spent (`cap`). These are the author's and coordinator's clarifications of the
+Decided rule (2026-12-09). Verdict per size: `win` (interval above 0),
+`loss` (below) or `level` (covers 0). Arm verdict: a winner wins at 64v64 and loses at none
+of 1v1, 4v4 and 16v16; it is flagged a close call when 64v64 is level or a winner is level
+and behind at a guard size, to be settled by a second seed rather than more games.
+The report (`--out DIR`: `report.json`, `report.txt`): per size the fit id and status, the
+gap +- SE, the 99% interval, the verdict, games played, the stop reason, runner calls, and
+each rated agent's rating; the arm verdict; the combined fit id (the leaderboard stamp's
+formula). At the end the leaderboards of every size are published again
+(`POOL_DIR/leaderboard`, or `--leaderboard DIR`).
+
+Store rule: equal-size games go to `store-NvN.sqlite` in the pool directory (created when
+missing), others to `store-sd-elo.sqlite` (`planner.store_name`); every file is read together
+as the pool.
+
+`--dry-run` reads the pool read-only, fits each size and prints, without playing or writing:
+the gap and whether the stop rule is already met, each rated agent's ranked opponents (rating,
+difference, expected score, gain in Elo squared per lot, whether in the roster), the roster
+and the first call's planned games per pairing with their expected information, and the gap's
+expected error after them.
+
+The queue's replacement for `rate.sh OUT "1 4 16 64" net:ARM:ema,live net:CONTROL:ema,live`
+(from the v2 checkout, under the GPU lock, in bnb.slice):
+
+    mkdir -p ../data/ratings/OUT
+    .venv/bin/python -m lean.eval rate ../data/ratings \
+        --arm net:$RUNS/ARM/checkpoints/rl_X.pt:ema,live \
+        --control net:$RUNS/CONTROL/checkpoints/rl_X.pt:ema,live \
+        --sizes 1 4 16 64 --out ../data/ratings/OUT > ../data/ratings/OUT/rate.log 2>&1
+
+`TARGET` becomes `--target-elo`, `BUDGET_N` becomes `--budget N=GAMES`, `ENVS_LARGE` becomes
+`--envs` (for all the sizes of the call). A single agent's ratings (rate.sh with one agent):
+`rate ../data/ratings net:DIR/rl.pt:ema,live --sizes 1 4 16 64 --out ../data/ratings/OUT`.
 
 ## Full-store SD-Elo
 
@@ -235,6 +326,10 @@ games reach the pool.
 - `matches.py`: v1's crossover walk (`walk`, `crossover`, `evaluator_round`), every network size
   at once in rounds; a draw is half a win (the walk compares the score, wins plus half the
   draws, with one half).
+- `planner.py`: the shared planner (`SizePlanner`: roster, opponents, seeding, lots by
+  expected information, refit and stop at each refill; `ArmTest`, `Leaderboard`; `run_size`,
+  `play_call`; `store_name`). `rate.py`: the `rate` command, its report and the arm verdict.
+  See "Rating jobs: the planner and `rate`".
 - `leaderboard.py`: per-size Elo from the pool (`fit_size`, `SizeFit` with `rating` and `gap`),
   the published tables (`publish`, `stamp`) and the `leaderboard` and `gap` commands. See "The
   pool and per-size Elo".
@@ -377,7 +472,9 @@ after the 6,144 call in the same process). Per size, network cost grows about as
 
 ## Tests
 
-`lean/eval/tests`: the pool reader (versions, scripted agents), the per-size fit (anchor, a
+`lean/eval/tests`: the planner (the arm test's stop rule: decisive, precision, cap; nearest-rated
+opponents and the anchor in the roster; seeding; the arm verdict; the store rule; a CPU run
+into the size's store; the dry run writes nothing), the pool reader (versions, scripted agents), the per-size fit (anchor, a
 known gap, draws, unratable members), the leaderboard stamp and the gap command; the rolling queue, the drain, store reuse and identity, Bradley-Terry and
 allocation, the crossover walk; many networks and scripted agents in one queue, each seat
 getting its own network's step (the routing), one call per job and ship bucket, unequal
