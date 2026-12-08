@@ -16,6 +16,7 @@ wandb/
 *.pt
 *.log
 /tmp/
+/.tmp/
 
 # The documentation site, built by `mkdocs build`
 site/
