@@ -6,10 +6,11 @@ whole pool, with pool opponents, the arm test and the per-size leaderboard objec
     python -m lean.eval rate POOL --all --sizes 4
 
 Per size, games go to `POOL/store-NvN.sqlite` and every refill refits the size from the whole
-pool. The arm test stops a size when the gap arm - control is decided (its 99% interval clear
-of 0 by more than the target) or measured (its standard error within the target), or the cap
-is spent; the arm wins when it wins at 64v64 and loses at none of 1v1, 4v4 and 16v16. The
-leaderboards are published again at the end (lean.eval.leaderboard).
+pool. The arm test decides on the averaged weights, ema(arm) - ema(control) (live - live is
+reported alongside), and stops a size when that gap is decided (its 99% interval excludes 0)
+or measured (its standard error within the target), or the cap is spent;
+the arm wins when it wins at 64v64 and loses at none of 1v1, 4v4 and 16v16. The leaderboards
+are published again at the end (lean.eval.leaderboard).
 """
 
 from __future__ import annotations
@@ -59,6 +60,15 @@ def agents_of(text: str) -> list:
     if text == "random":
         return [RandomAgent()]
     return [text]
+
+
+def decision_agent(ids: list[str], objects: list) -> str:
+    """The agent of one side that decides the arm test: its averaged (ema) network weights,
+    else (one weights kind given) the side's first agent."""
+    for agent in objects:
+        if isinstance(agent, NetworkAgent) and agent.weights == "ema" and agent.id in ids:
+            return agent.id
+    return ids[0]
 
 
 def identities(texts) -> tuple[list[str], list]:
@@ -121,8 +131,9 @@ def size_entry(planner: SizePlanner, run=None) -> dict:
     if isinstance(objective, ArmTest):
         gap = objective.gap(state)
         entry.update(
-            gap=None, error=None, ci99=None, verdict=None, pairs=objective.pair_gaps(state)
-        )
+            decision=" - ".join(objective.decision), gap=None, error=None, ci99=None,
+            verdict=None, pairs=objective.pair_gaps(state),
+        )  # fmt: skip
         if gap is not None:
             value, error = gap
             entry.update(
@@ -150,7 +161,8 @@ def describe(planner: SizePlanner, envs: int, show: int = 6) -> list[str]:
     if "gap" in entry and entry["gap"] is not None:
         low, high = entry["ci99"]
         lines.append(
-            f"  gap arm - control now: {entry['gap']:+.1f} +- {entry['error']:.1f} Elo "
+            f"  decision gap {entry['decision']} now: {entry['gap']:+.1f} +- "
+            f"{entry['error']:.1f} Elo "
             f"(99% {low:+.1f} .. {high:+.1f}), {entry['verdict']}; stop now: {entry['stop']}"
         )
         for pair in entry["pairs"]:
@@ -239,7 +251,8 @@ def text_report(report: dict) -> str:
         if entry.get("gap") is not None:
             low, high = entry["ci99"]
             lines.append(
-                f"  gap {entry['gap']:+.1f} +- {entry['error']:.1f} Elo (99% {low:+.1f} .. "
+                f"  decision gap {entry['decision']}: {entry['gap']:+.1f} +- "
+                f"{entry['error']:.1f} Elo (99% {low:+.1f} .. "
                 f"{high:+.1f}): {entry['verdict']}"
             )
             for pair in entry["pairs"]:
@@ -331,6 +344,7 @@ def rate(
     )
     if isinstance(objective, ArmTest):
         report["arm_agents"] = list(objective.arm)
+        report["decision"] = list(objective.decision)
         report["control_agents"] = list(objective.control)
         report["target_elo"] = objective.target_elo
         report["arm"] = arm_verdict(
@@ -378,7 +392,11 @@ def main(argv=None) -> None:
         if arguments.arm is not None:
             arm, arm_objects = identities(arguments.arm)
             control, control_objects = identities(arguments.control)
-            objective = ArmTest(arm, control, arguments.target_elo)
+            decision = (
+                decision_agent(arm, arm_objects),
+                decision_agent(control, control_objects),
+            )
+            objective = ArmTest(arm, control, arguments.target_elo, decision)
             extra = arm_objects + control_objects
         else:
             members, extra = identities(arguments.agents)

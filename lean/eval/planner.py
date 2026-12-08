@@ -18,8 +18,8 @@ current fit (near-rated agents carry the most information per game). An agent th
 not placed (no games, or unratable) is seeded against the anchor and agents at a spread of
 rating levels until it is placed.
 
-The objective is the only per-use piece: `ArmTest` (the gap arm - control and each side's
-link to the anchor) and `Leaderboard` (every member's standard error).
+The objective is the only per-use piece: `ArmTest` (the variance of the decision gap
+ema(arm) - ema(control)) and `Leaderboard` (every member's standard error).
 """
 
 from __future__ import annotations
@@ -221,17 +221,22 @@ class State:
 
 
 class ArmTest:
-    """The arm test at one size: the gap = mean rating of `arm` - mean rating of `control`
-    (one agent each, or several such as both weights of a checkpoint), with its standard error
-    from the fit's covariance. Planning reduces the gap's variance above `target_elo` squared
-    plus each side's rating variance above it (their link to the anchor). Stop when the gap's
-    99% interval is clear of 0 by more than `target_elo` (decisive) or its standard error is
-    within `target_elo` (precision)."""
+    """The arm test at one size. The decision gap is `decision` = (arm agent, control agent)
+    (the averaged weights of each, as the averaged agent is the product; default the first
+    of each list): its rating difference with the standard error from the fit's covariance.
+    The other agents (`arm`, `control`: e.g. the live weights too) are played, seeded and
+    reported (arm[i] - control[i], and the means) but do not decide. Planning reduces the
+    decision gap's variance above `target_elo` squared, nothing else. A size stops when the
+    gap's 99% interval excludes 0 (decisive) or its standard error is within `target_elo`
+    (precision)."""
 
-    def __init__(self, arm, control, target_elo: float = TARGET_ELO):
+    def __init__(self, arm, control, target_elo: float = TARGET_ELO, decision=None):
         self.arm, self.control = tuple(arm), tuple(control)
         if not self.arm or not self.control or set(self.arm) & set(self.control):
             raise ValueError("the arm and the control need one agent each at least, none shared")
+        self.decision = tuple(decision) if decision else (self.arm[0], self.control[0])
+        if self.decision[0] not in self.arm or self.decision[1] not in self.control:
+            raise ValueError("the decision pair is one arm agent and one control agent")
         self.target_elo = target_elo
 
     @property
@@ -239,58 +244,59 @@ class ArmTest:
         """The agents being rated, placed or not."""
         return self.arm + self.control
 
+    @property
+    def ranked(self) -> tuple[str, ...]:
+        """The agents whose opponents fill the roster: the decision pair."""
+        return self.decision
+
     def targets(self, state: State) -> tuple[str, ...]:
         return self.named
 
-    def row(self, state: State) -> np.ndarray:
-        design = state.result.fit.design
-        row = np.zeros(design.width)
-        for group, sign in ((self.arm, 1.0), (self.control, -1.0)):
-            for member in group:
-                row += sign * design.ratings(member, [0.0])[0] / len(group)
-        return row
-
     def gap(self, state: State) -> tuple[float, float] | None:
-        """(gap, standard error) in Elo, or None while a side is unplaced."""
-        if not state.result.usable or not set(self.targets(state)) <= state.placed:
+        """The decision gap and its standard error in Elo, or None while a side is unplaced."""
+        if not state.result.usable or not set(self.decision) <= state.placed:
             return None
-        value, error = state.result.fit.contrast(self.row(state))
-        return ELO_PER_NAT * value, ELO_PER_NAT * error
+        return state.result.gap(*self.decision)
 
     def pair_gaps(self, state: State) -> list[dict]:
         """Arm[i] - control[i] for each position both lists have (e.g. ema - ema, live -
-        live), for the report."""
+        live) and, with several agents a side, the mean of the arm's minus the control's; for
+        the report."""
         gaps = []
+        if not state.result.usable:
+            return gaps
         for a, b in zip(self.arm, self.control, strict=False):
-            if state.result.usable and {a, b} <= state.placed:
+            if {a, b} <= state.placed:
                 value, error = state.result.gap(a, b)
                 gaps.append(dict(arm=a, control=b, gap=value, error=error))
+        if (len(self.arm) > 1 or len(self.control) > 1) and set(self.named) <= state.placed:
+            design = state.result.fit.design
+            row = np.zeros(design.width)
+            for group, sign in ((self.arm, 1.0), (self.control, -1.0)):
+                for member in group:
+                    row += sign * design.ratings(member, [0.0])[0] / len(group)
+            value, error = state.result.fit.contrast(row)
+            gaps.append(
+                dict(arm="mean", control="mean", gap=ELO_PER_NAT * value, error=ELO_PER_NAT * error)
+            )
         return gaps
 
     def terms(self, state: State) -> tuple[torch.Tensor, torch.Tensor]:
         index, count = state.index, len(state.members)
         target = (self.target_elo / ELO_PER_NAT) ** 2
-        rows = []
-        if set(self.targets(state)) <= state.placed:
-            row = torch.zeros(count, dtype=torch.float64)
-            for group, sign in ((self.arm, 1.0), (self.control, -1.0)):
-                for member in group:
-                    row[index[member]] += sign / len(group)
-            rows.append(row)
-        for member in self.targets(state):
-            if member in state.placed:
-                row = torch.zeros(count, dtype=torch.float64)
-                row[index[member]] = 1.0
-                rows.append(row)
-        contrasts = torch.stack(rows) if rows else torch.zeros(0, count, dtype=torch.float64)
-        return contrasts, torch.full((len(rows),), target, dtype=torch.float64)
+        if not set(self.decision) <= state.placed:
+            return torch.zeros(0, count, dtype=torch.float64), torch.zeros(0, dtype=torch.float64)
+        row = torch.zeros(1, count, dtype=torch.float64)
+        row[0, index[self.decision[0]]] = 1.0
+        row[0, index[self.decision[1]]] = -1.0
+        return row, torch.full((1,), target, dtype=torch.float64)
 
     def stop(self, state: State) -> str | None:
         gap = self.gap(state)
         if gap is None:
             return None
         value, error = gap
-        if abs(value) - Z99 * error > self.target_elo:
+        if abs(value) > Z99 * error:
             return "decisive"
         if error <= self.target_elo:
             return "precision"
@@ -318,6 +324,11 @@ class Leaderboard:
     def named(self) -> tuple[str, ...]:
         """The agents being rated, placed or not (none named: every member)."""
         return self.members or ()
+
+    @property
+    def ranked(self) -> tuple[str, ...]:
+        """The agents whose opponents fill the roster."""
+        return self.named
 
     def targets(self, state: State) -> tuple[str, ...]:
         if self.members is not None:
@@ -489,9 +500,10 @@ class SizePlanner:
         ]
 
     def roster(self) -> tuple[list[str], dict[str, list[Opponent]]]:
-        """The agents of the next call and each named agent's ranked opponents. Named agents
-        (those the objective rates by name) and the anchor first, then each named agent's
-        best opponents in turn (round robin) until `roster_limit` networks; scripted and
+        """The agents of the next call and the ranked opponents of the objective's `ranked`
+        agents. Named agents (those the objective rates by name) and the anchor first, then
+        each ranked agent's best opponents in turn (round robin) until `roster_limit`
+        networks; scripted and
         random opponents take no place. With no agent named (every member is rated), pairings
         are taken by their gain, both sides joining, until the limit."""
         named = self.objective.named
@@ -512,11 +524,11 @@ class SizePlanner:
             networks += cost
             return True
 
-        ranking = {target: self.opponents(target) for target in named}
+        ranking = {target: self.opponents(target) for target in self.objective.ranked}
         if named:
             queues = {target: list(ranked) for target, ranked in ranking.items()}
             while networks < self.roster_limit and any(queues.values()):
-                for target in named:
+                for target in queues:
                     while queues[target]:
                         member = queues[target].pop(0).agent
                         if member not in chosen and join(member):

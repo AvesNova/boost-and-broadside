@@ -100,8 +100,9 @@ pairing at most, until a refit places it. Games involving an unplaced agent keep
 side at most `SEEDING_RATIO` times the smaller (`planner.size_allowed`; always true for the
 equal sizes played here).
 
-Objectives (the only per-use piece): `ArmTest` (the variance of the gap arm - control above
-the target, plus each side's rating variance above it: its link to the anchor) and
+Objectives (the only per-use piece): `ArmTest` (the variance of the decision gap above the
+target, nothing else: games that only improve a rating's link to the yardstick are not part of
+it; the yardstick stays in the roster by rule and seeding still uses it) and
 `Leaderboard` (each named member's, or with `--all` every member's, variance above the target).
 When the expected information already reaches the targets, free slots go by the reduction of
 the objective's total variance. Caps (`--budget SIZE=GAMES`, new games scheduled; stored
@@ -110,12 +111,15 @@ at 64v64. Environments: 2,048 below 16v16, 1,024 below 32v32, 512 from there (`-
 sets all sizes). The live and averaged weights of one checkpoint are two agents.
 
 The arm test: `--arm` and `--control` take one agent or several (both weights of a checkpoint
-typically); the gap is the mean rating of the arm's agents minus the control's, with its
-standard error from the fit's covariance (correlated errors cancel); the report also gives
-arm[i] - control[i] for each position (ema - ema, live - live). After every refill a size
-stops when the gap's 99% interval (2.58 standard errors) is clear of 0 by more than the
-target (`decisive`: |gap| - 2.58 SE > 50) or its standard error is within the target
-(`precision`), or the cap is spent (`cap`). Verdict per size: `win` (interval above 0),
+typically). The decision gap is ema(arm) - ema(control), as the averaged agent is the product
+(one weights kind given for a side: that one), with its standard error from the fit's
+covariance (correlated errors cancel). Live - live (arm[i] - control[i] by position) and the
+mean of each side are reported alongside and do not decide; the live agents are loaded and
+seeded, and the roster's opponents are ranked for the decision pair. After every refill a
+size stops when the decision gap's 99% interval (2.58 standard errors) excludes 0
+(`decisive`: |gap| > 2.58 SE) or its standard error is within the target (`precision`), or
+the cap is spent (`cap`). These are the author's and coordinator's clarifications of the
+Decided rule (2026-12-09). Verdict per size: `win` (interval above 0),
 `loss` (below) or `level` (covers 0). Arm verdict: a winner wins at 64v64 and loses at none
 of 1v1, 4v4 and 16v16; it is flagged a close call when 64v64 is level or a winner is level
 and behind at a guard size, to be settled by a second seed rather than more games.

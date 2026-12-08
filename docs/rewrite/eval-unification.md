@@ -99,7 +99,7 @@ same steps for every use; only the objective differs.
 
 | Use | Objective | Stop |
 |---|---|---|
-| Arm test | variance of the gap arm - control at each test size, plus the arm's link to the anchor | the sequential rule below, or the cap |
+| Arm test | variance of the decision gap ema(arm) - ema(control) at each test size (only) | the sequential rule below, or the cap |
 | Per-size leaderboard | every member's standard error above the target | all within 50, or the cap |
 | Crossover | variance of the crossover log-ratio at scale S | its interval within the target, or the cap |
 | SD-Elo collection | the current collector's objectives (coverage share, crossover bands, forecast follow-ups) | continuous (filler) |
@@ -121,10 +121,15 @@ weights of one checkpoint are two agents.
 Per test size (1, 4, 16, 64), from one full fit after every refill:
 
 - **Gap** = arm - control at that size, with its standard error from the fit's covariance
-  (correlated errors of the two ratings cancel).
+  (correlated errors of the two ratings cancel). Clarified 2026-12-09 (author/coordinator):
+  the decision gap is ema(arm) - ema(control), the averaged agent being the product (one
+  weights kind given: that one); live - live is reported alongside and does not decide. The
+  arm objective is the decision gap's variance only; the yardstick stays in the roster by
+  rule and seeding uses it.
 - **Early stop (Decided)**: stop playing a size when the gap's 99% interval (about 2.6
-  standard errors) is clear of 0 by more than the target (a decisive win or loss: "lost by a
-  lot" is enough) or when the gap's standard error reaches 50. The gap is checked after every
+  standard errors) is clear of 0 (a decisive win or loss: "lost by a lot" is enough), i.e.
+  |gap| > 2.58 SE with no further margin (clarified 2026-12-09), or when the gap's standard
+  error reaches 50. The gap is checked after every
   refill, so a 95% bound would call false wins and losses well over 5% of the time; 99% keeps
   the overall rate near 5%. A sequential probability ratio test was considered: it answers a
   two-way question (gap 0 or delta), where this needs win, loss or level plus an estimate.
@@ -227,8 +232,8 @@ B22DR22D at 16v16 has errors over 120 Elo despite 400-700 games.
 2. **Decided**: the scripted yardstick at 1000 is the anchor for everything (per-size Elo and
    SD-Elo; scripted agents enter the SD-Elo fit).
 3. **Decided**: early stop when the gap's 99% interval (about 2.6 standard errors) is clear of
-   0 by more than the target, checked after every refill, or when the gap's standard error
-   reaches 50.
+   0, checked after every refill, or when the gap's standard error reaches 50 (clarified
+   2026-12-09: no margin beyond clearing 0; the gap is ema(arm) - ema(control)).
 4. **Decided**: winner = wins at 64v64 and does not lose at 1v1, 4v4 or 16v16; a second seed
    settles close calls.
 5. **Decided**: crossover at S = 4, 16 and 64 (S = 1 cannot hold a ratio: N, M >= 1 and

@@ -14,7 +14,7 @@ from lean.eval.planner import (
     size_allowed,
     store_name,
 )
-from lean.eval.rate import arm_verdict, main
+from lean.eval.rate import arm_verdict, decision_agent, main
 from lean.eval.rating import ELO_PER_NAT
 from lean.eval.sd_elo import ANCHOR, Pool, canonical
 from lean.eval.store import NetworkAgent
@@ -72,13 +72,42 @@ def planner_for(pool, objective, **options) -> SizePlanner:
 
 
 def test_a_decisive_win_stops_before_the_error_target():
-    pool, _ = ladder_pool(1900.0, 1400.0, head_to_head=40)
+    """Decisive: the 99% interval excludes 0 (no margin beyond it), the error still above 50."""
+    pool, _ = ladder_pool(1600.0 + 240.0, 1600.0, head_to_head=12)
     planner = planner_for(pool, ArmTest(["arm"], ["control"]))
     value, error = planner.objective.gap(planner.state)
-    assert error > 50.0 and value - 2.5758 * error > 50.0
+    assert error > 50.0 and 2.5758 * error < value < 2.5758 * error + 50.0
     assert planner.stop_reason() == "decisive"
     assert ArmTest.verdict(value, error) == "win"
     assert ArmTest.verdict(-value, error) == "loss"
+
+
+def test_the_averaged_weights_decide_and_only_their_gap_is_planned():
+    pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    pool.kinds["arm_live"] = pool.kinds["control_live"] = "network"
+    test = ArmTest(["arm_live", "arm"], ["control_live", "control"], decision=("arm", "control"))
+    planner = planner_for(pool, test)
+    assert planner.objective.gap(planner.state) == planner.state.result.gap("arm", "control")
+    contrasts, target = test.terms(planner.state)
+    assert contrasts.shape[0] == 1 == len(target)  # the decision gap only, no link terms
+    _, ranking = planner.roster()
+    assert set(ranking) == {"arm", "control"}
+    ids = ["id-live", "id-ema"]
+    objects = [_Named("id-live", "live"), _Named("id-ema", "ema")]
+    assert decision_agent(ids, objects) == "id-ema"
+    assert decision_agent(["id-live"], objects[:1]) == "id-live"
+
+
+class _Named(NetworkAgent):
+    """A network agent with a given id (no checkpoint file)."""
+
+    def __init__(self, identity, weights):
+        super().__init__("none", weights)
+        object.__setattr__(self, "given", identity)
+
+    @property
+    def id(self):
+        return self.given
 
 
 def test_a_level_gap_runs_to_the_error_target():
