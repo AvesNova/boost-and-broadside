@@ -35,6 +35,12 @@
   Probe: /tmp/claude-1000/s/504041325713/scratchpad/mem_probe.py. GPU hold released 06:58
   for the rating queue; needs ~30 min of GPU to finish.
 
+- 07:10 (leak agent) Worktree ../tick-graph-leak (local branch tick-graph-leak, pushed to
+  tick-cuda-graphs). Done: FORK_FIELDS takes collect_cuda_graphs + loss_cuda_graphs (smoke fork
+  test extended, passes). GPU busy with 027 rating until ~07:30; reading code meanwhile.
+  Next: trainer probe listing the live tensors in the tick pool with referrer chains.
+  ETA cause found 08:15 (worst 09:00).
+
 ---
 
 # feat/lethality progress (game v12, gpubox4)

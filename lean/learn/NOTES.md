@@ -465,7 +465,8 @@ the ones made before the option existed.
 - Data-parallel: `merge` adds each process's handicap steps and per-rung counts.
 - `--fork CKPT --out NEW --updates N [--settings F]` (lean/train.py): a resume of CKPT into a new
   run directory (snapshots copied in), with F's learn fields among `train.FORK_FIELDS` (the
-  lopsided settings, the spread included) over the checkpoint's; live weights, averages, optimiser, league, teacher
+  lopsided settings, the spread included; the speed-only `collect_cuda_graphs` and
+  `loss_cuda_graphs`) over the checkpoint's; live weights, averages, optimiser, league, teacher
   term, games in progress and generators continue, so a fork without settings repeats the
   source run's next updates (to rounding). The new directory resumes with `--resume NEW`.
   A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
