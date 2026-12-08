@@ -122,15 +122,14 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
 
 - **Gap** = arm - control at that size, with its standard error from the fit's covariance
   (correlated errors of the two ratings cancel).
-- **Early stop (Decided: the 99% bound)**: stop playing a size when the gap's 95% interval is clear of 0 by
-  more than the target (a decisive win or loss: "lost by a lot" is enough, Decided) or when
-  the gap's standard error reaches 50. Because the gap is checked after every refill, a fixed
-  95% bound is optimistic; I propose a 99% bound for the early stop (about 2.6 standard
-  errors), or a sequential probability ratio test as chess-engine testing uses, if you prefer
-  that framing.
+- **Early stop (Decided)**: stop playing a size when the gap's 99% interval (about 2.6
+  standard errors) is clear of 0 by more than the target (a decisive win or loss: "lost by a
+  lot" is enough) or when the gap's standard error reaches 50. The gap is checked after every
+  refill, so a 95% bound would call false wins and losses well over 5% of the time; 99% keeps
+  the overall rate near 5%. A sequential probability ratio test was considered: it answers a
+  two-way question (gap 0 or delta), where this needs win, loss or level plus an estimate.
 - **Verdict per size**: win, loss, or level (interval covers 0).
-- **Arm verdict (Decided)**: a winner wins at 64v64 and does not lose at 1v1, 4v4 or 16v16; 16v16
-  shows the shape between. A close call is settled by a second seed, not by more games: seed
+- **Arm verdict (Decided)**: a winner wins at 64v64 and does not lose at 1v1, 4v4 or 16v16. A close call is settled by a second seed, not by more games: seed
   to seed differences reached about 90 Elo at one size (B16DR16D vs B16CR16C at 16v16 live:
   +188 vs +58), larger than the game noise at the target.
 
@@ -142,8 +141,8 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
   from the fit's covariance (as `sd_crossover` does now with the weaker side fixed). This is
   SD-Elo's size curves read along the log-ratio axis at fixed scale, so the game's size and
   the ratio are not mixed.
-- **Scales (Decided)**: S = 4, 16, 64 ( S = 1 is only 1v1, so no ratio exists there; S = 2 gives 1v4, 2v2, 1v3 dithered, coarse), plus whatever SD-Elo
-  collection already covers.
+- **Scales (Decided)**: S = 4, 16, 64 (S = 1 is only 1v1, so no ratio exists there), plus
+  whatever SD-Elo collection already covers.
 - **Model-free check (Proposed)**: the existing `ratio` logistic fit (score against the log
   ratio, games of the pair near scale S only) as a check on the model's crossover.
 - **Dithering (Decided)**: a target (S, r) that is not an integer pair is played as a
