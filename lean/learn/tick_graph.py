@@ -28,59 +28,80 @@ import torch
 from torch import Tensor
 
 
-def leaves(tree) -> list:
-    """The tensors of `tree` in a fixed order (dataclass fields set by the constructor, named
-    tuple and tuple entries, list entries, dict values in insertion order); other values are
-    skipped."""
+def _children(node) -> list | None:
+    """The values a container holds (dataclass fields set by the constructor, tuple and list
+    entries, dict values), None for anything else."""
+    if dataclasses.is_dataclass(node) and not isinstance(node, type):
+        return [getattr(node, field.name) for field in dataclasses.fields(node) if field.init]
+    if isinstance(node, (tuple, list)):
+        return list(node)
+    if isinstance(node, dict):
+        return list(node.values())
+    return None
+
+
+def positions(tree) -> list:
+    """The tensors of `tree` at every place it holds one, in a fixed order (a tensor held in
+    two places is listed twice)."""
     found = []
 
     def visit(node):
         if isinstance(node, Tensor):
             found.append(node)
-        elif dataclasses.is_dataclass(node) and not isinstance(node, type):
-            for field in dataclasses.fields(node):
-                if field.init:
-                    visit(getattr(node, field.name))
-        elif isinstance(node, (tuple, list)):
-            for item in node:
-                visit(item)
-        elif isinstance(node, dict):
-            for item in node.values():
-                visit(item)
+            return
+        for item in _children(node) or ():
+            visit(item)
 
     visit(tree)
     return found
 
 
-def with_leaves(tree, tensors: list):
-    """`tree` rebuilt (new containers) with its tensors replaced by `tensors`, in leaves'
-    order."""
-    remaining = iter(tensors)
+def leaves(tree) -> list:
+    """The distinct tensors of `tree` (positions without repeats, first place first)."""
+    seen, found = set(), []
+    for tensor in positions(tree):
+        if id(tensor) not in seen:
+            seen.add(id(tensor))
+            found.append(tensor)
+    return found
+
+
+def with_leaves(tree, tensors: list, new_containers: bool = False):
+    """`tree` with its distinct tensors (leaves' order) replaced by `tensors`: the containers
+    holding a changed tensor rebuilt (every container with `new_containers`), once each (a
+    container or tensor held in two places stays one object), everything else kept as it is
+    (the compiled graphs guard on such identities)."""
+    old = leaves(tree)
+    if len(old) != len(tensors):
+        raise ValueError(f"{len(tensors)} tensors for the tree's {len(old)}")
+    replaced = {id(tensor): new for tensor, new in zip(old, tensors, strict=True)}
+    built = {}
 
     def build(node):
         if isinstance(node, Tensor):
-            return next(remaining)
-        if dataclasses.is_dataclass(node) and not isinstance(node, type):
-            return dataclasses.replace(
-                node,
-                **{
-                    field.name: build(getattr(node, field.name))
-                    for field in dataclasses.fields(node)
-                    if field.init
-                },
-            )
-        if isinstance(node, tuple) and hasattr(node, "_fields"):
-            return type(node)(*(build(item) for item in node))
-        if isinstance(node, (tuple, list)):
-            return type(node)(build(item) for item in node)
-        if isinstance(node, dict):
-            return {name: build(item) for name, item in node.items()}
-        return node
+            return replaced[id(node)]
+        if id(node) in built:
+            return built[id(node)]
+        children = _children(node)
+        if not children:
+            return node
+        new_children = [build(item) for item in children]
+        unchanged = all(new is item for new, item in zip(new_children, children, strict=True))
+        if unchanged and not new_containers:
+            result = node
+        elif dataclasses.is_dataclass(node):
+            names = [field.name for field in dataclasses.fields(node) if field.init]
+            result = dataclasses.replace(node, **dict(zip(names, new_children, strict=True)))
+        elif isinstance(node, tuple) and hasattr(node, "_fields"):
+            result = type(node)(*new_children)
+        elif isinstance(node, (tuple, list)):
+            result = type(node)(new_children)
+        else:
+            result = dict(zip(node.keys(), new_children, strict=True))
+        built[id(node)] = result
+        return result
 
-    rebuilt = build(tree)
-    if next(remaining, None) is not None:
-        raise ValueError("more tensors than the tree's leaves")
-    return rebuilt
+    return build(tree)
 
 
 def _buffer(tensor: Tensor) -> Tensor:
@@ -122,7 +143,6 @@ class TickGraph:
 
     def __init__(self, tick, roots, holders=()):
         self.roots = with_leaves(roots, [_buffer(tensor) for tensor in leaves(roots)])
-        static = leaves(self.roots)
         attributes = _tensor_attributes(holders)
         self.graph = torch.cuda.CUDAGraph()
         compute = torch.cuda.current_stream()
@@ -132,21 +152,23 @@ class TickGraph:
             self.graph.capture_begin(capture_error_mode="thread_local")
             try:
                 new_roots, outputs = tick(self.roots)
-                fresh = leaves(new_roots)
-                if len(fresh) != len(static):
+                before, after = positions(self.roots), positions(new_roots)
+                if len(before) != len(after):
                     raise RuntimeError(
-                        f"the tick returned {len(fresh)} carried tensors for {len(static)}"
+                        f"the tick returned {len(after)} carried tensors for {len(before)}"
                     )
-                pairs = []
-                for buffer, value in zip(static, fresh, strict=True):
-                    if value is buffer:
-                        continue
+                written = {}
+                for buffer, value in zip(before, after, strict=True):
                     if value.shape != buffer.shape or value.dtype != buffer.dtype:
                         raise RuntimeError(
                             f"a carried tensor changed from {tuple(buffer.shape)} "
                             f"{buffer.dtype} to {tuple(value.shape)} {value.dtype}"
                         )
-                    pairs.append((buffer, value))
+                    if written.setdefault(id(buffer), (buffer, value))[1] is not value:
+                        raise RuntimeError("one carried tensor took two new values")
+                pairs = [
+                    (buffer, value) for buffer, value in written.values() if value is not buffer
+                ]
                 for holder, name, original in attributes:
                     value = getattr(holder, name)
                     if value is not original:
@@ -154,10 +176,10 @@ class TickGraph:
                         setattr(holder, name, original)
                 # A new value or an output that shares memory with a buffer about to be
                 # written is read out before the writes.
-                written = {buffer.untyped_storage().data_ptr() for buffer, _ in pairs}
+                storages = {buffer.untyped_storage().data_ptr() for buffer, _ in pairs}
 
                 def safe(value: Tensor) -> Tensor:
-                    shared = value.untyped_storage().data_ptr() in written
+                    shared = value.untyped_storage().data_ptr() in storages
                     return value.clone() if shared else value
 
                 pairs = [(buffer, safe(value)) for buffer, value in pairs]
@@ -176,4 +198,11 @@ class TickGraph:
         if after is not None:
             torch.cuda.current_stream().wait_stream(after)
         self.graph.replay()
-        return with_leaves(self.outputs, self._outputs)
+        return with_leaves(self.outputs, self._outputs, new_containers=True)
+
+    def release(self, after=None) -> None:
+        """Free the graph and its memory once the work queued so far, and `after`'s (a stream
+        still reading the last replay's outputs), is done with them."""
+        if after is not None:
+            torch.cuda.current_stream().wait_stream(after)
+        del self.graph, self.outputs, self._outputs

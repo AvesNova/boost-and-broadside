@@ -93,11 +93,11 @@ def test_replayed_ticks_equal_ticks_run_one_call_at_a_time():
     for replayed in (False, True):
         torch.manual_seed(7)
         tallies = Tallies(device)
-        games_tensor = tallies.games
         tick = _tick(tallies)
         roots = tree(device)
         outputs = []
         roots, first = tick(roots)
+        games_tensor = tallies.games
         outputs.append(first["position"].clone())
         graph = None
         if replayed:

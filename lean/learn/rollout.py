@@ -1387,7 +1387,7 @@ def collect(
                 records.setdefault(name, []).append(item)
     if graph is not None:
         state, carry = graph.roots
-        del graph
+        graph.release(None if store is None else store.copy_stream)
 
     seat_environment, seat_team = seats(carry.learner_team, self_play)
     # The value after the last tick from the tick's first half (one graph fewer to compile;
