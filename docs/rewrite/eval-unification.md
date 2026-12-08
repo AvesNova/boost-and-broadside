@@ -1,6 +1,6 @@
 # Evaluation unification: spec for review
 
-Status: draft for the author's review (2026-12-09). No code written. Items marked **Decided**
+Status: agreed with the author 2026-12-09 (answers at the end). Step 1 in progress. Items marked **Decided**
 come from the author's messages of 2026-12-08/09; **Proposed** are mine; **Open** need a call.
 
 ## Why
@@ -122,7 +122,7 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
 
 - **Gap** = arm - control at that size, with its standard error from the fit's covariance
   (correlated errors of the two ratings cancel).
-- **Early stop (Proposed)**: stop playing a size when the gap's 95% interval is clear of 0 by
+- **Early stop (Decided: the 99% bound)**: stop playing a size when the gap's 95% interval is clear of 0 by
   more than the target (a decisive win or loss: "lost by a lot" is enough, Decided) or when
   the gap's standard error reaches 50. Because the gap is checked after every refill, a fixed
   95% bound is optimistic; I propose a 99% bound for the early stop (about 2.6 standard
@@ -142,7 +142,7 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
   from the fit's covariance (as `sd_crossover` does now with the weaker side fixed). This is
   SD-Elo's size curves read along the log-ratio axis at fixed scale, so the game's size and
   the ratio are not mixed.
-- **Scales**: S = 4, 16, 64 to match the per-size ladder (Proposed; S = 1 is only 1v1, so no ratio exists there; S = 2 gives 1v4, 2v2, 1v3 dithered, coarse), plus whatever SD-Elo
+- **Scales (Decided)**: S = 4, 16, 64 ( S = 1 is only 1v1, so no ratio exists there; S = 2 gives 1v4, 2v2, 1v3 dithered, coarse), plus whatever SD-Elo
   collection already covers.
 - **Model-free check (Proposed)**: the existing `ratio` logistic fit (score against the log
   ratio, games of the pair near scale S only) as a check on the model's crossover.
@@ -189,12 +189,10 @@ as now.
 1. **Decided**: per-size Elo from equal-size games only; SD-Elo's effective Elo is a cross-check.
 2. **Decided**: the scripted yardstick at 1000 is the anchor for everything (per-size Elo and
    SD-Elo; scripted agents enter the SD-Elo fit).
-3. Asked for a recommendation; recommended the 99% interval checked after every refill
-   (awaiting the author).
+3. **Decided**: early stop when the gap's 99% interval (about 2.6 standard errors) is clear of
+   0 by more than the target, checked after every refill, or when the gap's standard error
+   reaches 50.
 4. **Decided**: winner = wins at 64v64 and does not lose at 1v1, 4v4 or 16v16; a second seed
    settles close calls.
-5. **Decided**: the same scales as the Elo ladder, 1, 4, 16 and 64, with the caveat that S = 1
-   cannot hold a ratio (N, M >= 1 and N x M = 1 force 1v1); proposed reading: the smallest
-   crossover is at S = 2 (dithered 1v3, 1v4, 2v2, ...), awaiting the author.
-6. Asked for an explanation (given in chat); recommended keeping the files and reading them as
-   one pool (awaiting the author).
+5. **Decided**: crossover at S = 4, 16 and 64 (S = 1 cannot hold a ratio: N, M >= 1 and
+   N x M = 1 force 1v1).
