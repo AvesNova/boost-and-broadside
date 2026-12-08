@@ -199,6 +199,7 @@ def write_atomic(path: Path, text: str) -> None:
         try:
             file.write(text)
             file.flush()
+            os.chmod(file.name, 0o644)
             os.replace(file.name, path)
         finally:
             temporary.unlink(missing_ok=True)
