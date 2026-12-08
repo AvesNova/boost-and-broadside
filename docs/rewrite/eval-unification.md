@@ -1,6 +1,6 @@
 # Evaluation unification: spec for review
 
-Status: agreed with the author 2026-12-09 (answers at the end). Step 1 done. Items marked **Decided**
+Status: agreed with the author 2026-12-09 (answers at the end). Steps 1 and 2 done. Items marked **Decided**
 come from the author's messages of 2026-12-08/09; **Proposed** are mine; **Open** need a call.
 
 ## Why
@@ -176,8 +176,11 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
    fit stamps (`python -m lean.eval leaderboard` / `gap`; lean/eval/NOTES.md, "The pool and
    per-size Elo"). The yardstick anchors SD-Elo too. Re-state the current arm results from one
    full fit.
-2. The shared planner with pool opponents and the arm test (early stop, verdicts); retire
-   `rate.sh` and the rungs.
+2. **Done** (branch `eval-arm-planner`): the shared planner with pool opponents and the arm
+   test (early stop, verdicts): `lean/eval/planner.py` and `python -m lean.eval rate`
+   (`--arm`/`--control`, or agents' ratings; `--dry-run`); games to `store-NvN.sqlite`;
+   leaderboards published at the end (lean/eval/NOTES.md, "Rating jobs: the planner and
+   `rate`"). `rate.sh` and the rungs stay until the queue is switched to `rate`.
 3. Move the SD-Elo collector onto the planner and pool.
 4. Crossover at fixed sqrt(N x M) with dithering; the padding bucket measurement.
 5. Retire the unused front-ends and the `out-*`/`rate-*.sh` leftovers; update `lean/eval/NOTES.md`.

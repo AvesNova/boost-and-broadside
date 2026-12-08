@@ -585,8 +585,9 @@ class SizePlanner:
             {
                 tuple(sorted((a, b)))
                 for a in targets
+                if a in inside
                 for b in roster
-                if a != b and {a, b} <= state.placed and size_allowed(self.size, self.size, True)
+                if a != b and {a, b} <= state.placed
             }
         )
         wanted = games - len(plan.games)
@@ -622,7 +623,6 @@ class SizeRun:
     played: int = 0
     calls: int = 0
     seconds: float = 0.0
-    log: list[str] = field(default_factory=list)
 
 
 def run_size(
