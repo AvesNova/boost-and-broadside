@@ -60,11 +60,13 @@ On the CPU, or with `stream=False`, the same arrays live on the device and `batc
 indexes them directly (the same types, no copies).
 
 Packed games (lean.learn.packing). A packed run's seats are its packed rows (`packing`, its
-PackLayout): `done` is per ship slot (T, V + 1, N), its game's; `reset` and the globals per
-game token (T, V + 1, G, ...); the carry holds G game tokens. `batches` adds "packing"
-(lean.model.Packing, each view's slots' games). With the "row_per_size" layout every
-micro-batch holds one part's views (`batch_index`, `chain_index`) and is cut to the part's
-own game tokens (globals, reset, carry).
+PackLayout): `done` is per ship slot (T, V + 1, N), its game's; `reset`, the globals and the
+field mask per game token (T, V + 1, G, ...); the carry holds G game tokens. The fields are
+stored per tick (`observation_names`: a packed row's fields change within a segment, when a
+game's re-deal redraws the pairs no live game uses), the deal table holds only the position
+offset. `batches` adds "packing" (lean.model.Packing, each view's slots' games). With the
+"row_per_size" layout every micro-batch holds one part's views (`batch_index`,
+`chain_index`) and is cut to the part's own game tokens (globals, field mask, reset, carry).
 """
 
 import dataclasses
@@ -165,10 +167,6 @@ class RolloutStore:
         self.constants: dict[str, Tensor] = {}  # per-deal rows (U x rows, ...), device
         self.carry: Tensor | None = None  # initial carries (V + 1, ...), host or device
         self.ticks = 0
-        # The observation's fields stored per tick (the rest are in the deal table).
-        self.observation_names = tuple(
-            field.name for field in dataclasses.fields(Obs) if field.name not in EPISODE_CONSTANT
-        )
         self._staging: dict = {}
         self.centres: Tensor | None = (
             None  # the critic's support the stored values were decoded with
@@ -181,6 +179,16 @@ class RolloutStore:
         self._stall_events: list = []
         # A packed run's layout (lean.learn.packing.PackLayout, set by its collect), else None.
         self.packing = None
+
+    @property
+    def observation_names(self) -> tuple[str, ...]:
+        """The observation's fields stored per tick: all but EPISODE_CONSTANT (in the deal
+        table), or every field for a packed run."""
+        return tuple(
+            field.name
+            for field in dataclasses.fields(Obs)
+            if self.packing is not None or field.name not in EPISODE_CONSTANT
+        )
 
     # ------------------------------------------------------------------ sizes
 
@@ -529,8 +537,8 @@ class RolloutStore:
 
     def _packed(self, batch: dict, views: Tensor, first: Tensor) -> None:
         """A packed run's micro-batch: "packing" (each view's slots' games) and, with the
-        "row_per_size" layout, the globals, reset and carry cut to the part's own game tokens
-        (the part of `first`, the micro-batch's first view on the host)."""
+        "row_per_size" layout, the globals, field mask, reset and carry cut to the part's own
+        game tokens (the part of `first`, the micro-batch's first view on the host)."""
         layout = self.packing
         if layout.mode != "row_per_size":
             slot_game = layout.slot_game(self.device).index_select(0, views % self.seats)
@@ -543,8 +551,9 @@ class RolloutStore:
         games = layout.call_games(part)
         if games == layout.games:
             return
-        if "globals" in batch:
-            batch["globals"] = batch["globals"][:, :, :games]
+        for name in ("globals", "field_mask"):
+            if name in batch:
+                batch[name] = batch[name][:, :, :games]
         if "reset" in batch:
             batch["reset"] = batch["reset"][:, :, :games]
         carry = batch["carry"]
@@ -582,7 +591,8 @@ class RolloutStore:
 
     def observation(self, batch: dict) -> tuple[Obs, Tensor]:
         """The batch's observation (the game's Obs, every field (T, B, ...)) and position
-        offset (T, B, 2), the episode-constant fields looked up by deal row."""
+        offset (T, B, 2), the episode-constant fields looked up by deal row (stored per tick in
+        a packed run)."""
         rows = batch["deal_row"]
         fields = {name: batch[name] for name in self.observation_names}
 
@@ -590,7 +600,8 @@ class RolloutStore:
             return table.index_select(0, rows.flatten()).view(rows.shape + table.shape[1:])
 
         for name in EPISODE_CONSTANT:
-            fields[name] = look_up(self.constants[name])
+            if name not in fields:
+                fields[name] = look_up(self.constants[name])
         return Obs(**fields), look_up(self.constants["position_offset"])
 
     def targets(self, levels: int) -> tuple[Tensor, Tensor]:

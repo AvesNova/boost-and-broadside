@@ -456,8 +456,9 @@ def sampled(tokens: Tensor, limit: int = REPRESENTATION_TOKENS) -> Tensor:
 class Taps:
     """Forward hooks on each trunk block's last sublayer: its output tokens (the residual
     stream after the block) and its MLP's hidden activations (the input of mlp_output), on the
-    live tokens only (`mask` (B, 1 + N) bool, set before each forward: the game token and the
-    attendable ships; (B, N) when the game token is not a trunk token)."""
+    live tokens only (`mask` (B, G + N) bool, set before each forward: the G game tokens (1,
+    or a packed row's) and the attendable ships; (B, N) when the game token is not a trunk
+    token)."""
 
     def __init__(self, policy) -> None:
         self.mask: Tensor | None = None
@@ -563,7 +564,9 @@ def diagnose(
             observation = inputs[0]
             live = observation.key_mask
             if policy.config.game_token_in_trunk:
-                live = torch.cat([torch.ones_like(live[..., :1]), live], -1)
+                games = observation.globals.shape[2] if observation.globals.dim() == 4 else 1
+                lead = torch.ones_like(live[..., :1]).expand(*live.shape[:-1], games)
+                live = torch.cat([lead, live], -1)
             taps.mask = live.flatten(0, 1)
             _, measures = minibatch_loss(
                 config,
