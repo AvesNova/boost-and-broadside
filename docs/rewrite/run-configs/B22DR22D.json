@@ -1,0 +1,776 @@
+{
+ "meta": {
+  "stage": "all",
+  "seed": 3,
+  "commit": null,
+  "start": null,
+  "source": "settings:/tmp/claude-1000/s/504041325713/scratchpad/x18.json"
+ },
+ "run": {
+  "environments": 2048,
+  "bc_updates": 96,
+  "rl_updates": 96
+ },
+ "learn": {
+  "objective_levels": false,
+  "discount": 0.9997,
+  "gae_lambda": 0.97,
+  "clip": 0.2,
+  "epochs": 4,
+  "targets_every_epoch": false,
+  "environments": 2048,
+  "segments_per_update": 1,
+  "segment_ticks": 512,
+  "minibatches": 32,
+  "micro_batch_views": 2,
+  "stream_rollout": true,
+  "learning_rate": 0.0003,
+  "warmup_steps": 2000,
+  "bc_warmup_steps": 512,
+  "learning_rate_decay": "constant",
+  "learning_rate_floor": 0.0,
+  "adam_epsilon": 1e-05,
+  "optimiser": "adam",
+  "schedule_free_momentum": 0.9,
+  "weight_decay": 0.0,
+  "gradient_clip": 2.0,
+  "entropy_coefficient": 0.003,
+  "value_coefficient": 0.1,
+  "next_state_coefficient": 0.1,
+  "next_state_horizon_coefficient": 0.02,
+  "hit_coefficient": 0.05,
+  "incoming_coefficient": 0.05,
+  "damage_coefficient": 0.05,
+  "seen_coefficient": 0.05,
+  "kl_warning": 0.02,
+  "gradient_diagnostics_every": 16,
+  "diagnostics_every": 16,
+  "diagnostics_views": 64,
+  "bc_updates": 96,
+  "bc_coefficient": 1.0,
+  "handoff": "ema",
+  "rl_updates": 1000,
+  "teacher_coefficient": 0.5,
+  "teacher_decay": 0.95,
+  "teacher_gate": 0.45,
+  "teacher_gate_games": 100,
+  "teacher_cutoff": 0.005,
+  "ema_decay": 0.95,
+  "bf16": true,
+  "compile_shapes": "static",
+  "loss_cuda_graphs": true,
+  "policy_step_chunks": 6,
+  "value_low": [
+   -5.1,
+   -10.0,
+   -1.0,
+   -1.0,
+   -10.0
+  ],
+  "value_high": [
+   5.1,
+   10.0,
+   1.0,
+   1.0,
+   10.0
+  ],
+  "value_knee": [
+   0.067,
+   0.82,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "value_sigma_ratio": 0.75,
+  "range_clamped_warning": 0.01,
+  "range_narrow_bins": 8,
+  "range_bin_share": 0.001,
+  "reward_weights": [
+   2.74,
+   2.67,
+   20.0,
+   20.0,
+   10.0
+  ],
+  "damage_unit": 100.0,
+  "team_size_minimum": 4,
+  "team_size_maximum": 4,
+  "equal_teams": true,
+  "fixed_size_share": 0.0,
+  "size_mix": [],
+  "packing": "off",
+  "persona_spread": 0.0,
+  "self_play_share": 0.5,
+  "league_snapshot_steps": [
+   5000000,
+   10000000,
+   15000000,
+   20000000,
+   25000000,
+   30000000,
+   40000000,
+   50000000,
+   60000000,
+   75000000,
+   90000000,
+   110000000,
+   130000000,
+   160000000
+  ],
+  "league_snapshot_period": null,
+  "recent_snapshots": 8,
+  "snapshot_history_from": 3,
+  "snapshot_members": 12,
+  "league_spare_slots": 4,
+  "league_capacity_factor": 1.25,
+  "league_personas": [
+   [
+    "persona14",
+    [
+     [
+      "threat_weight",
+      0.8996
+     ],
+     [
+      "angles_weight",
+      0.3918
+     ],
+     [
+      "energy_weight",
+      0.2691
+     ],
+     [
+      "aggression",
+      0.6698
+     ],
+     [
+      "speed_weight",
+      0.3253
+     ],
+     [
+      "collision_weight",
+      2.245
+     ],
+     [
+      "boundary_weight",
+      1.675
+     ],
+     [
+      "field_weight",
+      0.3781
+     ],
+     [
+      "horizon",
+      1.649
+     ],
+     [
+      "preferred_speed",
+      0.7812
+     ],
+     [
+      "reply_temperature",
+      0.1839
+     ],
+     [
+      "caution",
+      0.6477
+     ],
+     [
+      "temperature",
+      0.0496
+     ],
+     [
+      "stickiness",
+      0.04844
+     ],
+     [
+      "store_weight",
+      0.6157
+     ],
+     [
+      "power_horizon",
+      3.786
+     ],
+     [
+      "power_temperature",
+      0.03979
+     ],
+     [
+      "power_stickiness",
+      0.2119
+     ],
+     [
+      "disengaged_energy_weight",
+      0.7228
+     ],
+     [
+      "seek_weight",
+      0.09279
+     ],
+     [
+      "fire_tolerance",
+      0.9744
+     ]
+    ]
+   ],
+   [
+    "persona21",
+    [
+     [
+      "threat_weight",
+      1.073
+     ],
+     [
+      "angles_weight",
+      0.3343
+     ],
+     [
+      "energy_weight",
+      0.2875
+     ],
+     [
+      "aggression",
+      0.5946
+     ],
+     [
+      "speed_weight",
+      0.4091
+     ],
+     [
+      "collision_weight",
+      2.304
+     ],
+     [
+      "boundary_weight",
+      2.002
+     ],
+     [
+      "field_weight",
+      0.4414
+     ],
+     [
+      "horizon",
+      1.231
+     ],
+     [
+      "preferred_speed",
+      0.9202
+     ],
+     [
+      "reply_temperature",
+      0.2821
+     ],
+     [
+      "caution",
+      -1.672
+     ],
+     [
+      "temperature",
+      0.03741
+     ],
+     [
+      "stickiness",
+      0.06428
+     ],
+     [
+      "store_weight",
+      0.6364
+     ],
+     [
+      "power_horizon",
+      3.544
+     ],
+     [
+      "power_temperature",
+      0.03567
+     ],
+     [
+      "power_stickiness",
+      0.3877
+     ],
+     [
+      "disengaged_energy_weight",
+      0.5387
+     ],
+     [
+      "seek_weight",
+      0.07699
+     ],
+     [
+      "fire_tolerance",
+      1.109
+     ]
+    ]
+   ],
+   [
+    "persona27",
+    [
+     [
+      "threat_weight",
+      0.8968
+     ],
+     [
+      "angles_weight",
+      0.3951
+     ],
+     [
+      "energy_weight",
+      0.2277
+     ],
+     [
+      "aggression",
+      0.3064
+     ],
+     [
+      "speed_weight",
+      0.2856
+     ],
+     [
+      "collision_weight",
+      2.485
+     ],
+     [
+      "boundary_weight",
+      1.716
+     ],
+     [
+      "field_weight",
+      0.3017
+     ],
+     [
+      "horizon",
+      1.227
+     ],
+     [
+      "preferred_speed",
+      0.917
+     ],
+     [
+      "reply_temperature",
+      0.1228
+     ],
+     [
+      "caution",
+      -1.611
+     ],
+     [
+      "temperature",
+      0.0495
+     ],
+     [
+      "stickiness",
+      0.05535
+     ],
+     [
+      "store_weight",
+      0.6149
+     ],
+     [
+      "power_horizon",
+      3.437
+     ],
+     [
+      "power_temperature",
+      0.06214
+     ],
+     [
+      "power_stickiness",
+      0.2195
+     ],
+     [
+      "disengaged_energy_weight",
+      0.3051
+     ],
+     [
+      "seek_weight",
+      0.1704
+     ],
+     [
+      "fire_tolerance",
+      1.242
+     ]
+    ]
+   ],
+   [
+    "persona09",
+    [
+     [
+      "threat_weight",
+      0.7911
+     ],
+     [
+      "angles_weight",
+      0.4138
+     ],
+     [
+      "energy_weight",
+      0.2779
+     ],
+     [
+      "aggression",
+      0.7431
+     ],
+     [
+      "speed_weight",
+      0.3778
+     ],
+     [
+      "collision_weight",
+      2.505
+     ],
+     [
+      "boundary_weight",
+      1.744
+     ],
+     [
+      "field_weight",
+      0.3421
+     ],
+     [
+      "horizon",
+      1.207
+     ],
+     [
+      "preferred_speed",
+      0.9899
+     ],
+     [
+      "reply_temperature",
+      0.3288
+     ],
+     [
+      "caution",
+      -0.7859
+     ],
+     [
+      "temperature",
+      0.0345
+     ],
+     [
+      "stickiness",
+      0.04401
+     ],
+     [
+      "store_weight",
+      0.6504
+     ],
+     [
+      "power_horizon",
+      3.741
+     ],
+     [
+      "power_temperature",
+      0.04244
+     ],
+     [
+      "power_stickiness",
+      0.224
+     ],
+     [
+      "disengaged_energy_weight",
+      0.4842
+     ],
+     [
+      "seek_weight",
+      0.1532
+     ],
+     [
+      "fire_tolerance",
+      0.7681
+     ]
+    ]
+   ]
+  ],
+  "league_floor": 0.125,
+  "league_decay": 0.99,
+  "lopsided_splits": [],
+  "lopsided_ratio_maximum": 2.0,
+  "lopsided_target": 0.5,
+  "lopsided_step": 0.005,
+  "lopsided_elo_per_doubling": 1100.0,
+  "checkpoint_every": 10000000
+ },
+ "model": {
+  "width": 128,
+  "blocks": 1,
+  "spatial_per_block": 5,
+  "heads": 2,
+  "map_width": 64,
+  "mlp_ratio": 4,
+  "head_hidden": 256,
+  "value_bins": 63,
+  "next_state_bins": 63,
+  "value_level_names": [
+   "damage",
+   "kill_death",
+   "outcome"
+  ],
+  "hit_classes": 3,
+  "hit_class_frequencies": [
+   0.9863,
+   0.0109,
+   0.0028
+  ],
+  "recurrence": "rg_lru",
+  "recurrent_width": null,
+  "recurrence_exponent": 8.0,
+  "retention_low": 0.9,
+  "retention_high": 0.999,
+  "norm_epsilon": null,
+  "position_code": "fourier",
+  "position_periods": [
+   64.00000762939453,
+   201.9063720703125,
+   636.9716186523438,
+   2009.5096435546875,
+   6339.57470703125,
+   20000.0078125
+  ],
+  "grid_phases": 3,
+  "colour_period": 236196.0,
+  "colour_levels": 9,
+  "rotary_finest": 64.0,
+  "rotary_ratio": 2.0,
+  "rotary_reach": 16800.0,
+  "rotary_turn": 55.62305898749054,
+  "heading_harmonics": [
+   1.0,
+   2.0
+  ],
+  "rotate_values": true,
+  "attention_scales_with_keys": false,
+  "body_frame": false,
+  "ring_directions": 12,
+  "ring_bands": 4,
+  "next_state_columns": [
+   {
+    "name": "along",
+    "knee": 0.0024,
+    "low": -0.53,
+    "high": 0.53,
+    "spread": [
+     [
+      2,
+      2.3
+     ],
+     [
+      4,
+      9.1
+     ],
+     [
+      8,
+      35.0
+     ],
+     [
+      16,
+      120.0
+     ],
+     [
+      32,
+      310.0
+     ],
+     [
+      64,
+      900.0
+     ]
+    ]
+   },
+   {
+    "name": "across",
+    "knee": 0.0244,
+    "low": -0.6,
+    "high": 0.6,
+    "spread": [
+     [
+      2,
+      2.3
+     ],
+     [
+      4,
+      9.1
+     ],
+     [
+      8,
+      34.0
+     ],
+     [
+      16,
+      110.0
+     ],
+     [
+      32,
+      310.0
+     ],
+     [
+      64,
+      720.0
+     ]
+    ]
+   },
+   {
+    "name": "heading",
+    "knee": 7.7e-05,
+    "low": -0.039,
+    "high": 0.039,
+    "spread": [
+     [
+      2,
+      0.12
+     ],
+     [
+      4,
+      0.31
+     ],
+     [
+      8,
+      0.77
+     ],
+     [
+      16,
+      1.7
+     ],
+     [
+      32,
+      3.3
+     ],
+     [
+      64,
+      6.9
+     ]
+    ]
+   },
+   {
+    "name": "speed",
+    "knee": 0.156,
+    "low": -3.6,
+    "high": 3.6,
+    "spread": [
+     [
+      2,
+      6.9
+     ],
+     [
+      4,
+      14.0
+     ],
+     [
+      8,
+      26.0
+     ],
+     [
+      16,
+      45.0
+     ],
+     [
+      32,
+      70.0
+     ],
+     [
+      64,
+      100.0
+     ]
+    ]
+   },
+   {
+    "name": "energy",
+    "knee": 0.18,
+    "low": -460.0,
+    "high": 460.0,
+    "spread": [
+     [
+      2,
+      920.0
+     ],
+     [
+      4,
+      1800.0
+     ],
+     [
+      8,
+      3500.0
+     ],
+     [
+      16,
+      6300.0
+     ],
+     [
+      32,
+      12000.0
+     ],
+     [
+      64,
+      18000.0
+     ]
+    ]
+   }
+  ],
+  "next_state_sigma": 0.75,
+  "next_state_horizons": [
+   1
+  ],
+  "incoming_classes": [
+   "none",
+   "bullet",
+   "collision"
+  ],
+  "incoming_class_frequencies": [
+   0.99254,
+   0.00703,
+   0.00043
+  ],
+  "damage_column": {
+   "name": "damage",
+   "bins": 31,
+   "knee": 8.0,
+   "low": 0.0,
+   "high": 60.0,
+   "circular": false
+  },
+  "seen_rate": 0.588,
+  "privileged_critic": false,
+  "privileged_hidden": 64,
+  "privileged_stop_gradient": false,
+  "state_critic": false,
+  "state_critic_width": 256,
+  "state_critic_team_size": 4,
+  "state_critic_fields": 13,
+  "state_critic_trunk_features": false,
+  "opponent_win_rate_critic": false,
+  "game_token": "cross",
+  "globals_in_ships": false,
+  "temporal": true
+ },
+ "game": {
+  "arena_radius": 4200.0,
+  "zone_shrink_speed": 35.0,
+  "boundary_ramp_width": 300.0,
+  "clock_ticks": null,
+  "spawn": "mixed",
+  "lineup": [
+   "p51d"
+  ],
+  "tick_length": 0.03333333333333333,
+  "training_spawn": true,
+  "standard_spawn_share": 0.125,
+  "field_count": 12,
+  "field_count_minimum": 0,
+  "field_disc_fraction": 0.85,
+  "field_radius_median": 400.0,
+  "field_radius_log_sigma": 0.6,
+  "field_radius_min": 120.0,
+  "field_radius_max": 1200.0,
+  "field_band_width": 160.0,
+  "field_high_share": 0.5,
+  "field_strong_share": 0.5,
+  "store_loops": 2.0,
+  "store_edge_band": 0.05,
+  "fire_thrust_fraction": 0.0,
+  "fire_store_band": 0.1,
+  "post_stall": true,
+  "fog": true,
+  "fog_tracking": true,
+  "deflector": "circle",
+  "near_targets": 8,
+  "count_encoding": "fractions"
+ }
+}
