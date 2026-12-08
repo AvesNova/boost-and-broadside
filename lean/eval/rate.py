@@ -86,12 +86,13 @@ def identities(texts) -> tuple[list[str], list]:
 
 def arm_verdict(results: dict[int, tuple[str | None, float | None]]) -> dict:
     """From each size's (verdict, gap): a winner wins at 64v64 and loses at none of 1v1, 4v4
-    and 16v16. `close`: the verdict rests on a level result (64v64 level, or a winner with a
-    guard size level and the arm behind there), to be settled by a second seed."""
+    and 16v16. `sizes`: each needed size's verdict. `close`: the verdict rests on a level
+    result (64v64 level, or a winner with a guard size level and the arm behind there), to be
+    settled by a second seed."""
     needed = (DECIDING_SIZE, *GUARD_SIZES)
     missing = [size for size in needed if results.get(size, (None, None))[0] is None]
     if missing:
-        return dict(verdict="incomplete", missing=missing, close=None)
+        return dict(verdict="incomplete", missing=missing, close=None, sizes={})
     verdicts = {size: results[size][0] for size in needed}
     winner = verdicts[DECIDING_SIZE] == "win" and all(
         verdicts[size] != "loss" for size in GUARD_SIZES
@@ -99,7 +100,9 @@ def arm_verdict(results: dict[int, tuple[str | None, float | None]]) -> dict:
     close = verdicts[DECIDING_SIZE] == "level" or (
         winner and any(verdicts[size] == "level" and results[size][1] < 0 for size in GUARD_SIZES)
     )
-    return dict(verdict="winner" if winner else "not a winner", missing=[], close=close)
+    return dict(
+        verdict="winner" if winner else "not a winner", missing=[], close=close, sizes=verdicts
+    )
 
 
 def size_entry(planner: SizePlanner, run=None) -> dict:
@@ -271,9 +274,12 @@ def text_report(report: dict) -> str:
             lines.append(f"  {agent['agent']}  {rating}  {agent['games']} games  {agent['name']}")
     if "arm" in report:
         arm = report["arm"]
+        results = ", ".join(f"{size}v{size} {verdict}" for size, verdict in arm["sizes"].items())
         lines.append(
-            f"arm verdict: {arm['verdict']} (wins at 64v64 and loses at none of 1v1, 4v4, 16v16)"
+            f"arm verdict: {arm['verdict']}"
+            + (f" ({results})" if results else "")
             + (f"; missing sizes {arm['missing']}" if arm["missing"] else "")
+            + " [a winner wins at 64v64 and loses at none of 1v1, 4v4, 16v16]"
         )
         if arm["close"]:
             lines.append("  a close call: settle it with a second seed, not more games")

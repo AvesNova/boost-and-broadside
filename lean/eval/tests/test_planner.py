@@ -182,7 +182,12 @@ def test_an_unplaced_agent_is_seeded_against_the_anchor_and_a_spread_of_levels()
 def test_the_arm_verdict():
     assert arm_verdict(
         {64: ("win", 120.0), 1: ("level", 5.0), 4: ("win", 50.0), 16: ("level", 9.0)}
-    ) == dict(verdict="winner", missing=[], close=False)
+    ) == dict(
+        verdict="winner",
+        missing=[],
+        close=False,
+        sizes={64: "win", 1: "level", 4: "win", 16: "level"},
+    )
     lost_small = arm_verdict(
         {64: ("win", 120.0), 1: ("loss", -80.0), 4: ("win", 1.0), 16: ("win", 9.0)}
     )
