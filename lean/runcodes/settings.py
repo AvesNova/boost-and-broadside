@@ -12,6 +12,9 @@ from pathlib import Path
 MAP_PATH = Path(__file__).with_name("settings_map.json")
 STATE_SECTIONS = ("run", "learn", "model", "game")
 CLASSES = ("bc", "rl", "both", "none")
+# Settings read only while another is set (not empty): left out of the state while it is not,
+# so they take the baseline's value and change no number of a run without the feature.
+GATES = {"learn.lopsided_spread": "learn.lopsided_splits"}
 STAGE_CLASSES = {"bc": ("bc", "both"), "rl": ("rl", "both")}
 
 
@@ -35,8 +38,8 @@ def load_map(path: Path = MAP_PATH) -> dict[str, str]:
 
 def flatten(resolved: dict, mapping: dict[str, str]) -> dict:
     """The state of a resolved config: every setting of the state sections whose class is not
-    "none", under its "section.name" key. Raises UnmappedSettingError for a setting the map
-    does not list."""
+    "none" (nor gated off, GATES), under its "section.name" key. Raises UnmappedSettingError
+    for a setting the map does not list."""
     flat = {}
     for section in STATE_SECTIONS:
         for name, value in resolved[section].items():
@@ -45,6 +48,10 @@ def flatten(resolved: dict, mapping: dict[str, str]) -> dict:
                 raise UnmappedSettingError(key)
             if mapping[key] != "none":
                 flat[key] = value
+    for key, gate in GATES.items():
+        section, name = gate.split(".", 1)
+        if not resolved[section].get(name):
+            flat.pop(key, None)
     return flat
 
 

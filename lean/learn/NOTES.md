@@ -379,12 +379,19 @@ the ones made before the option existed.
   the teams, `game.deal`), the league side larger, its ratio at most `lopsided_ratio_maximum`
   (2.0), the ratios rising. The arm's rungs: 4v4, 3v4 (1.33), 3v5 (1.67), 2v4 (2.0); 3v5 fills
   all 8 slots, 3v4 leaves 1 empty, 2v4 2. 2v3 (1.5, 3 empty) is left out: mixing 3v4 and 3v5
-  reaches the same ratios on fuller games.
+  reaches the same ratios on fuller games. The wide rungs add 2v5 (2.5, 1 empty) and 2v6 (3.0,
+  all 8 filled) with `lopsided_ratio_maximum` 3.0 (top log2 ratio 1.585): handicaps up to 3:1
+  with the live side never below 2 ships (no 1-ship rung such as 1v3).
 - Handicap h per member, in doublings of the ship ratio (`League.handicap`, (members,) on the
-  device): a game's rung is drawn at its deal, in the tick, from its member's h: the two rungs
-  around h by linear interpolation in log2 ratio (`rung_weights`, `lower_rung`), so the expected
-  log2 ratio is h and fractional ratios come from the mix. Past the top rung all games are the top
-  rung.
+  device): a game's rung is drawn at its deal, in the tick, from its member's h. First the
+  spread (`spread_handicap`): h' = h + Normal(0, `lopsided_spread`) (0.25 doublings), clipped to
+  [0, the top rung's log2 ratio]; at spread 0 h' = h with no draw (the deals and the generator's
+  stream as without the setting). Then the two rungs around h' by linear interpolation in log2
+  ratio (`rung_weights`, `lower_rung`), so the expected log2 ratio is h away from the clips (a
+  member near 0 or the top gets games pushed inwards: at h = 0 half its games are 4v4, the rest
+  above) and fractional ratios come from the mix. The spread spreads each member's games over
+  more rungs, so its value is learnt over a band of ratios rather than at one or two. The draw
+  is one more normal per finished league game, on the device, at fixed shapes (one compile).
 - Controller (`League.record`, in the tick): each ended game moves its member's h by
   `lopsided_step` (0.005) x (score - target), score 1 a win, 1/2 a draw, 0 a loss, within [0, the
   top rung's log2 ratio]: wins push toward bigger handicaps, losses toward smaller. A per-game step
@@ -404,8 +411,8 @@ the ones made before the option existed.
 - Deals (`rollout.draw_next_episodes`, `redeal`): the segment's deal pool holds a block of E
   deals per rung (block 0 the run's own deal, drawn as before; block k at rung k's sizes with the
   live side the learner team), so the shapes stay fixed for the run (one compile); a finished
-  league game draws its member, then its rung (`League.draw_splits`), then takes the next deal of
-  that rung's block. Self-play games always take block 0. A run's first league games (and the
+  league game draws its member, then its rung (`League.draw_splits`, the spread included), then
+  takes the next deal of that rung's block (6 blocks with the wide rungs). Self-play games always take block 0. A run's first league games (and the
   games in progress at a fork) are rung 0. `CollectCarry.split` (L,) holds each league game's
   rung.
 - Bookkeeping that needs no change: rewards, returns and value targets are per ship and per seat
@@ -428,7 +435,10 @@ the ones made before the option existed.
   (ships dealt over slots, by games), in W&B under `lopsided/` (no workspace section: the views
   test plots only series a default run logs). train.log adds a line per
   update: `rl update N lopsided [<label> <ratio>:<win rate> ...] split_shares [4v4:.. 3v4:..
-  ...] occupied_slot_share X` (the win rate the decayed tally PFSP reads).
+  ...] occupied_slot_share X` (the win rate the decayed tally PFSP reads). The ratio shown is
+  2^h, the centre of the member's games; the split shares show their spread. `lopsided_spread`
+  is in the run's config with the other settings (W&B `learn.lopsided_spread`, the
+  checkpoints' `learn_config`).
 - Cost: the networks and the game run on all 8 slots whatever the rung, so an empty slot is
   wasted compute: at the pre-check's win rates (B4DR10D, RL updates 96-192) the handicaps
   imply about 6% of league slots (3% of all) empty and 3.25 live ships per league game against
@@ -441,11 +451,22 @@ the ones made before the option existed.
 - Data-parallel: `merge` adds each process's handicap steps and per-rung counts.
 - `--fork CKPT --out NEW --updates N [--settings F]` (lean/train.py): a resume of CKPT into a new
   run directory (snapshots copied in), with F's learn fields among `train.FORK_FIELDS` (the
-  lopsided settings) over the checkpoint's; live weights, averages, optimiser, league, teacher
+  lopsided settings, the spread included) over the checkpoint's; live weights, averages, optimiser, league, teacher
   term, games in progress and generators continue, so a fork without settings repeats the
   source run's next updates (to rounding). The new directory resumes with `--resume NEW`.
+  A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
+  handicaps and the first rungs' tallies carry over, the new rungs' tallies start at 0; any
+  other change of the rungs is refused. A checkpoint from before `lopsided_spread` loads with
+  0.0 (`train.CHECKPOINT_LEARN_ABSENT`), so its resume and its fork without the setting play as
+  it did.
+- Run codes: `learn.lopsided_spread` is in the state only with `lopsided_splits` set
+  (`lean.runcodes.settings.GATES`), baseline 0.0: runs without the league keep their numbers
+  whatever the default, and B16DR24D / B16CR24C (no value) mean 0.0. The tag is
+  `+lopsided_spread=0.25`; `lopsided_ratio_maximum` has none (the +lop rungs show it).
 - Tests: `tests/test_lopsided.py` (the rungs' rules, the deal blocks, redeal by handicap, the
-  controller's direction and range, the state round trip and the fork's start).
+  controller's direction and range, the state round trip and the fork's start; the wide rungs,
+  the spread's mean, width and clips, spread 0 as the plain interpolation, the wide deal pool's
+  fixed shapes, a fork onto added rungs and a CPU smoke fork into the wide spread league).
 
 ## Options (llm-options-46, each off by default)
 

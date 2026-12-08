@@ -290,6 +290,47 @@ def test_a_lopsided_league_gets_the_lop_tag_on_its_rl_stage():
     assert generated.directory == "B1AR2A_ns002-lop3v4-3v5-2v4"
 
 
+def test_the_lopsided_spread_counts_only_with_the_lopsided_league():
+    mapping = {
+        **MAPPING,
+        "learn.lopsided_splits": "rl",
+        "learn.lopsided_ratio_maximum": "rl",
+        "learn.lopsided_spread": "rl",
+    }
+    # Runs from before the spread setting: no value, the baseline's 0.
+    baseline = {
+        **BASELINE,
+        "learn.lopsided_splits": [],
+        "learn.lopsided_ratio_maximum": 2.0,
+        "learn.lopsided_spread": 0.0,
+    }
+    registry = Registry(baseline, {}, mapping)
+    splits = [[3, 4], [3, 5], [2, 4]]
+    old = flatten(resolved(**{"learn.lopsided_splits": splits}), mapping)
+    assert "learn.lopsided_spread" not in old
+    plain = flatten(resolved(), mapping)
+    registry.assign(plain, plain)
+    registry.assign(None, old)
+    # A run without the league is the old state whatever its spread.
+    without = flatten(resolved(**{"learn.lopsided_spread": 0.25}), mapping)
+    assert "learn.lopsided_spread" not in without and registry.find(without, "rl") == 1
+    # With the league a spread is a new state; 0 is the old one.
+    zero = resolved(**{"learn.lopsided_splits": splits})
+    assert registry.find(flatten(zero, mapping), "rl") == 2
+    wide = resolved(
+        **{
+            "learn.lopsided_splits": [*splits, [2, 5], [2, 6]],
+            "learn.lopsided_ratio_maximum": 3.0,
+            "learn.lopsided_spread": 0.25,
+        }
+    )
+    registry.assign(None, flatten(wide, mapping))
+    generated = names(parse("B1AR3A"), registry)
+    assert generated.medium == (
+        "bc:ns002-s0 → rl:ns002+lop3v4-3v5-2v4-2v5-2v6+lopsided_spread=0.25-s0"
+    )
+
+
 def test_manifest_round_trip_and_checks(tmp_path, registry):
     registry.assign(*(registry.flat(resolved()),) * 2)
     path = tmp_path / "runs.md"
