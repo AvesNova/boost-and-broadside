@@ -1,6 +1,6 @@
 # Evaluation unification: spec for review
 
-Status: agreed with the author 2026-12-09 (answers at the end). Step 1 in progress. Items marked **Decided**
+Status: agreed with the author 2026-12-09 (answers at the end). Step 1 done. Items marked **Decided**
 come from the author's messages of 2026-12-08/09; **Proposed** are mine; **Open** need a call.
 
 ## Why
@@ -171,9 +171,11 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
 
 ## Order (Proposed)
 
-1. Pool reader shared by all (version eligibility, both anchors' games), the per-size fit on
-   the SD-Elo fitter, published leaderboards with fit stamps. Re-state the current arm results
-   from one full fit.
+1. **Done** (branch `eval-pool-leaderboard`): pool reader shared by all (version eligibility,
+   both anchors' games), the per-size fit on the SD-Elo fitter, published leaderboards with
+   fit stamps (`python -m lean.eval leaderboard` / `gap`; lean/eval/NOTES.md, "The pool and
+   per-size Elo"). The yardstick anchors SD-Elo too. Re-state the current arm results from one
+   full fit.
 2. The shared planner with pool opponents and the arm test (early stop, verdicts); retire
    `rate.sh` and the rungs.
 3. Move the SD-Elo collector onto the planner and pool.

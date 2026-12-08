@@ -16,6 +16,8 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval ladder STORE random yardstick net:DIR/rl.pt:live,ema \
         net:DIR/checkpoints/rl_*.pt --sizes 1 4 16 64 --target-elo 30 --out DIR/ladder
     python -m lean.eval ratio STORE net:DIR/rl.pt yardstick
+    python -m lean.eval leaderboard POOL_DIR [--sizes 1 4 16 64] [--out DIR]
+    python -m lean.eval gap POOL_DIR net:DIR/rl.pt:live net:OTHER/rl.pt --size 64
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
 `net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
@@ -24,6 +26,40 @@ joint action per ship and tick), or an agent id in the store. Game options
 (`--fields N`: exactly N fields in every game; without it the training game's range of
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
 then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`, `report`, `elo`.
+
+## The pool and per-size Elo
+
+The pool is every `store-*.sqlite` in one directory (`data/ratings`: the four size stores and
+`store-sd-elo`), read together by `sd_elo.Pool.read`, the one reader every rating uses. A game
+counts when its conditions carry the current `GAME_VERSION` and the stock game config, and
+each side is a network whose id carries the current `INFERENCE_VERSION` or a scripted or
+random agent (those carry no inference version and qualify by the conditions alone).
+Equal-size self-play is left out. `Pool.kinds` gives every compatible agent's kind; the files
+are opened read-only.
+
+Per-size Elo at n uses the pool's n-vs-n games only (unequal sizes never enter it): one plain
+Bradley-Terry fit on the SD-Elo fitter (`Fit.solve(counts, anchor, slopes=False)`: the same
+sparse design, Newton solver, separation check and covariance, with one rating per member and
+no size terms). The scripted yardstick (`ScriptedAgent.of()`, id `39c733a66dd0`) is 1000 Elo,
+400 Elo per factor 10 in the odds, a draw half a win. A member with no finite estimate is left
+out and listed as unratable with its game count: one the separation check finds (it swept or
+lost every game that pins it), or one in a part of the game graph with no path to the anchor
+(the fit drops them and refits). A size where the anchor has no games lists every member
+unratable (`anchor_without_games`). Any gap A - B and its standard error come from the one
+fit's covariance, so correlated errors of the two ratings cancel.
+
+`leaderboard POOL_DIR` fits each size (default 1, 4, 16, 64) over everything eligible and
+writes `leaderboard-NvN.csv` (stamp lines starting with `#`, then size, agent id, name
+(checkpoint path and weights, `scripted (yardstick)`, `scripted` or `random`), kind, rating,
+error, games, unratable), `leaderboard-NvN.json` (stamp and rows) and `stamp.json` (default
+`POOL_DIR/leaderboard`). The stamp: time, game and inference versions, anchor, the stores'
+game counts and, per size, the fit id, status, eligible games, games fitted, rated and
+unratable members. The fit id is a hash of the model, size, anchor and counts fitted, so the
+same pool gives the same id. `gap POOL_DIR A B --size N` refits that size and prints A - B
+with its standard error, 95% interval and the fit id, which matches the table's when no game
+was added since. Agents: `net:CHECKPOINT[:live|ema|uniform]` (resolved to the store id from
+the file's hash), `yardstick`, `random` or an id. On the 1.03M-game pool the four sizes fit
+in about 3 s together.
 
 ## Full-store SD-Elo
 
@@ -39,17 +75,19 @@ python -m lean.eval sd-elo collect ../data/ratings --strategy crossover --batche
 python -m lean.eval sd-elo validate ../data/ratings
 ```
 
-`A` and `B` are policy IDs in the fit. The fit reads every `store-*.sqlite` in the pool home
-using the stock game config and current game and inference versions. It uses learned policy
-games, including self-play with different ship counts. Reports include effective Elo, joint
+`A` and `B` are policy IDs in the fit. The fit reads the pool (above): every game of learned
+policies and scripted agents under the current versions, including self-play with different
+ship counts. Reports include effective Elo, joint
 model-based confidence intervals, and support flags. The crossover report holds the fitted
 weaker policy's size fixed, and flags uncertain ordering, an unbounded interval
 (`interval_unbounded`, the missing edge `null`) or a band in several pieces
 (`interval_disjoint`). The surface arrays are indexed by A's ship count, then B's.
 
 The model: with x = log2(ships / 8), policy A's strength is g_A + s_A x + q_A x², and A on n
-ships beats B on m with log-odds strength_A(x(n)) − strength_B(x(m)). The anchor
-`31058025154d` has g = 0. Each policy is parameterised by its slopes per doubling at one ship
+ships beats B on m with log-odds strength_A(x(n)) − strength_B(x(m)). The anchor, the
+scripted yardstick (as for per-size Elo), has g = 0: base Elo 1000 at 8 ships; its effective
+Elo at other sizes follows its own fitted curve (it has equal-size games only, at 1, 4, 16 and
+64, so its curve is tied to the networks' through them). Each policy is parameterised by its slopes per doubling at one ship
 and at 64 ships (x = −3 and +3), both bounded below by `MIN_SLOPE`, so strength rises with
 size across 1..64 ships: s is their mean and q is their difference over 12. Below one ship or
 above 64 the strength continues at the end slope. The design stays linear in the parameters,
@@ -83,6 +121,19 @@ gaps follow the raw head-to-heads far better: B4DR10D@100M against B4DR13D@600M 
 −66 Elo raw, −230 under the line and −95 under the quadratic. The collector steers by the
 latest fit (bucket information, crossover targets, follow-up probes and frozen forecasts), so
 batches collected after a switch to this model sample under it.
+
+The yardstick in the fit (pool of 2026-12-09, 1.03M eligible games, 71k of them the
+yardstick's): a 5-fold held-out log loss by cell (4 folds usable; the fifth is
+`insufficient_curvature` with and without the yardstick) gave, per game, 0.25361 without the
+yardstick and 0.25383 with it on network cells away from the ladder sizes, 0.43592 and 0.43589
+on network cells at 1v1, 4v4, 16v16 and 64v64 (0.43651 for the per-size fits), and 0.2274 on
+the yardstick's cells against 0.2250 for the per-size fits. The SD-Elo gap from the yardstick
+to its opponents differs from the per-size one by +23, −26, +129 and −69 Elo (games-weighted
+means) at 1, 4, 16 and 64 ships; busy networks differ by as much (+115 and +154 at 64v64 for
+`31058025154d` and `1fd093fbb816`), so the yardstick's curve fits about as well as a network's.
+Its games move network gaps at 64v64 by 34 Elo on average (at most 170). The full fit was
+already `slope_at_boundary` before the yardstick entered (low-end slopes of B15DR15D at 20M
+and 80M and B14DR14D at 50M at the bound).
 
 Collection writes to `store-sd-elo.sqlite`. The same store holds equal-size and unequal-size
 games. Use immutable checkpoint snapshots. The collector discovers accessible checkpoint
@@ -184,6 +235,9 @@ games reach the pool.
 - `matches.py`: v1's crossover walk (`walk`, `crossover`, `evaluator_round`), every network size
   at once in rounds; a draw is half a win (the walk compares the score, wins plus half the
   draws, with one half).
+- `leaderboard.py`: per-size Elo from the pool (`fit_size`, `SizeFit` with `rating` and `gap`),
+  the published tables (`publish`, `stamp`) and the `leaderboard` and `gap` commands. See "The
+  pool and per-size Elo".
 - `ladder.py`: `Ladder(evaluator, members, size)`, one Bradley-Terry ladder per team size (n
   against n). The anchor (the yardstick) is 1000 Elo, 400 Elo per factor 10 in the odds, a
   draw half a win; ratings of different sizes are not compared. `run` plays one size in one
@@ -323,7 +377,8 @@ after the 6,144 call in the same process). Per size, network cost grows about as
 
 ## Tests
 
-`lean/eval/tests`: the rolling queue, the drain, store reuse and identity, Bradley-Terry and
+`lean/eval/tests`: the pool reader (versions, scripted agents), the per-size fit (anchor, a
+known gap, draws, unratable members), the leaderboard stamp and the gap command; the rolling queue, the drain, store reuse and identity, Bradley-Terry and
 allocation, the crossover walk; many networks and scripted agents in one queue, each seat
 getting its own network's step (the routing), one call per job and ship bucket, unequal
 sizes read in both orientations (counts, Elo, styles).
