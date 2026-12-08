@@ -103,14 +103,14 @@ def test_replayed_ticks_equal_ticks_run_one_call_at_a_time():
         if replayed:
             graph = TickGraph(tick, roots, league_holders(tallies))
             assert tallies.games is games_tensor  # restored to the tensor it held
-        for _ in range(4):
+        for _ in range(5):  # ends between the two captures
             if graph is None:
                 roots, out = tick(roots)
             else:
                 out = graph.replay()
             outputs.append(out["position"].clone())
         if graph is not None:
-            roots = graph.roots
+            roots = graph.release()
             assert tallies.games is games_tensor
         results.append((roots, outputs, tallies.games.clone()))
     (eager_roots, eager_outputs, eager_games), (graph_roots, graph_outputs, graph_games) = results
@@ -118,6 +118,27 @@ def test_replayed_ticks_equal_ticks_run_one_call_at_a_time():
         torch.testing.assert_close(replay, eager)
     assert not torch.equal(graph_outputs[1], graph_outputs[2])  # fresh draws every replay
     torch.testing.assert_close(graph_games, eager_games)
-    assert int(graph_roots[0].count) == 5
+    assert int(graph_roots[0].count) == 6
     for eager, replay in zip(leaves(eager_roots), leaves(graph_roots), strict=True):
         torch.testing.assert_close(replay, eager)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
+def test_segments_reuse_the_graphs_memory():
+    device = torch.device("cuda")
+    tallies = Tallies(device)
+    tick = _tick(tallies)
+    roots = tree(device)
+    reserved = []
+    for _ in range(8):
+        roots, _ = tick(roots)
+        graph = TickGraph(tick, roots, league_holders(tallies))
+        for _ in range(3):
+            graph.replay()
+        roots = graph.release()
+        torch.cuda.synchronize()
+        segments = torch.cuda.memory._snapshot()["segments"]
+        reserved.append(
+            sum(s["total_size"] for s in segments if tuple(s["segment_pool_id"]) != (0, 0))
+        )
+    assert reserved[-1] == reserved[1]

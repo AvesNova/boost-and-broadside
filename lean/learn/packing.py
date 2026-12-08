@@ -885,9 +885,8 @@ def collect(
             for name, item in tick_records.items():
                 records.setdefault(name, []).append(item)
     if graph is not None:
-        states, carries, live = graph.roots
+        states, carries, live = graph.release(None if store is None else store.copy_stream)
         states, carries = list(states), list(carries)
-        graph.release(None if store is None else store.copy_stream)
 
     final = act_part(
         config, game_config, policy, opponents, states, carries, live, layout, generator, support

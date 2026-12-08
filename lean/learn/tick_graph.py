@@ -1,27 +1,30 @@
-"""A collection tick replayed as one CUDA graph (LearnConfig.collect_cuda_graphs).
+"""A collection tick replayed as CUDA graphs (LearnConfig.collect_cuda_graphs).
 
 The compiled tick (lean.learn.compiled's act, scripted, league and advance calls, and a packed
 run's per-part calls) is a few thousand small kernels, each launched from the host: on a slow
-CPU the host's launches, not the GPU, set the tick's time. TickGraph captures one whole tick
-(the same compiled calls, nothing compiled anew) into a torch.cuda.CUDAGraph and replays it,
+CPU the host's launches, not the GPU, set the tick's time. TickGraph captures the whole tick
+(the same compiled calls, nothing compiled anew) into torch.cuda.CUDAGraph and replays it,
 one host call a tick.
 
-A replay reads and writes fixed addresses. The tick's carried values (the game state, the
-collect carry: `roots`, any tree of dataclasses, named tuples, tuples, lists and dicts of
-tensors) live in buffers the graph owns: each replay reads them and, at its end, copies the
-tick's new values back into them. Tensors the tick reassigns on the league (its tallies:
+A replay reads and writes fixed addresses. The tick is captured `copies` times in a chain:
+capture k reads the carried values (the game state, the collect carry: `roots`, any tree of
+dataclasses, named tuples, tuples, lists and dicts of tensors) that capture k - 1 produced, and
+the last copies its new values into the buffers the first reads, so the replays run in turn
+with one copy of the carried values every `copies` ticks (the live policy's recurrent carry is
+the bulk of it). Tensors the tick reassigns on the league (its tallies:
 lean.learn.pool.League.record, draw) are copied back into the tensors they held before the
-capture the same way, and the league's attributes keep pointing at those. Everything else the
+capture by every replay, and the league's attributes keep pointing at those. Everything else the
 tick reads (the policy's weights, the league's network table, the segment's deals) is read at
-its address on every replay, so a graph is valid for one segment: collect captures it after
-the segment's first tick (which runs as before and compiles on the first segment) and frees it
-at the segment's end. Random draws come from the device's default generator, which a replay
-advances as the same kernels launched one by one would.
+its address on every replay, so the graphs are valid for one segment: collect captures them
+after the segment's first tick (which runs as before and compiles on the first segment) and
+frees them at the segment's end; every capture of the process allocates from one memory pool
+on one stream, so a segment reuses the previous one's memory. Random draws come from the
+device's default generator, which a replay advances as the same kernels launched one by one
+would.
 
-A replay's outputs (the tick's records) are overwritten by a later replay: the tick is captured
-twice, each graph with its own outputs, and the replays alternate, so the store's copies of one
-tick run while the next tick computes (the replay after waits for them); collect's own lists
-take clones.
+A replay's outputs (the tick's records) stay valid until the same capture replays again,
+`copies` ticks later: the store's copies of one tick run while the next tick computes (the
+capture's next replay waits for them); collect's own lists take clones.
 """
 
 import dataclasses
@@ -136,56 +139,92 @@ def league_holders(league) -> list:
     return holders
 
 
-class TickGraph:
-    """`tick(roots) -> (new_roots, outputs)` captured as CUDA graphs on buffers holding a copy
-    of `roots` (module docstring). `holders`: objects whose tensor attributes the tick may
-    reassign (league_holders), restored to their tensors before each capture and updated in
-    place by each replay. `roots` is the carried values after the replays so far; `replay()`
-    runs one tick and returns its outputs.
+_POOLS: dict = {}
 
-    The tick is captured `copies` times (one memory pool: the graphs replay one after
-    another), each with its own outputs, and the replays take them in turn: a replay's outputs
-    stay valid while the next `copies` - 1 ticks run, so the store's copies of one tick overlap
-    the next tick's work."""
+
+def capture_setting(device) -> tuple:
+    """(memory pool, capture stream) of the tick graphs on `device`, one each for the process,
+    made on first use: the pool is held by a small graph kept for the process (a pool whose
+    graphs are all freed cannot take another capture), and every capture runs on the one
+    stream (the pool's free memory is reused only on the stream it was taken on)."""
+    index = torch.device(device).index
+    index = torch.cuda.current_device() if index is None else index
+    if index not in _POOLS:
+        pool = torch.cuda.graph_pool_handle()
+        anchor = torch.cuda.CUDAGraph()
+        compute = torch.cuda.current_stream(index)
+        capture = torch.cuda.Stream(index)
+        capture.wait_stream(compute)
+        with torch.cuda.stream(capture):
+            anchor.capture_begin(pool, capture_error_mode="thread_local")
+            torch.ones(1, device=torch.device("cuda", index)).add_(1)
+            anchor.capture_end()
+        compute.wait_stream(capture)
+        _POOLS[index] = (pool, capture, anchor)
+    return _POOLS[index][:2]
+
+
+class TickGraph:
+    """`tick(roots) -> (new_roots, outputs)` captured `copies` times as CUDA graphs (module
+    docstring). `holders`: objects whose tensor attributes the tick may reassign
+    (league_holders), restored to their tensors before each capture and updated in place by
+    each replay. `roots` is the carried values after the replays so far; `replay()` runs one
+    tick and returns its outputs."""
 
     def __init__(self, tick, roots, holders=(), copies: int = 2):
-        self.roots = with_leaves(roots, [_buffer(tensor) for tensor in leaves(roots)])
+        first = with_leaves(roots, [_buffer(tensor) for tensor in leaves(roots)])
         attributes = _tensor_attributes(holders)
-        self.graphs, self.outputs = [], []
-        for _ in range(copies):
+        pool, self.stream = capture_setting(leaves(first)[0].device)
+        self.graphs, self.outputs, self.inputs = [], [], []
+        current = first
+        for index in range(copies):
             graph = torch.cuda.CUDAGraph()
-            pool = self.graphs[0].pool() if self.graphs else None
-            self.outputs.append(self._capture(graph, pool, tick, attributes))
+            last = index == copies - 1
+            current, outputs = self._capture(
+                graph, pool, tick, current, first if last else None, attributes
+            )
             self.graphs.append(graph)
+            self.outputs.append(outputs)
+            self.inputs.append(current)
+        self.inputs = [first, *self.inputs[:-1]]
         self._outputs = [leaves(outputs) for outputs in self.outputs]
         self.done_reading = [None] * copies
         self.count = 0
 
-    def _capture(self, graph, pool, tick, attributes):
+    @property
+    def roots(self):
+        """The carried values the next replay reads (the segment's state after the replays)."""
+        return self.inputs[self.count % len(self.graphs)]
+
+    def _capture(self, graph, pool, tick, roots, into, attributes):
+        """Capture `tick` on `roots`; with `into` (a tree of buffers like `roots`) its new
+        values are copied there, else they are left as the graph's outputs. Returns (the new
+        carried values: `into` or the graph's, the other outputs)."""
         compute = torch.cuda.current_stream()
-        capture = torch.cuda.Stream(compute.device)
+        capture = self.stream
         capture.wait_stream(compute)
         with torch.cuda.stream(capture):
             graph.capture_begin(pool, capture_error_mode="thread_local")
             try:
-                new_roots, outputs = tick(self.roots)
-                before, after = positions(self.roots), positions(new_roots)
+                new_roots, outputs = tick(roots)
+                before, after = positions(roots), positions(new_roots)
                 if len(before) != len(after):
                     raise RuntimeError(
                         f"the tick returned {len(after)} carried tensors for {len(before)}"
                     )
-                written = {}
                 for buffer, value in zip(before, after, strict=True):
                     if value.shape != buffer.shape or value.dtype != buffer.dtype:
                         raise RuntimeError(
                             f"a carried tensor changed from {tuple(buffer.shape)} "
                             f"{buffer.dtype} to {tuple(value.shape)} {value.dtype}"
                         )
-                    if written.setdefault(id(buffer), (buffer, value))[1] is not value:
-                        raise RuntimeError("one carried tensor took two new values")
-                pairs = [
-                    (buffer, value) for buffer, value in written.values() if value is not buffer
-                ]
+                pairs = []
+                if into is not None:
+                    written = {}
+                    for buffer, value in zip(positions(into), after, strict=True):
+                        if written.setdefault(id(buffer), (buffer, value))[1] is not value:
+                            raise RuntimeError("one carried tensor took two new values")
+                    pairs = [(b, v) for b, v in written.values() if v is not b]
                 for holder, name, original in attributes:
                     value = getattr(holder, name)
                     if value is not original:
@@ -206,13 +245,13 @@ class TickGraph:
             finally:
                 graph.capture_end()
         compute.wait_stream(capture)
-        return outputs
+        return (new_roots if into is None else into), outputs
 
     def replay(self, after=None):
         """One tick; returns its outputs in new containers (the tensors are the graph's, valid
-        until the replay `copies` ticks later). `after`: a stream (the store's copy stream)
-        whose work reads earlier replays' outputs; a replay waits for the reads queued there
-        before the previous replay, the ones of its own outputs."""
+        until the same capture replays again, `copies` ticks later). `after`: a stream (the
+        store's copy stream) whose work reads earlier replays' outputs; a replay waits for the
+        reads queued there before its capture's previous replay was followed by another."""
         compute = torch.cuda.current_stream()
         index = self.count % len(self.graphs)
         if after is not None:
@@ -225,9 +264,13 @@ class TickGraph:
         self.count += 1
         return with_leaves(self.outputs[index], self._outputs[index], new_containers=True)
 
-    def release(self, after=None) -> None:
-        """Free the graphs and their memory once the work queued so far, and `after`'s (a
-        stream still reading the replays' outputs), is done with them."""
+    def release(self, after=None):
+        """Free the graphs once the work queued so far, and `after`'s (a stream still reading
+        the replays' outputs), is done with their memory. Returns the carried values (roots)
+        in tensors of their own."""
+        roots = self.roots
+        roots = with_leaves(roots, [_buffer(tensor) for tensor in leaves(roots)])
         if after is not None:
             torch.cuda.current_stream().wait_stream(after)
-        del self.graphs, self.outputs, self._outputs
+        del self.graphs, self.outputs, self._outputs, self.inputs
+        return roots

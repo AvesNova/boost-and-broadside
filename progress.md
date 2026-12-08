@@ -11,6 +11,13 @@
   identity across parts; rebuilding the trees broke it): trees now keep shared objects shared.
   Next: before/after on the real trainer (fork of B16CR16C and B25DR25D, 5 updates each, the
   5th profiled). ETA numbers 05:25 (worst 05:50).
+- 05:25 Laptop (performance profile, fast host): both ticks were already ~GPU-bound here
+  (plain 28.2 ms wall vs 26.9 ms kernels a tick; packed 33.4 ms vs ~31). Host calls a tick:
+  plain ~1,500 launches -> 1 graph launch + ~70 calls; packed ~4,700 -> 1 + ~80.
+  Collect s/update: plain 14.13 -> 14.60 (one graph: the replay waited for the store's D2H
+  copies, serial); packed 17.11 -> 16.72. Fixed: two alternating captures (one pool), so
+  the copies of tick t overlap tick t+1. Next: plain re-measure, then a slow-host emulation
+  (pinned to the 4 E-cores, 12-15) before/after for both. ETA 06:30 (worst 07:00).
 
 ---
 
