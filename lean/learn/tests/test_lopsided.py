@@ -1,20 +1,25 @@
 """The lopsided league (LearnConfig.lopsided_splits): the rungs' rules, the uneven deals with
-the live policy on the smaller side, the per-member controller's direction and the default
-(off) left as it was."""
+the live policy on the smaller side, the per-member controller's direction, the spread of each
+game's handicap, the wide rungs up to 3:1 and the default (off) left as it was."""
 
 import dataclasses
+import json
 import math
+import sys
 
 import pytest
 import torch
 
-from lean.learn import League, LearnConfig, WeightAverages, collect
+from lean import train
+from lean.learn import League, LearnConfig, WeightAverages, collect, load_checkpoint
 from lean.learn.pool import (
     SCRIPTED,
     handicap_from_win_rate,
     lopsided_rungs,
+    lower_rung,
     rung_log_ratios,
     rung_weights,
+    spread_handicap,
 )
 from lean.learn.rollout import draw_next_episodes, redeal
 from lean.learn.tests.setting import small
@@ -138,7 +143,7 @@ def test_the_deal_pool_holds_a_block_per_rung_with_the_live_side_smaller():
 def test_redeal_gives_league_games_their_members_rung_and_self_play_stays_even(handicap):
     envs = 64
     config, game_config, policy, opponent, state, carry, generator = small(
-        envs, league=True, lopsided_splits=SPLITS, **FOUR
+        envs, league=True, lopsided_splits=SPLITS, lopsided_spread=0.0, **FOUR
     )
     league = opponent.league
     league.open(policy, WeightAverages(policy, config), slot=carry.slot)
@@ -163,7 +168,7 @@ def test_redeal_gives_league_games_their_members_rung_and_self_play_stays_even(h
 def test_a_handicap_between_two_rungs_mixes_them():
     envs = 512
     config, game_config, policy, opponent, state, carry, generator = small(
-        envs, league=True, lopsided_splits=SPLITS, **FOUR
+        envs, league=True, lopsided_splits=SPLITS, lopsided_spread=0.0, **FOUR
     )
     league = opponent.league
     league.open(policy, WeightAverages(policy, config), slot=carry.slot)
@@ -224,3 +229,172 @@ def test_a_lopsided_league_state_round_trips_and_a_fork_starts_from_the_win_rate
     expected = 400.0 * math.log10(0.99 / 0.01) / 1100.0
     assert forked.handicap[SCRIPTED].item() == pytest.approx(expected, rel=1e-5)
     assert forked.handicap_step.item() == pytest.approx(config.lopsided_step)
+
+
+# The wide rungs: handicaps up to 3:1 with the live side never below 2 ships.
+WIDE = SPLITS + ((2, 5), (2, 6))
+
+
+def wide_config(**overrides) -> LearnConfig:
+    return lopsided_config(lopsided_splits=WIDE, lopsided_ratio_maximum=3.0, **overrides)
+
+
+def test_the_wide_rungs_reach_three_to_one_with_at_least_two_live_ships():
+    config = wide_config()
+    rungs = lopsided_rungs(config)
+    assert rungs == ((4, 4), *WIDE)
+    assert min(live for live, _ in rungs) == 2  # no 1-ship rung
+    assert all(live + league <= 8 for live, league in rungs)
+    ratios = [league / live for live, league in rungs]
+    assert ratios == sorted(ratios) and ratios[-1] == 3.0
+    assert League(config).handicap_top == pytest.approx(math.log2(3.0))
+    with pytest.raises(ValueError):  # 2v6 is above the default cap of 2
+        lopsided_rungs(lopsided_config(lopsided_splits=WIDE))
+    with pytest.raises(ValueError):
+        lopsided_rungs(wide_config(lopsided_spread=-0.1))
+
+
+def test_the_controller_clamps_at_the_wide_top_rung():
+    config = wide_config()
+    _, _, policy, *_ = small(2)
+    league = open_league(config, policy)
+    member = torch.tensor([SCRIPTED])
+    league.handicap[SCRIPTED] = 1.58
+    yes, no = torch.tensor([True]), torch.tensor([False])
+    for _ in range(10):
+        league.record(member, yes, yes, no, torch.tensor([5]))
+    assert league.handicap[SCRIPTED].item() == pytest.approx(math.log2(3.0))
+
+
+def test_the_spread_draw_centres_on_the_handicap_and_clips_at_both_ends():
+    top = math.log2(3.0)
+    generator = torch.Generator().manual_seed(1)
+    games = 200_000
+    middle = spread_handicap(torch.full((games,), 0.8), 0.25, top, generator)
+    assert middle.mean().item() == pytest.approx(0.8, abs=0.005)
+    assert middle.std().item() == pytest.approx(0.25, abs=0.005)
+    low = spread_handicap(torch.zeros(games), 0.25, top, generator)
+    assert low.min().item() == 0.0
+    assert (low == 0.0).float().mean().item() == pytest.approx(0.5, abs=0.01)
+    high = spread_handicap(torch.full((games,), top), 0.25, top, generator)
+    assert high.max().item() == pytest.approx(top)
+    assert (high == high.max()).float().mean().item() == pytest.approx(0.5, abs=0.01)
+    state = generator.get_state()
+    same = torch.full((5,), 0.3)
+    assert spread_handicap(same, 0.0, top, generator) is same  # no draw at spread 0
+    assert torch.equal(generator.get_state(), state)
+
+
+def test_a_spread_games_mean_log_ratio_is_the_handicap():
+    league = League(wide_config())
+    games = 100_000
+    league.handicap.fill_(0.8)
+    split = league.draw_splits(
+        torch.full((games,), SCRIPTED),
+        torch.zeros(games, dtype=torch.long),
+        torch.ones(games, dtype=torch.bool),
+        torch.Generator().manual_seed(2),
+    )
+    log_ratio = league.log_ratios[split]
+    assert log_ratio.mean().item() == pytest.approx(0.8, abs=0.01)
+    # The rungs' own mixing (about 0.3 doublings apart) adds to sigma's spread.
+    assert 0.25 < log_ratio.std().item() < 0.35
+    assert set(split.tolist()) == set(range(len(league.rungs)))
+    assert league.split_dealt[SCRIPTED].sum().item() == games
+
+
+def test_spread_zero_draws_the_rungs_exactly_as_the_interpolation():
+    league = League(wide_config(lopsided_spread=0.0))
+    games = 4096
+    league.handicap.uniform_(0.0, 1.7)
+    member = torch.randint(0, league.members, (games,))
+    generator = torch.Generator().manual_seed(3)
+    state = generator.get_state()
+    split = league.draw_splits(
+        member, torch.zeros(games, dtype=torch.long), torch.ones(games, dtype=torch.bool), generator
+    )
+    generator.set_state(state)
+    lower, fraction = lower_rung(league.handicap.index_select(0, member), league.log_ratios)
+    expected = lower + (torch.rand(games, generator=generator) < fraction).long()
+    assert torch.equal(split, expected)
+
+
+def test_the_wide_deal_pool_has_fixed_shapes_and_redeals_near_the_top_rung():
+    envs = 16
+    config, game_config, policy, opponent, state, carry, generator = small(
+        envs, league=True, lopsided_splits=WIDE, lopsided_ratio_maximum=3.0, **FOUR
+    )
+    slots = state.exists.shape[1]
+    assert slots == 8
+    pools = [
+        draw_next_episodes(config, game_config, policy, opponent, envs, slots, generator, "cpu")
+        for _ in range(2)
+    ]
+    for pool in pools:  # the same shapes every segment: one compile
+        assert pool.blocks == 6 and pool.learner_team.shape == (6 * envs,)
+        assert pool.state.exists.shape == (6 * envs, slots)
+        live, other = team_counts(pool.state, pool.learner_team)
+        for block, (live_ships, league_ships) in enumerate(lopsided_rungs(config)):
+            rows = slice(envs * block, envs * (block + 1))
+            assert (live[rows] == live_ships).all() and (other[rows] == league_ships).all()
+    league = opponent.league
+    league.open(policy, WeightAverages(policy, config), slot=carry.slot)
+    league.handicap.fill_(league.handicap_top)
+    carry = dataclasses.replace(carry, next_episodes=pools[0])
+    state, carry = redeal(opponent, state, carry, torch.ones(envs, dtype=torch.bool), generator)
+    assert state.exists.shape == (envs, slots)
+    live, other = team_counts(state, carry.learner_team)
+    # At the top the spread falls below it about half the time, onto 2v5 (and lower, rarely).
+    assert carry.split.min().item() >= 3
+    league_games = slice(envs // 2, envs)
+    assert (live[league_games] == 2).all()
+    assert set(other[league_games].tolist()) <= {4, 5, 6}
+
+
+def test_a_checkpoint_without_the_spread_resumes_without_it():
+    saved = dataclasses.asdict(lopsided_config())
+    del saved["lopsided_spread"]
+    assert train.checkpoint_learn_config(saved).lopsided_spread == 0.0
+    assert train.checkpoint_learn_config(dataclasses.asdict(wide_config())).lopsided_spread == 0.25
+
+
+def test_a_fork_may_add_rungs_on_top_of_its_checkpoints():
+    _, _, policy, *_ = small(2)
+    narrow = open_league(lopsided_config(), policy)
+    narrow.handicap[SCRIPTED] = 0.9
+    narrow.split_games[SCRIPTED, 3] = 7.0
+    wide = League(wide_config())
+    wide.load(narrow.state(), policy, WeightAverages(policy, wide_config()))
+    assert wide.handicap[SCRIPTED].item() == pytest.approx(0.9)
+    assert wide.split_games[SCRIPTED].tolist() == [0.0, 0.0, 0.0, 7.0, 0.0, 0.0]
+    other = lopsided_config(lopsided_splits=((3, 5), (2, 4)))
+    with pytest.raises(ValueError):  # not an extension: the rung indices would change meaning
+        League(other).load(narrow.state(), policy, WeightAverages(policy, other))
+
+
+def test_a_smoke_fork_into_the_wide_spread_league_runs(monkeypatch, tmp_path, capsys):
+    source, forked = tmp_path / "source", tmp_path / "forked"
+
+    def run(*arguments):
+        monkeypatch.setattr(
+            sys, "argv", ["lean.train", "--smoke", "--device", "cpu", "--wandb", "off", *arguments]
+        )
+        train.main()
+
+    run("--stage", "rl", "--team-size", "4", "--updates", "2", "--out", str(source))
+    settings = tmp_path / "wide.json"
+    learn = {
+        "lopsided_splits": [list(split) for split in WIDE],
+        "lopsided_ratio_maximum": 3.0,
+        "lopsided_spread": 0.25,
+    }
+    settings.write_text(json.dumps({"learn": learn}))
+    capsys.readouterr()
+    fork = ("--fork", str(train.latest_checkpoint(source)), "--out", str(forked), "--updates", "4")
+    run(*fork, "--settings", str(settings))
+    lines = capsys.readouterr().out.splitlines()
+    lopsided = [line for line in lines if " lopsided [" in line]
+    assert lopsided and all("2v6:" in line for line in lopsided)
+    final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
+    assert final["learn_config"]["lopsided_spread"] == 0.25
+    assert tuple(tuple(rung) for rung in final["league"]["rungs"]) == ((4, 4), *WIDE)
