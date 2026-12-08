@@ -66,6 +66,7 @@ def snapshot(pool: Pool, fit: Fit, elapsed: float) -> dict:
     policies = fit.policies((1, 2, 4, 8, 16, 32, 64))
     for identity, policy in policies.items():
         descriptions = pool.agents.get(identity, [])
+        policy["kind"] = pool.kinds.get(identity)
         policy["checkpoints"] = sorted({spec["checkpoint"] for spec in descriptions})
         policy["weights"] = descriptions[0]["weights"] if descriptions else None
         policy["observed_size_range"] = fit.size_ranges[identity]
@@ -336,7 +337,9 @@ def make_parser():
     for name in ("fit", "collect", "validate"):
         command = commands.add_parser(name)
         command.add_argument("pool", type=Path, help="directory containing the master stores")
-        command.add_argument("--anchor", default=ANCHOR, help="full-store reference policy ID")
+        command.add_argument(
+            "--anchor", default=ANCHOR, help="reference agent ID (default the yardstick)"
+        )
         command.add_argument(
             "--output", type=Path, help="fit JSON file or collection report folder"
         )

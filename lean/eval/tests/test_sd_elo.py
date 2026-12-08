@@ -59,9 +59,16 @@ def test_full_store_filters_and_reorients(tmp_path):
         store.connection.close()
 
     pool = Pool.read(tmp_path, game)
-    assert pool.counts == {("a", "b", 10, 4): (2, 2, 2), ("a", "a", 4, 10): (0, 2, 0)}
+    # Scripted and random agents qualify by the conditions' game version alone.
+    assert pool.counts == {
+        ("a", "b", 10, 4): (2, 2, 2),
+        ("a", "a", 4, 10): (0, 2, 0),
+        ("b", "script", 4, 10): (0, 2, 0),
+        ("b", "random", 4, 10): (0, 2, 0),
+    }
     assert set(pool.agents) == {"a", "b"}
-    assert pool.stores["store-old.sqlite"] == dict(total=10, eligible=4, equal_self_play=1)
+    assert pool.kinds == dict(a="network", b="network", script="scripted", random="random")
+    assert pool.stores["store-old.sqlite"] == dict(total=10, eligible=6, equal_self_play=1)
 
 
 SYNTHETIC_SIZES = (1, 2, 4, 8, 16, 32)
