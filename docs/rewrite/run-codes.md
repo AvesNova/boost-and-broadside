@@ -40,6 +40,12 @@ GameConfig has an entry). `states.json` also holds a baseline (the defaults of t
 registration), which gives the value of a setting a state predates and is what the tags are
 measured against; after a new setting lands, run `python -m lean.runcodes extend-baseline` with
 the tree that has it (new defaults are taken to be the setting's off value). The state-critic settings are in the map and the baseline.
+A setting read only while another is set is gated (`GATES` in `lean/runcodes/settings.py`): it
+is left out of a state while that one is empty, so its default changes no number of a run
+without the feature. `learn.lopsided_spread` (default 0.25) is gated on
+`learn.lopsided_splits`; its baseline is 0.0, entered by hand (extend-baseline reads the
+defaults, where the gate leaves it out), so the lopsided runs before it (B16DR24D, B16CR24C)
+keep their meaning: no spread.
 
 ## Name forms
 
