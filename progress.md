@@ -5,6 +5,12 @@
   the whole collection tick (existing compiled calls captured, no new compile), recaptured once
   per segment (512 ticks); league tallies the tick reassigns are copied back in place inside the
   graph. Code first (CPU), then profile + measure on the GPU. ETA first numbers 05:30 (worst 06:30).
+- 04:40 Worked: lean/learn/tick_graph.py + both collects. Graph vs no graph bitwise equal on
+  the same seeds, 600 ticks, plain (league networks playing) and packed row_per_size.
+  Didn't (fixed): packed capture recompiled packed_act (Dynamo guards `constants.uniform`
+  identity across parts; rebuilding the trees broke it): trees now keep shared objects shared.
+  Next: before/after on the real trainer (fork of B16CR16C and B25DR25D, 5 updates each, the
+  5th profiled). ETA numbers 05:25 (worst 05:50).
 
 ---
 

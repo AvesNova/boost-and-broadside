@@ -61,6 +61,18 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   sizing off). The critic's support (`returns.value_support`) is built on the device once per
   process (cached per ranges, bins and device) and passed into the graphs; the next-state support is a policy buffer (a table made
   with torch.tensor inside a graph is a pageable copy at every call).
+- `tick_graph.py`: `TickGraph`, the collection tick replayed as one CUDA graph
+  (`LearnConfig.collect_cuda_graphs`, default on; static shapes on a GPU). `collect` (both
+  layouts) runs a segment's first tick as before, then captures the whole tick (the compiled
+  act, scripted, league and advance calls; a packed run's every part and its packed records)
+  with torch.cuda.CUDAGraph and replays it for the other ticks; the graph is freed at the
+  segment's end, so anything set between segments (league.prepare's table, the deals, the
+  weights) is captured afresh. The state and carry live in buffers the graph owns (each
+  replay copies the tick's new values back into them); the league tallies the tick reassigns
+  (`record`, `draw`) are copied back into the tensors they held before the capture. A
+  replay's records are overwritten by the next replay: the next replay waits for the store's
+  copy stream, and collect's own lists take clones. Graph and no graph are bitwise equal on
+  the same seeds (600 ticks, plain and packed, league networks playing).
 - `lean/train.py`: the stages, checkpoints, `--resume`, the graceful stop (`StopRequest`).
 - `parallel.py`: data-parallel training over torchrun processes (`DataParallel`, `start`):
   each process its share of the environments and its own rollout; `update(parallel=...)` sums
