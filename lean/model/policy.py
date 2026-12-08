@@ -191,17 +191,19 @@ def incoming_targets(config: ModelConfig, record: Tensor) -> tuple[Tensor, Tenso
 
 # ModelConfig.game_token's values.
 GAME_TOKEN_MODES = ("full", "cross", "none", "register")
-# The game token modes packed games support (Packing): each packed game's own trunk token.
-PACKED_GAME_TOKEN_MODES = ("full", "register")
 
 
 class Packing(NamedTuple):
     """Several games in one row (packed games, lean/model/NOTES.md "Packed games"): the row's
-    G game tokens lead its trunk, then its N ship slots; `slot_game` (B, N) long is each ship
+    G game tokens (trunk tokens with game_token "full" and "register", map memory rows with
+    "cross", none with "none"), then its N ship slots; `slot_game` (B, N) long is each ship
     slot's game in its row (0 to G - 1). A game's tokens (its game token and its ships) attend
-    only each other and the row's fields, which every game of the row shares. With packing the
-    observation's globals are (..., G, GLOBAL_FEATURES), one row per game, and a reset is
-    (..., G), one per game."""
+    only each other, their own game's map memory row ("cross") and their own game's field
+    slots: the row's F field slots are shared, each game uses a subset of them. With packing
+    the observation's globals are (..., G, GLOBAL_FEATURES), one row per game, its field_mask
+    (..., G, F), each game's field slots in use (its field and field_pos are the row's: a slot
+    in use by several games holds the same field in each), and a reset is (..., G), one per
+    game."""
 
     slot_game: Tensor
 
@@ -280,11 +282,11 @@ class ModelConfig:
     input Obs.globals and the arena centre's position code; a query and a key in every
     spatial sublayer, with its own temporal state. "cross": the same input, encoded as the
     fields are (the shared Linear and norm, then the map memory's projection) into one more
-    map memory row: a key and a value in every spatial sublayer, never a query, never
-    updated by the blocks, no temporal state. "none": no game token. "register": a full
-    trunk token whose input is a learned constant (no globals, no position code), extra
-    compute only. In every mode the carry keeps the 1 + N layout; its row 0 stays zero in
-    "cross" and "none".
+    map memory row (one per game with packed games): a key and a value in every spatial
+    sublayer, never a query, never updated by the blocks, no temporal state. "none": no game
+    token. "register": a full trunk token whose input is a learned constant (no globals, no
+    position code), extra compute only. In every mode the carry keeps the 1 + N layout (G + N
+    with packed games); its game rows stay zero in "cross" and "none".
     globals_in_ships: every ship token's input also holds Obs.globals (the ship projection's
     input wider by GLOBAL_FEATURES).
     temporal: each block starts with a temporal sublayer (the default). False: no temporal
@@ -721,10 +723,10 @@ class Encoder(nn.Module):
         """ship (..., N, ship_inputs), pending (..., N) long (0 .. actions, `actions` for none),
         game (..., G, game_inputs) (G 1, or the packed games), field (..., F, field_inputs) to
         the trunk tokens (..., G + N, width), games first, and the map memory (..., F,
-        map_width). With game_token
-        "cross" the memory is (..., 1 + F, map_width), game first, and the tokens (..., N,
-        width); "none": tokens (..., N, width); "register": tokens (..., G + N, width), a
-        register per game first (`game`'s values are not read in either)."""
+        map_width). With game_token "cross" the memory is (..., G + F, map_width), games
+        first, and the tokens (..., N, width); "none": tokens (..., N, width); "register":
+        tokens (..., G + N, width), a register per game first (`game`'s values are not read in
+        either)."""
         ships = self.ship(ship, pending)
         fields = self.field(field)
         if self.game_token == "full":
@@ -1148,14 +1150,9 @@ class Policy(nn.Module):
         )
 
     def _check_packing(self, privileged, opponent_win_rate) -> None:
-        """Packed games (Packing) need each game's own trunk token (PACKED_GAME_TOKEN_MODES) and
-        no critic input beside the observation (one record per seat, not per game)."""
+        """Packed games (Packing) need no critic input beside the observation (one record per
+        seat, not per game)."""
         config = self.config
-        if config.game_token not in PACKED_GAME_TOKEN_MODES:
-            raise ValueError(
-                f"packed games need game_token in {PACKED_GAME_TOKEN_MODES} (each game its own "
-                f"trunk token), not {config.game_token!r}"
-            )
         if config.critic_record is not None or config.opponent_win_rate_critic:
             raise ValueError(
                 "packed games do not support the privileged, state or opponent-win-rate critics"
@@ -1168,8 +1165,8 @@ class Policy(nn.Module):
     ) -> tuple[Frame, Frame]:
         """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the `games`
         game tokens isotropic at the origin when they are trunk tokens, then the ships at
-        their positions and headings) and the map memory's (the game token isotropic at the
-        origin with game_token "cross", then each field at its centre, heading towards the
+        their positions and headings) and the map memory's (the `games` game tokens isotropic at
+        the origin with game_token "cross", then each field at its centre, heading towards the
         origin)."""
         ships = (pos, heading, torch.zeros_like(heading, dtype=torch.bool))
         fields = (
@@ -1180,7 +1177,7 @@ class Policy(nn.Module):
         if self.config.game_token_in_trunk:
             ships = with_centre(*ships, games)
         if self.config.game_token == "cross":
-            fields = with_centre(*fields)
+            fields = with_centre(*fields, games)
         tokens, fields = self.rotary.frame(*ships), self.rotary.frame(*fields)
         return (
             Frame(*(part.flatten(0, 1) for part in tokens)),
@@ -1226,6 +1223,11 @@ class Policy(nn.Module):
         # Packed games: one globals row per game (G of them), the ship slots' games.
         games = 1 if packing is None else obs["globals"].shape[-2]
         slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
+        if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
+            raise ValueError(
+                "packed games need the field mask per game, (..., G, F) as the globals are "
+                f"(..., G, features), not {tuple(obs['field_mask'].shape)}"
+            )
 
         # Token inputs: the features and the position code of the offset positions; the game
         # token reads the arena centre's code (the origin, offset like any token; v2's inputs.py).
@@ -1283,41 +1285,48 @@ class Policy(nn.Module):
             )
 
         # The game token (a trunk token or a map memory row) is always a key, so every query
-        # has one even with no field in use. Without it ("none"), an environment with no
-        # living ship and no field in use has every ship slot as a key, so no query is left
+        # has one even with no field in use. Without it ("none"), a game with no living ship
+        # and no field in use has every one of its ship slots as a key, so no query is left
         # without one (those rows' outputs are meaningless, as any masked row's).
+        field_mask = obs["field_mask"]  # (T, E, F); with packing (T, E, G, F), per game
         always = torch.ones_like(obs["key_mask"][..., :1])
         ship_keys = obs["key_mask"]
-        if self.config.game_token == "none":
-            any_key = ship_keys.any(-1, keepdim=True) | obs["field_mask"].any(-1, keepdim=True)
+        if self.config.game_token == "none" and packing is None:
+            any_key = ship_keys.any(-1, keepdim=True) | field_mask.any(-1, keepdim=True)
             ship_keys = ship_keys | ~any_key
+        elif self.config.game_token == "none":  # per game: its own ship slots and fields
+            own_game = (
+                slot_game[..., None, :] == torch.arange(games, device=slot_game.device)[:, None]
+            )
+            any_key = (own_game & ship_keys[..., None, :]).any(-1) | field_mask.any(-1)
+            ship_keys = ship_keys | ~any_key.gather(-1, slot_game)
         if packing is not None:
             always = always.expand(ticks, envs, games)
         live = torch.cat([always, obs["key_mask"]], -1) if in_trunk else obs["key_mask"]
         trunk_keys = torch.cat([always, ship_keys], -1) if in_trunk else ship_keys
-        memory_keys = torch.cat([always, obs["field_mask"]], -1) if cross else obs["field_mask"]
         if packing is None:
+            memory_keys = torch.cat([always, field_mask], -1) if cross else field_mask
             attendable = torch.cat([trunk_keys, memory_keys], -1).flatten(0, 1)[:, None, None, :]
         else:
             # Block-diagonal per query (T E, 1, Q, K): a game's tokens attend their own game's
-            # tokens and every field of the row (shared by its games). A game token is always a
-            # key of its own game, so every query has one.
-            token_game = torch.cat(
-                [
-                    torch.arange(games, device=slot_game.device).expand(ticks, envs, games),
-                    slot_game,
-                ],
-                -1,
+            # tokens, its own map memory row ("cross") and its own field slots. A game token
+            # (a trunk token or a map memory row) is always a key of its own game, so every
+            # query has one.
+            game_index = torch.arange(games, device=slot_game.device)
+            token_game = (
+                torch.cat([game_index.expand(ticks, envs, games), slot_game], -1)
+                if in_trunk
+                else slot_game
             )
-            same_game = token_game[..., :, None] == token_game[..., None, :]
             count = token_game.shape[-1]
-            attendable = torch.cat(
-                [
-                    same_game & trunk_keys[..., None, :],
-                    memory_keys[..., None, :].expand(ticks, envs, count, memory_keys.shape[-1]),
-                ],
-                -1,
-            ).flatten(0, 1)[:, None]
+            same_game = token_game[..., :, None] == token_game[..., None, :]
+            memory_keys = field_mask.gather(
+                -2, token_game[..., None].expand(ticks, envs, count, field_mask.shape[-1])
+            )
+            if cross:
+                memory_keys = torch.cat([token_game[..., None] == game_index, memory_keys], -1)
+            trunk_attendable = same_game & trunk_keys[..., None, :]
+            attendable = torch.cat([trunk_attendable, memory_keys], -1).flatten(0, 1)[:, None]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
@@ -1331,19 +1340,22 @@ class Policy(nn.Module):
         elif packing is None:
             fresh = (~reset)[:, :, None, None].float()
         else:  # per token: each game's tokens reset with their game
-            token_reset = torch.cat([reset, reset.gather(-1, slot_game)], -1)
+            token_reset = reset.gather(-1, slot_game)
+            if in_trunk:
+                token_reset = torch.cat([reset, token_reset], -1)
             fresh = (~token_reset)[..., None].float()
 
         # The trunk tokens before the ships: the game tokens' rows when they are trunk tokens.
-        # Without one the carry's row 0 is not read and stays zero.
+        # Without them the carry's game rows (its first `games`) are not read and stay zero.
         lead = games if in_trunk else 0
         new_carry = []
         for index, block in enumerate(self.blocks):
             if block.temporal is not None:
-                block_carry = carry[index] if in_trunk else carry[index][:, 1:]
+                block_carry = carry[index] if in_trunk else carry[index][:, games:]
                 tokens, block_carry = block.temporal(tokens, block_carry, fresh, keep)
                 if not in_trunk:
-                    block_carry = torch.cat([torch.zeros_like(block_carry[:, :1]), block_carry], 1)
+                    unread = torch.zeros_like(carry[index][:, :games], dtype=block_carry.dtype)
+                    block_carry = torch.cat([unread, block_carry], 1)
                 new_carry.append(block_carry)
             tokens = tokens.flatten(0, 1)
             for spatial in block.spatial:
