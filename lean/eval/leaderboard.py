@@ -241,6 +241,13 @@ def publish(pool_directory: Path, sizes, output: Path, anchor: str = ANCHOR) -> 
     `stamp.json` for all sizes. Returns the stamp."""
     pool = Pool.read(pool_directory, game_config())
     results = {size: fit_size(pool, size, anchor) for size in sizes}
+    return write_tables(pool_directory, pool, results, output, anchor)
+
+
+def write_tables(
+    pool_directory: Path, pool: Pool, results: dict[int, SizeFit], output: Path, anchor: str
+) -> dict:
+    """`publish`'s files for fits already made from `pool`; returns the stamp."""
     whole = stamp(pool_directory, pool, results, anchor)
     for size, result in results.items():
         size_stamp = dict(
