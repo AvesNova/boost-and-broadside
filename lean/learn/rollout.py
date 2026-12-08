@@ -196,6 +196,8 @@ class Rollout:
     observation fields constant within an episode (lean.contract.EPISODE_CONSTANT) and
     the position offset, once per deal (rows r < E: environment r as the segment started;
     E + k: the segment's deal k). A RolloutStore keeps these instead of the per-tick copies.
+    A packed run's table holds only the position offset (its fields are stored per tick,
+    lean.learn.packing.packed_table).
     action: (T, S, N) long joint actions sampled on that tick's observation. teacher: (T, S,
     M, TEACHER_WIDTH) float16 the scripted agent's distribution there on the seat's own rows
     only (its living ships in own_slots' order, M = LearnConfig.team_size_maximum; zero past
