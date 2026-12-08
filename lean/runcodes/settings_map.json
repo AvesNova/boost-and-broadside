@@ -79,6 +79,7 @@
  "learn.lopsided_target": "rl",
  "learn.lopsided_step": "rl",
  "learn.lopsided_elo_per_doubling": "rl",
+ "learn.lopsided_spread": "rl",
  "learn.checkpoint_every": "none",
  "model.width": "both",
  "model.blocks": "both",

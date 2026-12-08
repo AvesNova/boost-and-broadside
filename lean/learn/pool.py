@@ -410,10 +410,16 @@ class League:
 
     def draw_splits(self, member: Tensor, split: Tensor, done: Tensor, generator) -> Tensor:
         """The lopsided league's rung for the league environments in `done` (L,) bool, drawn
-        from their (new) `member`'s handicap (rung_weights: the two rungs around it); the
-        others keep `split` (L,) long. Counts the draws in split_dealt. In the tick: no host
-        reads."""
-        handicap = self.handicap.index_select(0, member.clamp(min=0))
+        from their (new) `member`'s handicap h: h' = h + Normal(0, lopsided_spread) within
+        [0, the top rung's log2 ratio] (h itself at spread 0, no draw), then the two rungs
+        around h' (rung_weights); the others keep `split` (L,) long. Counts the draws in
+        split_dealt. In the tick: no host reads."""
+        handicap = spread_handicap(
+            self.handicap.index_select(0, member.clamp(min=0)),
+            self.lopsided_config.lopsided_spread,
+            self.handicap_top,
+            generator,
+        )
         lower, fraction = lower_rung(handicap, self.log_ratios)
         uniform = torch.rand(
             member.shape[0], dtype=handicap.dtype, **random_keywords(generator, handicap.device)
@@ -1191,12 +1197,21 @@ class League:
             self._freeze()
         if self.lopsided:
             if "handicap" in state:
-                if tuple(tuple(rung) for rung in state["rungs"]) != self.rungs:
+                # The checkpoint's rungs, or the first of these (a fork that adds rungs on
+                # top: its games' rung indices keep their meaning, the new rungs' per-rung
+                # tallies start at 0).
+                saved = tuple(tuple(rung) for rung in state["rungs"])
+                if self.rungs[: len(saved)] != saved:
                     raise ValueError(
-                        f"the checkpoint's lopsided rungs {state['rungs']} are not {self.rungs}"
+                        f"the checkpoint's lopsided rungs {state['rungs']} are neither "
+                        f"{self.rungs} nor their first rungs"
                     )
-                for name in (*self.LOPSIDED_TALLIES, "handicap_step"):
+                for name in ("handicap", "handicap_step"):
                     setattr(self, name, state[name].to(self.device).clone())
+                for name in self.LOPSIDED_TALLIES[1:]:
+                    tally = torch.zeros_like(getattr(self, name))
+                    tally[:, : len(saved)] = state[name].to(self.device)
+                    setattr(self, name, tally)
             elif self.opened:  # a fork onto a pool that played without the controller
                 self.start_handicaps()
         self.template = template(policy)
@@ -1393,6 +1408,8 @@ def lopsided_rungs(config: LearnConfig) -> tuple[tuple[int, int], ...]:
         return ()
     if not config.equal_teams:
         raise ValueError("lopsided_splits needs equal_teams: rung 0 is an even deal")
+    if config.lopsided_spread < 0.0:
+        raise ValueError(f"lopsided_spread {config.lopsided_spread} must be at least 0")
     largest = config.team_size_maximum
     rungs = [(largest, largest)]
     for split in config.lopsided_splits:
@@ -1441,6 +1458,17 @@ def lower_rung(handicap: Tensor, log_ratios: Tensor) -> tuple[Tensor, Tensor]:
     low, high = log_ratios[lower], log_ratios[lower + 1]
     fraction = ((handicap - low) / (high - low)).clamp(0.0, 1.0)
     return lower, fraction
+
+
+def spread_handicap(handicap: Tensor, spread: float, top: float, generator) -> Tensor:
+    """Each game's handicap (...,): h + Normal(0, spread) within [0, top]; `handicap` itself
+    at spread 0 (no draw from the generator)."""
+    if spread == 0.0:
+        return handicap
+    noise = torch.randn(
+        handicap.shape, dtype=handicap.dtype, **random_keywords(generator, handicap.device)
+    )
+    return (handicap + spread * noise).clamp(0.0, top)
 
 
 def handicap_from_win_rate(win_rate: Tensor, config: LearnConfig, top: float) -> Tensor:

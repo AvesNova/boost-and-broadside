@@ -372,8 +372,9 @@ class LearnConfig:
     # must rise. Empty: every league game is the run's own deal (the feature off). A per-member
     # handicap in doublings of the ship ratio, h, moves after every ended game by
     # lopsided_step x (score - lopsided_target) (score 1 a win, 1/2 a draw, 0 a loss), within
-    # [0, the last rung's log2 ratio]; each game's rung is drawn so its expected log2 ratio is
-    # h (the two rungs around h, linearly). A member joining starts at h = 0; when the
+    # [0, the last rung's log2 ratio]; each game's rung is drawn from h' = h + Normal(0,
+    # lopsided_spread) clipped to that range (the two rungs around h', linearly), so its
+    # expected log2 ratio is h away from the clips. A member joining starts at h = 0; when the
     # controller starts on a pool that has played (a fork from a checkpoint without it), each
     # member starts at the h its win rate p implies, 400 log10(p / (1 - p)) /
     # lopsided_elo_per_doubling (p within [0.5, 0.995]).
@@ -382,6 +383,7 @@ class LearnConfig:
     lopsided_target: float = 0.5
     lopsided_step: float = 0.005
     lopsided_elo_per_doubling: float = 1100.0
+    lopsided_spread: float = 0.25  # each game's handicap spread, doublings (0: h itself)
     # Checkpoints to disk (lean.train): every this many environment steps, none deleted.
     checkpoint_every: int = 10_000_000
 

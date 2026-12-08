@@ -246,7 +246,19 @@ FORK_FIELDS = (
     "lopsided_target",
     "lopsided_step",
     "lopsided_elo_per_doubling",
+    "lopsided_spread",
 )
+# LearnConfig fields a checkpoint may predate, with the value its run played under (the
+# lopsided league's games were dealt at their member's handicap itself, without a spread).
+CHECKPOINT_LEARN_ABSENT = {"lopsided_spread": 0.0}
+
+
+def checkpoint_learn_config(saved: dict) -> LearnConfig:
+    """The LearnConfig of a checkpoint's `learn_config`, CHECKPOINT_LEARN_ABSENT's value for a
+    field it lacks."""
+    return LearnConfig(**{**CHECKPOINT_LEARN_ABSENT, **saved})
+
+
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
 # critic's, the state critic's and the opponent-win-rate critic's (a checkpoint without the
 # module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES).
@@ -990,7 +1002,7 @@ def forked_run(arguments, parser, device, rank: int, processes: int):
     )
     source_game = resumed["plan"].get("settings", {}).get("game", {})
     own = {
-        "learn": LearnConfig(**resumed["learn_config"]),
+        "learn": checkpoint_learn_config(resumed["learn_config"]),
         "model": resumed["model_config"],
         "game": with_settings(game.GameConfig(training_spawn=True), source_game),
     }
@@ -1526,7 +1538,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         # The run directory holds the checkpoints directory and the snapshots.
         run_directory = path.parent.parent
         snapshots = run_directory / SNAPSHOTS
-        config = LearnConfig(**resumed["learn_config"])
+        config = checkpoint_learn_config(resumed["learn_config"])
         plan = resumed_plan(resumed["plan"], run_directory)
         plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
         if arguments.updates is not None:
