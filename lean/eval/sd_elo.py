@@ -1,8 +1,10 @@
-"""Scale-dependent Bradley–Terry ratings for the compatible games in the master pool.
+"""Bradley–Terry ratings for the compatible games in the master pool.
 
-A policy's strength at n ships is quadratic in log2(n / REFERENCE_SIZE) over 1..MAX_SHIPS,
-parameterised by its slopes per doubling at both ends, which are bounded below so strength
-rises with size."""
+The pool reader (`Pool.read`) is shared by every rating. The fitter has two model settings:
+scale-dependent (SD-Elo), where a policy's strength at n ships is quadratic in
+log2(n / REFERENCE_SIZE) over 1..MAX_SHIPS, parameterised by its slopes per doubling at both
+ends, which are bounded below so strength rises with size; and plain (`slopes=False`), one
+rating per member, for the games of one team size (lean.eval.leaderboard)."""
 
 from __future__ import annotations
 
@@ -23,11 +25,15 @@ from scipy.sparse import csr_array, diags_array, hstack, identity
 from scipy.special import expit
 
 from lean.eval.rating import ELO_PER_NAT
+from lean.eval.store import ScriptedAgent
 from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 
 REFERENCE_SIZE = 8
-ANCHOR = "31058025154d"
+# The scripted yardstick (the scripted agent's defaults) anchors every rating at ANCHOR_ELO.
+ANCHOR = ScriptedAgent.of().id
 ANCHOR_ELO = 1000.0
+# Agent kinds that carry no inference version: they qualify by the conditions' game version.
+GAME_DEFINED_KINDS = ("scripted", "random")
 MAX_SHIPS = 64
 Z95 = 1.959963984540054
 MIN_SLOPE = 1e-6
@@ -61,9 +67,19 @@ def log_size(n: float) -> float:
 
 @dataclass
 class Pool:
+    """Every eligible game of every `store-*.sqlite` in a directory, read as one pool.
+
+    A game is eligible when its conditions carry GAME_VERSION and the given game config, and
+    each side is a network whose id carries INFERENCE_VERSION or a scripted or random agent
+    (GAME_DEFINED_KINDS). `agents`: each compatible network's descriptions (one per checkpoint
+    path it was stored under); `kinds`: every compatible agent's kind; `counts`: (A wins,
+    B wins, draws) per canonical pairing (A, B, A's ships, B's ships); `stores`: per file the
+    games in all, the eligible ones and the equal-size self-play left out."""
+
     agents: dict[str, list[dict]]
     counts: dict[Pairing, Counts]
     stores: dict[str, dict[str, int]]
+    kinds: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def read(cls, directory: Path, game) -> Pool:
@@ -72,6 +88,7 @@ class Pool:
             raise ValueError(f"no store-*.sqlite files in {directory}")
         game_description = json.loads(json.dumps(dataclasses.asdict(game)))
         agents, counts, stores = defaultdict(list), defaultdict(lambda: [0, 0, 0]), {}
+        kinds = {}
         for path in paths:
             with (
                 closing(
@@ -81,12 +98,15 @@ class Pool:
             ):
                 db.execute("BEGIN")
                 compatible = {}
-                for identity, description in db.execute(
-                    "SELECT id, description FROM agents WHERE kind = 'network'"
+                for identity, kind, description in db.execute(
+                    "SELECT id, kind, description FROM agents"
                 ):
+                    if kind in GAME_DEFINED_KINDS:
+                        compatible[identity] = kinds[identity] = kind
+                        continue
                     spec = json.loads(description)
-                    if spec.get("inference_version") == INFERENCE_VERSION:
-                        compatible[identity] = spec
+                    if kind == "network" and spec.get("inference_version") == INFERENCE_VERSION:
+                        compatible[identity] = kinds[identity] = kind
                         if spec not in agents[identity]:
                             agents[identity].append(spec)
                 sizes = {}
@@ -119,7 +139,7 @@ class Pool:
                 stores[path.name] = dict(
                     total=total, eligible=eligible, equal_self_play=equal_self_play
                 )
-        return cls(dict(agents), {k: tuple(v) for k, v in counts.items()}, stores)
+        return cls(dict(agents), {k: tuple(v) for k, v in counts.items()}, stores, kinds)
 
 
 def size_basis(log_sizes) -> np.ndarray:
@@ -162,19 +182,26 @@ def size_features(n, m) -> np.ndarray:
 
 class Design:
     """Work in log-odds units. Each policy has an intercept at the reference size (zero for the
-    anchor) and its slopes per doubling at one ship and at MAX_SHIPS, both bounded below."""
+    anchor) and, with `slopes`, its slopes per doubling at one ship and at MAX_SHIPS, both
+    bounded below. Without `slopes` the intercept is the whole rating (plain Bradley-Terry,
+    for games of one team size)."""
 
-    def __init__(self, members, anchor: str):
+    def __init__(self, members, anchor: str, slopes: bool = True):
         self.members = tuple(sorted(set(members)))
         self.anchor = anchor
         if anchor not in self.members:
             raise ValueError(f"anchor {anchor} has no eligible games")
         self.bases = {a: i for i, a in enumerate(a for a in self.members if a != anchor)}
         offset = len(self.bases)
-        self.low_slopes = {a: offset + i for i, a in enumerate(self.members)}
-        offset += len(self.members)
-        self.high_slopes = {a: offset + i for i, a in enumerate(self.members)}
-        self.width = offset + len(self.members)
+        sloped = self.members if slopes else ()
+        self.low_slopes = {a: offset + i for i, a in enumerate(sloped)}
+        offset += len(sloped)
+        self.high_slopes = {a: offset + i for i, a in enumerate(sloped)}
+        self.width = offset + len(sloped)
+
+    @property
+    def slopes(self) -> bool:
+        return bool(self.low_slopes)
 
     @property
     def slope_count(self) -> int:
@@ -206,17 +233,19 @@ class Design:
         features = size_features(np.array(n, dtype=float), np.array(m, dtype=float))
         index = {name: i for i, name in enumerate(self.members)}
         bases = np.array([self.bases.get(name, -1) for name in self.members])
-        low = np.array([self.low_slopes[name] for name in self.members])
-        high = np.array([self.high_slopes[name] for name in self.members])
+        low = np.array([self.low_slopes.get(name, -1) for name in self.members])
+        high = np.array([self.high_slopes.get(name, -1) for name in self.members])
         side_a = np.array([index[name] for name in a])
         side_b = np.array([index[name] for name in b])
         cells = np.arange(len(pairings))
-        entries = [
-            (cells, low[side_a], features[:, 1]),
-            (cells, high[side_a], features[:, 2]),
-            (cells, low[side_b], -features[:, 3]),
-            (cells, high[side_b], -features[:, 4]),
-        ]
+        entries = []
+        if self.slopes:
+            entries += [
+                (cells, low[side_a], features[:, 1]),
+                (cells, high[side_a], features[:, 2]),
+                (cells, low[side_b], -features[:, 3]),
+                (cells, high[side_b], -features[:, 4]),
+            ]
         for side, sign in ((side_a, 1.0), (side_b, -1.0)):
             has_base = bases[side] >= 0
             entries.append((cells[has_base], bases[side][has_base], np.full(has_base.sum(), sign)))
@@ -230,8 +259,9 @@ class Design:
         rows = np.zeros((len(basis), self.width))
         if member in self.bases:
             rows[:, self.bases[member]] = 1
-        rows[:, self.low_slopes[member]] = basis[:, 0]
-        rows[:, self.high_slopes[member]] = basis[:, 1]
+        if self.slopes:
+            rows[:, self.low_slopes[member]] = basis[:, 0]
+            rows[:, self.high_slopes[member]] = basis[:, 1]
         return rows
 
     def rating(self, member: str, size: float) -> np.ndarray:
@@ -336,10 +366,15 @@ class Fit:
 
     @classmethod
     def solve(
-        cls, counts: dict[Pairing, Counts], anchor: str = ANCHOR, start: Fit | None = None
+        cls,
+        counts: dict[Pairing, Counts],
+        anchor: str = ANCHOR,
+        start: Fit | None = None,
+        slopes: bool = True,
     ) -> Fit:
         """Maximum-likelihood fit. `start`, an earlier usable fit, seeds the optimiser with its
         parameters for the members both fits share; it changes the speed, not the optimum.
+        `slopes`: the model setting (Design); without slopes, the plain Bradley-Terry fit.
         The rank counts the eigenvalues of the games-weighted Gram matrix above rounding.
 
         Members without a finite estimate (their games are separated, see `separated_cells`)
@@ -347,7 +382,7 @@ class Fit:
         rest are refitted until no cell is separated."""
         unratable: dict[str, int] = {}
         while True:
-            design = Design({member for a, b, _, _ in counts for member in (a, b)}, anchor)
+            design = Design({member for a, b, _, _ in counts for member in (a, b)}, anchor, slopes)
             x = design.rows(counts)
             outcomes = np.array(list(counts.values()))
             games = outcomes.sum(axis=1)
@@ -383,7 +418,12 @@ class Fit:
             return gram(games * expit(logits) * expit(-logits))
 
         initial = np.r_[np.zeros(len(design.bases)), np.full(design.slope_count, 2.0)]
-        if start is not None and start.usable and start.design.anchor == anchor:
+        if (
+            start is not None
+            and start.usable
+            and start.design.anchor == anchor
+            and start.design.slopes == design.slopes
+        ):
             previous = start.design
             for table, earlier in (
                 (design.bases, previous.bases),
@@ -451,7 +491,7 @@ class Fit:
     def fitted(self, member: str) -> bool:
         """Whether the fit has the member's parameters pinned down: false for a member with no
         eligible games, an unratable one, or one a rank-deficient fit cannot identify."""
-        return member in self.design.low_slopes and member not in self.unidentified
+        return member in self.design.members and member not in self.unidentified
 
     def contrast(self, row: np.ndarray) -> tuple[float, float]:
         if not self.usable:

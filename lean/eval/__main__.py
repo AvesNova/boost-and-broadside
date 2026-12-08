@@ -10,6 +10,8 @@
         [--budget N] [--out DIR]
     python -m lean.eval ratio STORE AGENT AGENT
     python -m lean.eval sd-elo {fit,collect,validate} POOL_DIRECTORY
+    python -m lean.eval leaderboard POOL_DIRECTORY [--sizes 1 4 16 64] [--out DIR]
+    python -m lean.eval gap POOL_DIRECTORY AGENT AGENT --size N
     python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
     python -m lean.eval migrate STORE [--alias HASH ...] [--apply]
     python -m lean.eval identities STORE
@@ -36,6 +38,10 @@ records a change to them; `migrate` rewrites a store's ids from the earlier hash
 to them (dry run unless --apply; with --alias HASH, the network agents of that inference hash
 become version 1 and their games are kept and re-pointed); `identities` lists each checkpoint's
 identities in a store with their games. See lean/eval/VERSIONS.md.
+`leaderboard` fits each size's equal-size games over the whole pool (every store-*.sqlite in
+the directory; the yardstick at 1000) and writes per size a table with its fit stamp; `gap`
+prints A's rating minus B's at one size from one such fit, with its standard error
+(lean.eval.leaderboard).
 """
 
 import argparse
@@ -112,6 +118,10 @@ def main() -> None:
         from lean.eval import sd_cli
 
         return sd_cli.main(sys.argv[2:])
+    if sys.argv[1:2] in (["leaderboard"], ["gap"]):
+        from lean.eval import leaderboard
+
+        return leaderboard.main(sys.argv[1:])
     if sys.argv[1:2] == ["versions"]:
         from lean.eval import versions
 
