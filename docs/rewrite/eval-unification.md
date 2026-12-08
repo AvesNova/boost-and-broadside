@@ -129,7 +129,7 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
   errors), or a sequential probability ratio test as chess-engine testing uses, if you prefer
   that framing.
 - **Verdict per size**: win, loss, or level (interval covers 0).
-- **Arm verdict (Proposed)**: a winner wins at 64v64 and does not lose at 1v1 or 4v4; 16v16
+- **Arm verdict (Decided)**: a winner wins at 64v64 and does not lose at 1v1, 4v4 or 16v16; 16v16
   shows the shape between. A close call is settled by a second seed, not by more games: seed
   to seed differences reached about 90 Elo at one size (B16DR16D vs B16CR16C at 16v16 live:
   +188 vs +58), larger than the game noise at the target.
@@ -184,12 +184,17 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
 Each step keeps the queue's ratings working: until step 2 lands, arm ratings run on `rate.sh`
 as now.
 
-## Open for the author
+## Answers (author, 2026-12-09)
 
-1. Per-size Elo from equal-size games only (recommended) or SD-Elo's effective Elo at n.
-2. The anchor: the yardstick at 1000 for everything (recommended, if it fits SD-Elo's curve),
-   or keep SD-Elo's network anchor.
-3. The early-stop bound: 99% interval (recommended) or a sequential probability ratio test.
-4. The arm verdict rule (win at 64v64, no loss at 1v1/4v4) and "second seed for close calls".
-5. Crossover scales: S = 4, 16, 64 only, or also 2 (coarse: few integer pairs).
-6. Merge the store files into one, or keep reading them together.
+1. **Decided**: per-size Elo from equal-size games only; SD-Elo's effective Elo is a cross-check.
+2. **Decided**: the scripted yardstick at 1000 is the anchor for everything (per-size Elo and
+   SD-Elo; scripted agents enter the SD-Elo fit).
+3. Asked for a recommendation; recommended the 99% interval checked after every refill
+   (awaiting the author).
+4. **Decided**: winner = wins at 64v64 and does not lose at 1v1, 4v4 or 16v16; a second seed
+   settles close calls.
+5. **Decided**: the same scales as the Elo ladder, 1, 4, 16 and 64, with the caveat that S = 1
+   cannot hold a ratio (N, M >= 1 and N x M = 1 force 1v1); proposed reading: the smallest
+   crossover is at S = 2 (dithered 1v3, 1v4, 2v2, ...), awaiting the author.
+6. Asked for an explanation (given in chat); recommended keeping the files and reading them as
+   one pool (awaiting the author).
