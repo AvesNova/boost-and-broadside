@@ -185,6 +185,39 @@ Per test size (1, 4, 16, 64), from one full fit after every refill:
 Each step keeps the queue's ratings working: until step 2 lands, arm ratings run on `rate.sh`
 as now.
 
+## Step 1 result: the arm results from one fit
+
+Per-size Elo (equal-size games only, yardstick = 1000), every eligible game in
+`data/ratings/store-*.sqlite` read at 2026-12-09 01:10 KST; published in `data/ratings/leaderboard/`
+(fit `a331087de851`; per size `cff70beeb0ea`, `2f8d1ff22085`, `5cf6270f7dc1`, `43e4c9e06168`;
+175,565 / 88,856 / 49,241 / 69,685 games; 49 rated per size, none unratable). Gap = arm - control
+in Elo +- one standard error from the fit's covariance, averaged (ema) / live weights.
+
+| Arm vs control | weights | 1v1 | 4v4 | 16v16 | 64v64 |
+|---|---|---|---|---|---|
+| B16DR16D vs B4DR10D, 100M | ema | -13 +- 9 | +1 +- 14 | +110 +- 16 | +308 +- 19 |
+| | live | -10 +- 11 | +35 +- 17 | +190 +- 20 | +333 +- 19 |
+| B16CR16C vs ns010-s2, 100M | ema | +13 +- 16 | -34 +- 17 | +45 +- 28 | +316 +- 31 |
+| | live | -19 +- 16 | -24 +- 16 | +58 +- 27 | +382 +- 29 |
+| B15DR15D vs B4DR10D, 100M | ema | -95 +- 11 | -36 +- 15 | -62 +- 38 | -155 +- 27 |
+| | live | -93 +- 12 | -24 +- 15 | -30 +- 45 | -219 +- 28 |
+| B14DR14D vs B4DR10D, 100M | ema | -83 +- 11 | -117 +- 14 | -241 +- 42 | -334 +- 30 |
+| | live | -84 +- 12 | -87 +- 15 | -146 +- 37 | -415 +- 28 |
+| B21DR21D vs B16DR16D, 100M | ema | -64 +- 15 | -223 +- 15 | -525 +- 22 | -1171 +- 28 |
+| | live | -70 +- 15 | -235 +- 17 | -573 +- 26 | -1173 +- 28 |
+| B22DR22D vs B16DR16D, 100M | ema | -5 +- 16 | -2 +- 34 | +142 +- 124 | -13 +- 27 |
+| | live | -20 +- 15 | +2 +- 39 | +100 +- 129 | -138 +- 33 |
+| B16DR16D vs B4DR10D, 200M | ema | -25 +- 14 | -99 +- 52 | +149 +- 94 | +150 +- 181 |
+| B4DR13D 500M vs B16DR16D 200M | ema | +64 +- 14 | +419 +- 54 | +311 +- 115 | +290 +- 182 |
+| B4DR13D 600.8M vs B16DR16D 200M | ema | +106 +- 14 | +528 +- 55 | +439 +- 115 | +356 +- 183 |
+| B16DR24D vs B16DR16D, 200M | ema | +21 +- 16 | +59 +- 21 | +158 +- 33 | +104 +- 48 |
+| | live | +6 +- 16 | +52 +- 20 | +178 +- 34 | +269 +- 54 |
+
+Not in the pool: the live weights of B4DR10D at 200M and of B4DR13D (never rated). The 200M
+B16DR16D (both weights) and B16DR24D were still being rated at 64v64 (200-410 games each); the
+200M comparisons with B4DR10D and B4DR13D are weakly linked (errors 50-180 at 4v4 and above).
+B22DR22D at 16v16 has errors over 120 Elo despite 400-700 games.
+
 ## Answers (author, 2026-12-09)
 
 1. **Decided**: per-size Elo from equal-size games only; SD-Elo's effective Elo is a cross-check.
