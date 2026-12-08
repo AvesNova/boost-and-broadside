@@ -50,23 +50,32 @@ def size_counts(pool: Pool, size: int) -> dict[Pairing, Counts]:
 
 @dataclass
 class SizeFit:
-    """One size's fit: `fit` (sd_elo.Fit, plain), `games` the eligible n-vs-n games,
-    `unratable` the members left out with their games, `id` the fit's hash, `seconds` its
-    time."""
+    """One size's fit: `fit` (sd_elo.Fit, plain; None when the anchor has no games at the
+    size), `games` the eligible n-vs-n games, `unratable` the members left out with their
+    games, `id` the fit's hash, `seconds` its time."""
 
     size: int
-    fit: Fit
+    fit: Fit | None
     games: int
     unratable: dict[str, int]
     id: str
     seconds: float
 
     @property
+    def status(self) -> str:
+        return "anchor_without_games" if self.fit is None else self.fit.status
+
+    @property
     def usable(self) -> bool:
-        return self.fit.usable
+        return self.fit is not None and self.fit.usable
+
+    @property
+    def members(self) -> tuple[str, ...]:
+        """The rated members (none unless the fit is usable)."""
+        return self.fit.design.members if self.usable else ()
 
     def rated(self, member: str) -> bool:
-        return member in self.fit.design.members
+        return member in self.members
 
     def rating(self, member: str) -> tuple[float, float]:
         """(Elo, standard error) of a rated member."""
@@ -75,6 +84,8 @@ class SizeFit:
 
     def gap(self, a: str, b: str) -> tuple[float, float]:
         """(A's rating - B's, its standard error) in Elo, from the fit's covariance."""
+        if not self.usable:
+            raise ValueError(f"the {self.size}v{self.size} fit is {self.status}")
         for member in (a, b):
             if not self.rated(member):
                 state = "unratable" if member in self.unratable else "not in the fit"
@@ -86,8 +97,8 @@ class SizeFit:
 
     def member_games(self) -> dict[str, int]:
         """Each rated member's games in the fit."""
-        games = dict.fromkeys(self.fit.design.members, 0)
-        for (a, b, _, _), value in self.fit.counts.items():
+        games = dict.fromkeys(self.members, 0)
+        for (a, b, _, _), value in self.fit.counts.items() if self.usable else ():
             games[a] += sum(value)
             games[b] += sum(value)
         return games
@@ -100,7 +111,13 @@ def fit_size(pool: Pool, size: int, anchor: str = ANCHOR) -> SizeFit:
     identity = short_hash(
         MODEL, size, anchor, sorted([*key, *value] for key, value in counts.items())
     )
+    games = sum(map(sum, counts.values()))
     unratable: dict[str, int] = {}
+    if anchor not in {member for key in counts for member in key[:2]}:
+        for (a, b, _, _), value in counts.items():
+            for member in {a, b}:
+                unratable[member] = unratable.get(member, 0) + sum(value)
+        return SizeFit(size, None, games, unratable, identity, time.monotonic() - started)
     remaining = counts
     while True:
         fit = Fit.solve(remaining, anchor, slopes=False)
@@ -112,7 +129,6 @@ def fit_size(pool: Pool, size: int, anchor: str = ANCHOR) -> SizeFit:
             for member in loose & {a, b}:
                 unratable[member] = unratable.get(member, 0) + sum(value)
         remaining = {key: value for key, value in fit.counts.items() if not loose & set(key[:2])}
-    games = sum(map(sum, counts.values()))
     return SizeFit(size, fit, games, unratable, identity, time.monotonic() - started)
 
 
@@ -134,7 +150,7 @@ def table(pool: Pool, result: SizeFit) -> list[dict]:
     """The size's rows, rated members by rating (highest first), then the unratable."""
     games = result.member_games()
     rows = []
-    for member in result.fit.design.members:
+    for member in result.members:
         rating, error = result.rating(member)
         rows.append(
             dict(agent=member, name=agent_name(pool, member), kind=pool.kinds.get(member),
@@ -164,10 +180,10 @@ def stamp(pool_directory: Path, pool: Pool, results: dict[int, SizeFit], anchor:
         sizes={
             str(size): dict(
                 fit_id=result.id,
-                status=result.fit.status,
+                status=result.status,
                 games=result.games,
-                games_fitted=sum(map(sum, result.fit.counts.values())),
-                rated=len(result.fit.design.members),
+                games_fitted=sum(result.member_games().values()) // 2,
+                rated=len(result.members),
                 unratable=len(result.unratable),
                 seconds=round(result.seconds, 3),
             )
@@ -235,13 +251,13 @@ def publish(pool_directory: Path, sizes, output: Path, anchor: str = ANCHOR) -> 
             anchor_elo=ANCHOR_ELO,
             **whole["sizes"][str(size)],
         )
-        rows = table(pool, result) if result.usable else []
+        rows = table(pool, result)
         write_atomic(output / f"leaderboard-{size}v{size}.csv", table_csv(size, rows, size_stamp))
         write_atomic(
             output / f"leaderboard-{size}v{size}.json",
             json.dumps(dict(stamp=size_stamp, rows=rows), indent=2, allow_nan=False) + "\n",
         )
-        print(f"{size}v{size}: fit {result.id}, {result.fit.status}, {result.games} games")
+        print(f"{size}v{size}: fit {result.id}, {result.status}, {result.games} games")
         if rows:
             print(format_table(size, rows), flush=True)
     write_atomic(output / "stamp.json", json.dumps(whole, indent=2, allow_nan=False) + "\n")
@@ -320,8 +336,6 @@ def main(argv=None) -> None:
             return
         pool = Pool.read(arguments.pool, game_config())
         result = fit_size(pool, arguments.size, anchor)
-        if not result.usable:
-            raise ValueError(f"the {arguments.size}v{arguments.size} fit is {result.fit.status}")
         report = gap_report(pool, result, agent_id(arguments.a), agent_id(arguments.b))
     except ValueError as error:
         parser.error(str(error))
