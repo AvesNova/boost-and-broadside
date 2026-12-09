@@ -15,8 +15,12 @@ roster), and drains.
 Opponents come from the pool: for each agent being rated, every other agent the size's fit
 rates is a candidate, ranked by the objective's gain from one lot against it under the
 current fit (near-rated agents carry the most information per game). An agent the fit has
-not placed (no games, or unratable) is seeded against the anchor and agents at a spread of
-rating levels until it is placed.
+not placed (no games, or unratable) is seeded until it is placed: against its partners in the
+objective (the arm test: the other side's agent), then upward from the strongest agent it has
+beaten when it won every game, downward when it lost every game, else against the anchor and
+agents at a spread of rating levels (SizePlanner.seeding). A size whose objective needs an
+agent placed stops after UNPLACED_GAMES new games of it without placing it. Every call writes
+its agents' rows to the store, as the pool reads only games whose agents have a row.
 
 The objective is the only per-use piece: `ArmTest` (the variance of the decision gap
 ema(arm) - ema(control)) and `Leaderboard` (every member's standard error).
@@ -56,6 +60,12 @@ ROSTER_LIMIT = 8
 SEEDING_LEVELS = 4
 # Lots waiting at once per seeding pairing while the agent is unplaced.
 SEEDING_LOTS = 2
+# New games scheduled for an agent at a size while it is unplaced, at most: then its seeding
+# stops, and a size whose objective needs the agent placed stops ("unplaced").
+UNPLACED_GAMES = 512
+# Direct games per size at least between the objective's pairs (the arm test: arm[i] against
+# control[i], and the decision pair), stored games counted.
+PAIR_GAMES = 32
 # A call ends for a new roster when the best pairing inside its roster gains less than this
 # share of the best pairing in the whole pool (after at least a call's width of games).
 REFRESH_SHARE = 0.5
@@ -249,6 +259,23 @@ class ArmTest:
         """The agents whose opponents fill the roster: the decision pair."""
         return self.decision
 
+    @property
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        """The pairs that play each other directly at every size: arm[i] against control[i]
+        by position (e.g. ema - ema, live - live) and the decision pair."""
+        positional = zip(self.arm, self.control, strict=False)
+        return tuple(dict.fromkeys([*positional, self.decision]))
+
+    def partners(self, member: str) -> tuple[str, ...]:
+        """The agents `member` plays directly in `pairs` (its counterparts on the other side)."""
+        return tuple(
+            dict.fromkeys(b if a == member else a for a, b in self.pairs if member in (a, b))
+        )
+
+    def required(self, state: State) -> tuple[str, ...]:
+        """The agents that must be placed for the objective to be measured: the decision pair."""
+        return self.decision
+
     def targets(self, state: State) -> tuple[str, ...]:
         return self.named
 
@@ -330,6 +357,15 @@ class Leaderboard:
         """The agents whose opponents fill the roster."""
         return self.named
 
+    pairs: tuple[tuple[str, str], ...] = ()
+
+    def partners(self, member: str) -> tuple[str, ...]:
+        return ()
+
+    def required(self, state: State) -> tuple[str, ...]:
+        """The agents that must be placed for the objective to be measured: every target."""
+        return self.targets(state)
+
     def targets(self, state: State) -> tuple[str, ...]:
         if self.members is not None:
             return self.members
@@ -406,6 +442,9 @@ class SizePlanner:
         self.budget = budget_for(size) if budget is None else budget
         self.pending: Counter = Counter()
         self.spent = self.played = 0
+        # New games scheduled and finished per agent (both sides counted).
+        self.scheduled_by: Counter = Counter()
+        self.played_by: Counter = Counter()
         self.state: State | None = None
         self.refit()
 
@@ -431,13 +470,61 @@ class SizePlanner:
         self.pool.counts[key] = (wins + a_won, losses + b_won, draws + (result == runner.DRAW))
         self.pending[a, b] -= 1
         self.played += 1
+        self.played_by[a] += 1
+        self.played_by[b] += 1
         self.stale = True
 
     def stop_reason(self) -> str | None:
-        reason = self.objective.stop(self.current())
-        if reason is None and self.spent >= self.budget:
+        """The objective's stop reason; else "unplaced (...)" when an agent the objective needs
+        placed is still unplaced after UNPLACED_GAMES new games at this size; else "cap" when
+        the size's cap is spent."""
+        state = self.current()
+        reason = self.objective.stop(state)
+        if reason is not None:
+            return reason
+        for member in self.objective.required(state):
+            if member not in state.placed and self.played_by[member] >= UNPLACED_GAMES:
+                score, games = self.record_total(member)
+                outcome = (
+                    "won every game" if games and score == games
+                    else "lost every game" if games and score == 0
+                    else "not separable from its opponents"
+                )  # fmt: skip
+                return (
+                    f"unplaced ({member} after {self.played_by[member]} new games, "
+                    f"{games} at this size: {outcome})"
+                )
+        if self.spent >= self.budget:
             return "cap"
-        return reason
+        return None
+
+    # Results at this size.
+
+    def results_of(self, member: str) -> dict[str, tuple[float, int]]:
+        """`member`'s (score, games) against each opponent in the pool's games at this size (a
+        draw half a win)."""
+        results: dict[str, tuple[float, int]] = {}
+        for (a, b, n, m), (wins, losses, draws) in self.pool.counts.items():
+            if n != self.size or m != self.size or a == b or member not in (a, b):
+                continue
+            own, opponent = (wins, b) if a == member else (losses, a)
+            games = wins + losses + draws
+            score, played = results.get(opponent, (0.0, 0))
+            results[opponent] = (score + own + 0.5 * draws, played + games)
+        return results
+
+    def record_total(self, member: str) -> tuple[float, int]:
+        """`member`'s total (score, games) at this size."""
+        results = self.results_of(member).values()
+        return sum(score for score, _ in results), sum(games for _, games in results)
+
+    def games_between(self, a: str, b: str) -> int:
+        """The pool's games of A against B at this size, plus those waiting."""
+        key, _ = canonical(a, b, self.size, self.size)
+        return sum(self.pool.counts.get(key, (0, 0, 0))) + self.waiting(a, b)
+
+    def waiting(self, a: str, b: str) -> int:
+        return max(self.pending[a, b], 0) + max(self.pending[b, a], 0)
 
     # Opponents.
 
@@ -464,30 +551,69 @@ class SizePlanner:
             )
         return gain
 
-    def seeding(self, target: str) -> list[str]:
-        """The anchor and the playable agents nearest SEEDING_LEVELS rating levels spread
+    def seeding(self, target: str) -> list[tuple[str, str]]:
+        """The opponents of an unplaced agent, (agent, reason) in order of priority: first its
+        partners in the objective (the arm test: its counterparts on the other side), then by
+        its record at this size so far: having won every game, the SEEDING_LEVELS strongest
+        placed agents above the strongest it has beaten (none above: only the partners);
+        having lost every game, the weakest below the weakest it has lost to; otherwise (no
+        games, or mixed) the anchor and the agents nearest SEEDING_LEVELS rating levels spread
         evenly over the fit's rated range."""
         state = self.current()
+        chosen = [
+            member
+            for member in self.objective.partners(target)
+            if member != target and self.agents.agent(member) is not None
+        ]
+        reasons = dict.fromkeys(chosen, "partner")
         rated = sorted(
             (state.elo(member), member)
             for member in state.placed
-            if member not in self.targets() and self.agents.available(member)
+            if member != target and member not in chosen and self.agents.available(member)
         )
-        chosen = [self.anchor]
-        if rated:
-            low, high = rated[0][0], rated[-1][0]
-            for level in np.linspace(low, high, SEEDING_LEVELS):
-                for _, member in sorted(rated, key=lambda item: abs(item[0] - level)):
-                    if member not in chosen and self.agents.agent(member) is not None:
-                        chosen.append(member)
-                        break
-        return [member for member in chosen if member != target]
+        results = self.results_of(target)
+        score = sum(value for value, _ in results.values())
+        games = sum(played for _, played in results.values())
+        played_elos = [state.elo(member) for member in results if member in state.placed]
+        limit = len(chosen) + SEEDING_LEVELS
+
+        def take(members, reason: str) -> None:
+            for member in members:
+                if len(chosen) >= limit:
+                    return
+                if member not in chosen and self.agents.agent(member) is not None:
+                    chosen.append(member)
+                    reasons[member] = reason
+
+        if games and score == games:
+            beaten = max(played_elos, default=-math.inf)
+            take([member for elo, member in reversed(rated) if elo > beaten], "upward")
+        elif games and score == 0:
+            lost_to = min(played_elos, default=math.inf)
+            take([member for elo, member in rated if elo < lost_to], "downward")
+        else:
+            if self.anchor != target:
+                take([self.anchor], "anchor")
+                limit += 1
+            if rated:
+                low, high = rated[0][0], rated[-1][0]
+                for level in np.linspace(low, high, SEEDING_LEVELS):
+                    nearest = sorted(rated, key=lambda item: abs(item[0] - level))
+                    before = len(chosen)
+                    for _, member in nearest:
+                        take([member], "level")
+                        if len(chosen) > before:
+                            break
+        return [(member, reasons[member]) for member in chosen]
 
     def opponents(self, target: str) -> list[Opponent]:
         """The candidates for one agent being rated, most informative first."""
         state = self.current()
         if target not in state.placed:
-            return [Opponent(member, None, None, "seeding") for member in self.seeding(target)]
+            return [
+                Opponent(member, None, None, f"seeding: {reason}")
+                for member, reason in self.seeding(target)
+            ]
         candidates = [
             member for member in state.placed if member != target and self.agents.available(member)
         ]
@@ -499,13 +625,26 @@ class SizePlanner:
             for member, value in ranked
         ]
 
+    def seeding_targets(self) -> list[str]:
+        """The named agents still being seeded: unplaced, with fewer than UNPLACED_GAMES new
+        games scheduled; the ones the objective needs placed first."""
+        state = self.current()
+        required = [m for m in self.objective.required(state) if m in self.objective.named]
+        return [
+            member
+            for member in dict.fromkeys([*required, *self.objective.named])
+            if member not in state.placed and self.scheduled_by[member] < UNPLACED_GAMES
+        ]
+
     def roster(self) -> tuple[list[str], dict[str, list[Opponent]]]:
         """The agents of the next call and the ranked opponents of the objective's `ranked`
-        agents. Named agents (those the objective rates by name) and the anchor first, then
-        each ranked agent's best opponents in turn (round robin) until `roster_limit`
-        networks; scripted and
-        random opponents take no place. With no agent named (every member is rated), pairings
-        are taken by their gain, both sides joining, until the limit."""
+        agents and of the named agents being seeded. Named agents (those the objective rates
+        by name) and the anchor first, then the seeding opponents of the agents the objective
+        needs placed (in their order of priority), then each ranked agent's best opponents in
+        turn (round robin; opponents that reduce nothing take no place) until `roster_limit`
+        networks; scripted and random opponents take no place. With no agent named (every
+        member is rated), pairings are taken by their gain, both sides joining, until the
+        limit."""
         named = self.objective.named
         chosen = list(dict.fromkeys([*named, self.anchor]))
         for member in chosen:
@@ -524,9 +663,21 @@ class SizePlanner:
             networks += cost
             return True
 
-        ranking = {target: self.opponents(target) for target in self.objective.ranked}
+        seeding = self.seeding_targets()
+        ranking = {
+            target: self.opponents(target)
+            for target in dict.fromkeys([*self.objective.ranked, *seeding])
+        }
+        required = set(self.objective.required(self.current()))
+        for target in seeding:
+            if target in required:
+                for opponent in ranking[target]:
+                    join(opponent.agent)
         if named:
-            queues = {target: list(ranked) for target, ranked in ranking.items()}
+            queues = {
+                target: [o for o in ranked if o.gain is None or o.gain > 1e-12]
+                for target, ranked in ranking.items()
+            }
             while networks < self.roster_limit and any(queues.values()):
                 for target in queues:
                     while queues[target]:
@@ -548,6 +699,21 @@ class SizePlanner:
                     if join(a):
                         join(b)
         return chosen, ranking
+
+    def seeding_outside(self, roster: list[str]) -> bool:
+        """Whether a fresh roster would bring in a seeding opponent of an agent the objective
+        needs placed that this roster lacks (its record moved the seeding, e.g. upward)."""
+        required = set(self.objective.required(self.current()))
+        targets = [target for target in self.seeding_targets() if target in required]
+        if not targets:
+            return False
+        fresh = set(self.roster()[0])
+        inside = set(roster)
+        return any(
+            member in fresh and member not in inside
+            for target in targets
+            for member, _ in self.seeding(target)
+        )
 
     def roster_share(self, roster: list[str]) -> float:
         """The best gain of a pairing inside the roster over the best in the pool (1 when the
@@ -573,26 +739,48 @@ class SizePlanner:
     # Games.
 
     def plan(self, games: int, roster: list[str]) -> Plan:
-        """Up to `games` new games within the roster: first the seeding of unplaced agents
-        (SEEDING_LOTS lots waiting per seeding pairing at most), then lots by the objective
-        (rating.plan_contrasts) over the pairings with an agent being rated, to its targets
-        and then (slots would stand idle) by the reduction of its total variance."""
+        """Up to `games` new games within the roster: first the objective's pairs up to
+        PAIR_GAMES direct games at this size, then the seeding of unplaced agents (seeding;
+        SEEDING_LOTS lots waiting per seeding pairing at most, UNPLACED_GAMES new games per
+        agent at most), then lots by the objective (rating.plan_contrasts) over the pairings
+        with an agent being rated, to its targets and then (slots would stand idle) by the
+        reduction of its total variance."""
         state = self.current()
         plan = Plan()
         games = min(games, self.budget - self.spent)
-        targets = self.targets()
         inside = set(roster)
-        for target in targets:
-            if target in state.placed or not size_allowed(self.size, self.size, False):
+
+        def planned(a: str, b: str) -> int:
+            return sum(plan.pairings.get(key, {}).get("games", 0) for key in ((a, b), (b, a)))
+
+        def expected(a: str, b: str) -> float | None:
+            return state.expected(a, b) if {a, b} <= state.placed else None
+
+        for a, b in self.objective.pairs:
+            if not {a, b} <= inside:
                 continue
-            for member in self.seeding(target):
+            count = min(
+                PAIR_GAMES - self.games_between(a, b) - planned(a, b), games - len(plan.games)
+            )
+            count -= count % self.lot
+            if count > 0:
+                plan.add(a, b, count, expected(a, b), "pair")
+        for target in self.seeding_targets():
+            if not size_allowed(self.size, self.size, False):
+                continue
+            for member, _ in self.seeding(target):
                 if member not in inside:
                     continue
-                waiting = self.pending[target, member] + self.pending[member, target]
-                count = min(SEEDING_LOTS * self.lot - waiting, games - len(plan.games))
+                waiting = self.waiting(target, member) + planned(target, member)
+                count = min(
+                    SEEDING_LOTS * self.lot - waiting,
+                    games - len(plan.games),
+                    UNPLACED_GAMES - self.scheduled_by[target] - planned(target, member),
+                )
                 count -= count % self.lot
                 if count > 0:
-                    plan.add(target, member, count, None, "seeding")
+                    plan.add(target, member, count, expected(target, member), "seeding")
+        targets = self.targets()
         pairs = sorted(
             {
                 tuple(sorted((a, b)))
@@ -623,6 +811,8 @@ class SizePlanner:
     def take(self, plan: Plan) -> None:
         for a, b, _ in plan.games:
             self.pending[a, b] += 1
+            self.scheduled_by[a] += 1
+            self.scheduled_by[b] += 1
         self.spent += len(plan.games)
 
 
@@ -692,6 +882,8 @@ def play_call(
     the stop reason, "refresh" (a better roster exists) or None (the queue ran dry)."""
     store = evaluator.store
     agents = [planner.agents.agent(member) for member in roster]
+    for agent in agents:  # the store's agent rows make its games readable as part of the pool
+        store.add_agent(agent)
     nets = {
         agent: index for index, agent in enumerate(a for a in agents if isinstance(a, NetworkAgent))
     }
@@ -758,6 +950,8 @@ def play_call(
         if waiting - envs >= refill_below:
             return empty()
         reason = planner.stop_reason()
+        if reason is None and planner.seeding_outside(roster):
+            reason = "refresh"
         if reason is None and planner.played - played_at_start >= envs:
             if planner.roster_share(roster) < REFRESH_SHARE:
                 reason = "refresh"
@@ -804,6 +998,8 @@ def play_call(
     for queue_index in set(range(len(schedule))) - written:
         a, b, _ = schedule[queue_index]
         planner.pending[a, b] -= 1
+        planner.scheduled_by[a] -= 1
+        planner.scheduled_by[b] -= 1
         planner.spent -= 1
     for key in [key for key, count in planner.pending.items() if count <= 0]:
         del planner.pending[key]

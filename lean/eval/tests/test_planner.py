@@ -6,6 +6,7 @@ import pytest
 from lean import game, scripted
 from lean.eval import Evaluator, ScriptedAgent, Store
 from lean.eval.planner import (
+    UNPLACED_GAMES,
     Agents,
     ArmTest,
     Leaderboard,
@@ -91,7 +92,9 @@ def test_the_averaged_weights_decide_and_only_their_gap_is_planned():
     contrasts, target = test.terms(planner.state)
     assert contrasts.shape[0] == 1 == len(target)  # the decision gap only, no link terms
     _, ranking = planner.roster()
-    assert set(ranking) == {"arm", "control"}
+    # The decision pair's opponents, and the seeding of the (unplaced) live agents.
+    assert set(ranking) == {"arm", "control", "arm_live", "control_live"}
+    assert all(o.gain is None for target in ("arm_live", "control_live") for o in ranking[target])
     ids = ["id-live", "id-ema"]
     objects = [_Named("id-live", "live"), _Named("id-ema", "ema")]
     assert decision_agent(ids, objects) == "id-ema"
@@ -169,14 +172,71 @@ def test_an_unplaced_agent_is_seeded_against_the_anchor_and_a_spread_of_levels()
     planner = planner_for(pool, ArmTest(["new"], ["control"]))
     assert "new" not in planner.state.placed and planner.objective.gap(planner.state) is None
     seeds = [opponent.agent for opponent in planner.opponents("new")]
-    assert seeds[0] == ANCHOR and len(seeds) >= 3
-    elos = [planner.state.elo(member) for member in seeds[1:]]
+    # Its partner (the control) first, then the anchor and a spread of levels.
+    assert seeds[:2] == ["control", ANCHOR] and len(seeds) >= 4
+    elos = [planner.state.elo(member) for member in seeds[2:]]
     assert max(elos) - min(elos) > 500.0  # a spread, not one level
     roster, _ = planner.roster()
     plan = planner.plan(512, roster)
     seeded = {(a, b) for (a, b), cell in plan.pairings.items() if cell["purpose"] == "seeding"}
     assert ("new", ANCHOR) in seeded
+    assert ("new", "control") in plan.pairings  # the decision pair plays from the start
     assert all(size_allowed(SIZE, SIZE, placed=False) for _ in seeded)
+
+
+def sweeping_arm_pool():
+    """The ladder pool with the control placed near 2000 and a new arm (ema and live) whose
+    only games are wins over the weakest agents (the anchor and pool1200): perfectly
+    separated, so unplaced."""
+    pool, _ = ladder_pool(1700.0, 2000.0, head_to_head=200)
+    for key in [key for key in pool.counts if "arm" in key[:2]]:
+        del pool.counts[key]  # ladder_pool's own arm: replaced by the sweeping one
+    for arm in ("arm", "arm_live"):
+        for weak in (ANCHOR, "pool1200"):
+            key, flipped = canonical(arm, weak, SIZE, SIZE)
+            pool.counts[key] = (0, 400, 0) if flipped else (400, 0, 0)
+        pool.kinds[arm] = "network"
+    pool.kinds["control_live"] = "network"
+    return pool
+
+
+def test_an_arm_that_won_every_game_is_paired_with_the_control_and_upward():
+    """Job 030 at 16v16 and 64v64: the arm had only wins over weak agents, stayed unplaced,
+    and the planner kept seeding it against the same weak agents (never the control) until
+    the cap."""
+    pool = sweeping_arm_pool()
+    test = ArmTest(["arm", "arm_live"], ["control", "control_live"])
+    planner = planner_for(pool, test)
+    state = planner.state
+    assert "arm" not in state.placed and "control" in state.placed
+    seeds = planner.seeding("arm")
+    assert seeds[0] == ("control", "partner")
+    upward = [member for member, reason in seeds if reason == "upward"]
+    beaten = max(state.elo(ANCHOR), state.elo("pool1200"))
+    assert upward and all(state.elo(member) > beaten for member in upward)
+    assert ANCHOR not in upward and "pool1200" not in upward
+    # Strongest first.
+    assert [state.elo(m) for m in upward] == sorted((state.elo(m) for m in upward), reverse=True)
+    roster, _ = planner.roster()
+    assert {"control", *upward} <= set(roster)
+    plan = planner.plan(2048, roster)
+    assert ("arm", "control") in plan.pairings
+    assert ("arm_live", "control_live") in plan.pairings  # live - live gets games too
+    opponents = {b for (a, b) in plan.pairings if a == "arm"}
+    assert not opponents & {ANCHOR, "pool1200"}  # never again the agents it swept
+
+
+def test_a_size_stops_when_the_arm_stays_unplaced():
+    pool = sweeping_arm_pool()
+    planner = planner_for(pool, ArmTest(["arm"], ["control"]))
+    assert planner.stop_reason() is None
+    planner.played_by["arm"] = planner.scheduled_by["arm"] = UNPLACED_GAMES
+    assert planner.stop_reason().startswith("unplaced (arm after")
+    assert "won every game" in planner.stop_reason()
+    roster, _ = planner.roster()
+    assert not any(
+        cell["purpose"] == "seeding" for cell in planner.plan(512, roster).pairings.values()
+    )
 
 
 def test_the_arm_verdict():
@@ -214,13 +274,14 @@ GAME = game.GameConfig(clock_ticks=20)  # short games
 
 
 def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
-    """End to end on the CPU with scripted agents: the control is new to the pool (seeded),
-    the games go to store-1v1.sqlite, the in-memory pool matches a fresh read."""
+    """End to end on the CPU with scripted agents: the control is new to the pool (seeded;
+    no row in the store), the games go to store-1v1.sqlite, the in-memory pool matches a
+    fresh read (the control's agent row is written, so its games stay in the pool)."""
     yardstick = ScriptedAgent.of()
     arm = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
     control = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.3))
     store = Store(tmp_path / "store-1v1.sqlite")
-    for agent in (yardstick, arm, control):
+    for agent in (yardstick, arm):
         store.add_agent(agent)
     conditions = store.add_conditions(GAME, (1, 1))
     store.add_games(arm.id, yardstick.id, conditions, [0, 1] * 8, [0, 1] * 8, [10] * 16)
@@ -239,6 +300,7 @@ def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
     assert store.total_games() == 16 + run.played
     store.connection.close()
     assert Pool.read(tmp_path, GAME).counts == planner.pool.counts
+    assert any(control.id in key[:2] for key in planner.pool.counts)
     assert not planner.pending
 
 

@@ -15,7 +15,7 @@
     python -m lean.eval rate POOL_DIRECTORY --arm AGENT [...] --control AGENT [...] [--sizes ...]
     python -m lean.eval rate POOL_DIRECTORY (AGENT [AGENT ...] | --all) [--sizes ...] [--dry-run]
     python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
-    python -m lean.eval migrate STORE [--alias HASH ...] [--apply]
+    python -m lean.eval migrate STORE [--alias HASH ... | --register CHECKPOINT ...] [--apply]
     python -m lean.eval identities STORE
 
 AGENT: `yardstick` (the scripted agent's defaults), `scripted:FILE.json` (a JSON object of

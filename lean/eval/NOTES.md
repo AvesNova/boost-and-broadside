@@ -94,18 +94,34 @@ agent, the random agent) is a candidate, ranked by the objective's gain from one
 it under the current fit. Near-rated agents carry the most information per game, so the top
 of the list is in practice the 2-3 nearest-rated agents above and below. The anchor is always
 in the roster, so every rating stays tied to it. An agent the fit has not placed (no games at
-the size, or unratable) is seeded against the anchor and the agents nearest to
-`SEEDING_LEVELS` (4) ratings spread evenly over the rated range, two lots waiting per
-pairing at most, until a refit places it. Games involving an unplaced agent keep the larger
-side at most `SEEDING_RATIO` times the smaller (`planner.size_allowed`; always true for the
-equal sizes played here).
+the size, or unratable) is seeded, two lots waiting per pairing at most, until a refit places
+it: first against its partners in the objective (the arm test: its counterpart on the other
+side), then by its record at the size so far: having won every game, against the
+`SEEDING_LEVELS` (4) strongest placed agents above the strongest it has beaten (none above:
+its partners only), never again the agents it swept; having lost every game, the weakest below
+the weakest it lost to; with no games or a mixed record, the anchor and the agents nearest to
+`SEEDING_LEVELS` ratings spread evenly over the rated range. The seeding opponents of the
+agents the objective needs placed (the arm test: the decision pair) take roster places first,
+and a call ends for a fresh roster as soon as their seeding moves to an agent outside it.
+After `UNPLACED_GAMES` (512) new games of an agent at a size its seeding stops, and a size
+whose objective needs it placed stops with `unplaced (AGENT after N new games, ...: won every
+game | lost every game | ...)` instead of spending the cap. Games involving an unplaced agent
+keep the larger side at most `SEEDING_RATIO` times the smaller (`planner.size_allowed`; always
+true for the equal sizes played here).
+
+Every call writes its roster's agents rows to the size's store before its games: the pool
+reads only games whose agents have a row. (Until 2026-12-09 `rate` did not, so the games of
+agents new to a store were dropped at the next read; `python -m lean.eval migrate STORE
+--register CHECKPOINT ... [--apply]` writes the missing rows from the checkpoints.)
 
 Objectives (the only per-use piece): `ArmTest` (the variance of the decision gap above the
 target, nothing else: games that only improve a rating's link to the yardstick are not part of
 it; the yardstick stays in the roster by rule and seeding still uses it) and
 `Leaderboard` (each named member's, or with `--all` every member's, variance above the target).
 When the expected information already reaches the targets, free slots go by the reduction of
-the objective's total variance. Caps (`--budget SIZE=GAMES`, new games scheduled; stored
+the objective's total variance. The objective's pairs (the arm test: arm[i] against
+control[i] by position and the decision pair) get `PAIR_GAMES` (32) direct games per size at
+least, stored games counted, placed or not. Caps (`--budget SIZE=GAMES`, new games scheduled; stored
 games count towards the objective, not the cap): 6,000 at 1v1 and 4v4, 3,000 at 16v16, 2,500
 at 64v64. Environments: 2,048 below 16v16, 1,024 below 32v32, 512 from there (`--envs`
 sets all sizes). The live and averaged weights of one checkpoint are two agents.

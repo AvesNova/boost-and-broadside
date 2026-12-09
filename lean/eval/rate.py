@@ -122,7 +122,8 @@ def size_entry(planner: SizePlanner, run=None) -> dict:
         agents=[
             dict(
                 agent=member, name=agent_name(planner.pool, member), elo=state.elo(member),
-                error=state.error(member), games=games.get(member, 0),
+                error=state.error(member),
+                games=games.get(member, result.unratable.get(member, 0)),
                 unratable=member in result.unratable,
             )
             for member in planner.objective.named or planner.targets()
@@ -197,7 +198,7 @@ def describe(planner: SizePlanner, envs: int, show: int = 6) -> list[str]:
             elo = state.elo(member)
             figures = "" if elo is None else f"{elo:7.1f}"
             if opponent.gain is None:
-                why = "seeding (anchor)" if member == planner.anchor else "seeding level"
+                why = opponent.reason
             else:
                 score = state.expected(target, member)
                 figures += f" ({opponent.difference:+6.1f}, p={score:.2f})"
