@@ -1,7 +1,10 @@
-"""lean.learn.tick_graph: the trees' leaves round trip, and a replayed tick equals the same
-tick run one call at a time (carried values, reassigned tallies, random draws)."""
+"""lean.learn.tick_graph: the trees' leaves round trip (without reference cycles), and a
+replayed tick equals the same tick run one call at a time (carried values, reassigned
+tallies, random draws)."""
 
 import dataclasses
+import gc
+import weakref
 from typing import NamedTuple
 
 import pytest
@@ -58,6 +61,23 @@ def test_leaves_round_trip_keeps_structure_and_other_values():
     assert rebuilt[0] is not roots[0]
     with pytest.raises(ValueError):
         with_leaves(roots, found + [torch.zeros(1)])
+
+
+def test_rebuilt_trees_are_freed_without_the_garbage_collector():
+    # A reference cycle would keep a replay's outputs (graph memory) until a full collection.
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        original = tree()
+        new = [tensor + 1 for tensor in leaves(original)]
+        watched = weakref.ref(new[0])
+        rebuilt = with_leaves(original, new, new_containers=True)
+        container = weakref.ref(rebuilt[0])
+        del new, rebuilt
+        assert watched() is None and container() is None
+    finally:
+        if collecting:
+            gc.enable()
 
 
 def test_league_holders_include_the_league_behind_a_part_view():

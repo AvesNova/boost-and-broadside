@@ -41,6 +41,27 @@
   Next: trainer probe listing the live tensors in the tick pool with referrer chains.
   ETA cause found 08:15 (worst 09:00).
 
+- 07:40 (leak agent) GPU still on the 027 rating (64v64 stage, ~45 min left). Probe ready
+  (live tick-pool blocks after each collect: allocating stack, Python holders, before/after
+  gc.collect). Lead to test first: the trainer never calls gc.collect, the standalone loop did
+  (a reference cycle would hold the last replay's outputs). ETA cause 09:00 (worst 09:45).
+
+- 08:45 (leak agent) CAUSE: tick_graph.with_leaves and positions walked the trees with
+  recursive closures (build, visit); a closure calling itself is a function <-> cell
+  reference cycle, so every call's `replaced`/`built`/`found` (graph outputs, captured roots)
+  stayed alive until a full gc, which the trainer never reached in 5 updates. Probe on the
+  real fork: tick pool live +322 MiB a collect, allocated +0.8 GiB an update; gc.collect
+  frees all of it; garbage held ~2,000 Obs replay containers. Fix: module-level recursion
+  (_visit, _build), regression test (freed with gc disabled; the old code fails it).
+  Measuring: plain fork 9 updates, then packed. ETA 09:15 (worst 09:35).
+
+- 10:30 (leak agent) FIXED. Real forks, peak allocated per update (the run's peak so far):
+  plain B16CR16C before 2.65 2.93 3.73 4.53 (+0.8 GiB an update), after 2.02 flat over 9
+  updates (collect 14.06 s/update); packed B25DR25D after 2.14-2.15 flat over 48 updates
+  (collect 16.33 s/update; the last ~10 min shared the GPU with a rating job). Tick-graph
+  tests pass (GPU, quick tier). Not re-run: the 600-tick bitwise graph-vs-eager script (the
+  fix changes no tensor work, only how the trees are walked). GPU hold released 10:27.
+
 ---
 
 # feat/lethality progress (game v12, gpubox4)

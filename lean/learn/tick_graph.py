@@ -45,19 +45,20 @@ def _children(node) -> list | None:
     return None
 
 
+def _visit(node, found: list) -> None:
+    """Append the tensors of `node` to `found` (positions' walk)."""
+    if isinstance(node, Tensor):
+        found.append(node)
+        return
+    for item in _children(node) or ():
+        _visit(item, found)
+
+
 def positions(tree) -> list:
     """The tensors of `tree` at every place it holds one, in a fixed order (a tensor held in
     two places is listed twice)."""
     found = []
-
-    def visit(node):
-        if isinstance(node, Tensor):
-            found.append(node)
-            return
-        for item in _children(node) or ():
-            visit(item)
-
-    visit(tree)
+    _visit(tree, found)
     return found
 
 
@@ -71,42 +72,46 @@ def leaves(tree) -> list:
     return found
 
 
+def _build(node, replaced: dict, built: dict, new_containers: bool):
+    """`node` rebuilt for with_leaves: `replaced` maps a tensor's id to its new tensor, `built`
+    a container's id to its rebuilt one (each container is rebuilt once)."""
+    if isinstance(node, Tensor):
+        return replaced[id(node)]
+    if id(node) in built:
+        return built[id(node)]
+    children = _children(node)
+    if not children:
+        return node
+    new_children = [_build(item, replaced, built, new_containers) for item in children]
+    unchanged = all(new is item for new, item in zip(new_children, children, strict=True))
+    if unchanged and not new_containers:
+        result = node
+    elif dataclasses.is_dataclass(node):
+        names = [field.name for field in dataclasses.fields(node) if field.init]
+        result = dataclasses.replace(node, **dict(zip(names, new_children, strict=True)))
+    elif isinstance(node, tuple) and hasattr(node, "_fields"):
+        result = type(node)(*new_children)
+    elif isinstance(node, (tuple, list)):
+        result = type(node)(new_children)
+    else:
+        result = dict(zip(node.keys(), new_children, strict=True))
+    built[id(node)] = result
+    return result
+
+
 def with_leaves(tree, tensors: list, new_containers: bool = False):
     """`tree` with its distinct tensors (leaves' order) replaced by `tensors`: the containers
     holding a changed tensor rebuilt (every container with `new_containers`), once each (a
     container or tensor held in two places stays one object), everything else kept as it is
-    (the compiled graphs guard on such identities)."""
+    (the compiled graphs guard on such identities). The walk recurses through module
+    functions, not a closure calling itself: such a closure is a reference cycle that holds
+    the tensors (a replay's outputs, the graphs' memory) until Python's full garbage
+    collection, which a training run seldom reaches."""
     old = leaves(tree)
     if len(old) != len(tensors):
         raise ValueError(f"{len(tensors)} tensors for the tree's {len(old)}")
     replaced = {id(tensor): new for tensor, new in zip(old, tensors, strict=True)}
-    built = {}
-
-    def build(node):
-        if isinstance(node, Tensor):
-            return replaced[id(node)]
-        if id(node) in built:
-            return built[id(node)]
-        children = _children(node)
-        if not children:
-            return node
-        new_children = [build(item) for item in children]
-        unchanged = all(new is item for new, item in zip(new_children, children, strict=True))
-        if unchanged and not new_containers:
-            result = node
-        elif dataclasses.is_dataclass(node):
-            names = [field.name for field in dataclasses.fields(node) if field.init]
-            result = dataclasses.replace(node, **dict(zip(names, new_children, strict=True)))
-        elif isinstance(node, tuple) and hasattr(node, "_fields"):
-            result = type(node)(*new_children)
-        elif isinstance(node, (tuple, list)):
-            result = type(node)(new_children)
-        else:
-            result = dict(zip(node.keys(), new_children, strict=True))
-        built[id(node)] = result
-        return result
-
-    return build(tree)
+    return _build(tree, replaced, {}, new_containers)
 
 
 def _buffer(tensor: Tensor) -> Tensor:
