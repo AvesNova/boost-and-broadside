@@ -2,6 +2,7 @@
 
     python -m lean.eval migrate STORE [--apply]
     python -m lean.eval migrate STORE --alias HASH [--alias HASH ...] [--apply]
+    python -m lean.eval migrate STORE --register CHECKPOINT [CHECKPOINT ...] [--apply]
 
 A network agent's id was a hash of its checkpoint file, weights and a hash of the inference
 source; a conditions id was a hash of the game config, the sizes and a hash of the game source.
@@ -15,6 +16,10 @@ With --alias, the network agents whose inference_version is one of the given has
 acknowledged equivalent to version 1: each takes its version-1 id (from the checkpoint file hash
 and weights in its description, so no checkpoint file is needed) and its games are re-pointed
 to it; when that agent already exists the two become one agents row. No game is deleted.
+
+With --register, the agents rows missing for games already stored (games whose agent id has no
+row are not read into the pool) are written for the given checkpoints' live, averaged and
+uniform weights, where those ids name such games. Ids still without a row are listed.
 """
 
 import argparse
@@ -165,6 +170,49 @@ def alias(path, aliases, apply: bool = False) -> dict[str, int]:
     }
 
 
+def unknown_agents(connection: sqlite3.Connection) -> dict[str, int]:
+    """Agent ids named by games without an agents row, with their game counts."""
+    known = {row[0] for row in connection.execute("SELECT id FROM agents")}
+    unknown: dict[str, int] = {}
+    for a, b, games in connection.execute(
+        "SELECT agent_a, agent_b, count(*) FROM games GROUP BY agent_a, agent_b"
+    ):
+        for identity in {a, b} - known:
+            unknown[identity] = unknown.get(identity, 0) + games
+    return unknown
+
+
+def register(path, checkpoints, apply: bool = False) -> dict:
+    """Writes the agents rows of the checkpoints' network agents (live, ema, uniform) whose ids
+    name games of the store without a row. Returns {"registered": {id: description},
+    "games": the games made readable, "still_unknown": {id: games}}."""
+    from lean.eval.store import NetworkAgent
+
+    uri = f"file:{path}" + ("" if apply else "?mode=ro")
+    connection = sqlite3.connect(uri, uri=True, timeout=60)
+    try:
+        unknown = unknown_agents(connection)
+        registered = {}
+        for checkpoint in checkpoints:
+            for weights in ("live", "ema", "uniform"):
+                agent = NetworkAgent(checkpoint, weights)
+                if agent.id in unknown and agent.id not in registered:
+                    registered[agent.id] = agent.description()
+        if apply and registered:
+            with connection:
+                connection.executemany(
+                    "INSERT OR IGNORE INTO agents VALUES (?, 'network', ?)",
+                    [(identity, json.dumps(spec)) for identity, spec in registered.items()],
+                )
+    finally:
+        connection.close()
+    return dict(
+        registered=registered,
+        games=sum(unknown[identity] for identity in registered),
+        still_unknown={k: v for k, v in unknown.items() if k not in registered},
+    )
+
+
 def identities(path) -> list[dict]:
     """Per checkpoint file hash and weights, each network identity in the store with its agent
     id, inference_version, checkpoint name and games (as either seat)."""
@@ -220,8 +268,24 @@ def main(argv=None) -> None:
         default=[],
         help="an inference hash acknowledged equivalent to version 1 (repeatable)",
     )
+    parser.add_argument(
+        "--register",
+        nargs="+",
+        default=[],
+        metavar="CHECKPOINT",
+        help="write the missing agents rows of these checkpoints' weights",
+    )
     parser.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
     arguments = parser.parse_args(argv)
+    if arguments.register:
+        result = register(arguments.store, arguments.register, arguments.apply)
+        print(("applied" if arguments.apply else "dry run") + ":")
+        for identity, spec in result["registered"].items():
+            print(f"  register {identity}: {spec['checkpoint']} ({spec['weights']})")
+        print(f"  games made readable: {result['games']}")
+        for identity, games in result["still_unknown"].items():
+            print(f"  still without a row: {identity} ({games} games)")
+        return
     stale = versions.stale_kinds()
     if stale:
         raise SystemExit(

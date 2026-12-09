@@ -8,7 +8,7 @@ import pytest
 import lean.eval.versions as versions
 from lean import game
 from lean.eval import NetworkAgent, ScriptedAgent, Store
-from lean.eval.migrate import alias, identities, migrate
+from lean.eval.migrate import alias, identities, migrate, register
 from lean.eval.store import conditions_of, short_hash
 
 GAME = game.GameConfig()
@@ -265,6 +265,33 @@ def test_alias_renames_an_identity_with_no_version_1_agent(tmp_path):
     assert description["inference_version"] == versions.INFERENCE_VERSION
     assert connection.execute("SELECT COUNT(*) FROM games").fetchone() == (6,)
     assert [row["games"] for row in identities(path)] == [6]
+
+
+def test_register_writes_the_missing_agent_rows_of_stored_games(tmp_path):
+    """Games stored without their agents' rows (written by `rate` before it stored them) are
+    not read into the pool; register writes the rows from the checkpoints."""
+    checkpoint = tmp_path / "net.pt"
+    checkpoint.write_bytes(b"weights")
+    ema, live = NetworkAgent(str(checkpoint), "ema"), NetworkAgent(str(checkpoint), "live")
+    path = tmp_path / "store-1v1.sqlite"
+    store = Store(path)
+    yardstick = ScriptedAgent.of()
+    store.add_agent(yardstick)
+    conditions = store.add_conditions(GAME, (1, 1))
+    store.add_games(ema.id, yardstick.id, conditions, [0, 1] * 3, [0] * 6, [10] * 6)
+    store.add_games("0123456789ab", yardstick.id, conditions, [0, 1], [1, 1], [10, 10])
+    store.connection.close()
+    dry = register(path, [str(checkpoint)])
+    assert set(dry["registered"]) == {ema.id} and live.id not in dry["registered"]
+    assert dry["games"] == 6 and dry["still_unknown"] == {"0123456789ab": 2}
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM agents").fetchone() == (1,)
+    assert register(path, [str(checkpoint)], apply=True)["games"] == 6
+    assert register(path, [str(checkpoint)])["registered"] == {}
+    with sqlite3.connect(path) as connection:
+        row = connection.execute("SELECT kind, description FROM agents WHERE id = ?", (ema.id,))
+        kind, description = row.fetchone()
+    assert kind == "network" and json.loads(description) == ema.description()
 
 
 REAL_COPY = Path(__file__).resolve().parents[3] / ".tmp" / "pristine" / "store-1v1.sqlite"
