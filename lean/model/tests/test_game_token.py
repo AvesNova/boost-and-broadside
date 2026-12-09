@@ -24,16 +24,16 @@ def no_keys_batch(ticks=4, envs=3, slots=5, fields=3):
     return obs, reset
 
 
-def test_the_defaults_are_todays_model():
-    """Catches a default that changes the model every checkpoint was trained as."""
+def test_the_defaults():
+    """Catches a default changed by accident: the cross-only game token, no globals in ships."""
     config = ModelConfig()
-    assert config.game_token == "full" and not config.globals_in_ships
-    assert config.game_token_in_trunk
+    assert config.game_token == "cross" and not config.globals_in_ships
+    assert not config.game_token_in_trunk
 
 
 def test_a_config_pickled_before_the_settings_loads_as_todays_model():
     """Catches a checkpoint whose pickled ModelConfig predates the two fields failing to load
-    or loading as another model: its state dict loads strictly into the default policy."""
+    or loading as another model (the "full" game token it was built with, not the default)."""
     config = ModelConfig()
     old = pickle.loads(pickle.dumps(config))
     del old.__dict__["game_token"], old.__dict__["globals_in_ships"]

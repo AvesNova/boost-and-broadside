@@ -395,8 +395,9 @@ before (outputs bitwise equal to core's on a fixed input, rotary and body frame;
 ModelConfig pickled before the fields existed reads them at their defaults).
 
 - `game_token` (`GAME_TOKEN_MODES`):
-  - "full" (default): the game token as above, the first trunk token.
-  - "cross": the same input (globals + the centre's position code) through the game
+  - "full": the game token as above, the first trunk token. A checkpoint saved before the
+    setting existed loads as "full" (`CHECKPOINT_ABSENT`, `ModelConfig.__setstate__`).
+  - "cross" (default; it beat "full" on two seeds, 64v64 about +310 Elo at 100M): the same input (globals + the centre's position code) through the game
     projection, then encoded as the fields are (shared Linear and norm, map memory Linear
     and norm) into one more map memory row, first. A key and a value in every spatial
     sublayer (always attendable; rotary identity: the centre, heading 0; body frame:

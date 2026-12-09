@@ -714,14 +714,13 @@ row of N = 2 x team_size_maximum ship slots.
   league, a data-parallel run, `--auto-size`, a size that does not divide team_size_maximum,
   and environment groups that do not split into whole groups by the weights
   (`config.check_size_mix`, `packing.packed_layout`, lean.train).
-- **Supported**: every game_token mode: "full" (default), "register", "cross" (one map
+- **Supported**: every game_token mode: "full", "register", "cross" (default; one map
   memory row per game) and "none" (a game with no living ship and no field in use keys its own
   ship slots); `globals_in_ships`, no temporal sublayer, GRU, body frame, key-count scaling,
   longer next-state horizons.
 - **The Q2 recipe** as settings: `{"learn": {"team_size_minimum": 1, "team_size_maximum": 4,
   "size_mix": [[1, 1], [2, 1], [4, 2]], "packing": "fixed_row"}, "model": {"game_token":
-  "cross"}}` (or "row_per_size"), BC and RL from scratch; "cross" if it wins the seed-2
-  comparison (queue), else drop the "model" entry (the default "full").
+  "cross"}}` (or "row_per_size"), BC and RL from scratch ("cross" is the default).
 - **Bench**: `data/queue/jobs/015-packing-bench.sh` (plain 4v4, padded 1:1:2, packed
   fixed_row and row_per_size: real agent steps/s collecting and learning, peak memory) writes
   `data/queue/packing-bench.md`.

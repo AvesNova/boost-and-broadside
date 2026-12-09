@@ -213,6 +213,10 @@ class Packing(NamedTuple):
 ROTARY_REACH_ARENA_RADII = 4.0
 
 
+# ModelConfig fields a checkpoint may predate, with the value its policy was built with.
+CHECKPOINT_ABSENT = {"game_token": "full"}
+
+
 @dataclass
 class ModelConfig:
     """Sizes and constants of the policy (v2's defaults where v2 has one).
@@ -354,9 +358,14 @@ class ModelConfig:
     state_critic_fields: int = 13  # the default game's field slots (lean.game.field_slots)
     state_critic_trunk_features: bool = False
     opponent_win_rate_critic: bool = False
-    game_token: str = "full"
+    game_token: str = "cross"
     globals_in_ships: bool = False
     temporal: bool = True
+
+    def __setstate__(self, state: dict) -> None:
+        """A pickled config (a checkpoint's model_config): the fields it lacks take
+        CHECKPOINT_ABSENT's value, the one its run was built with, not the current default."""
+        self.__dict__.update({**CHECKPOINT_ABSENT, **state})
 
     @property
     def carry_blocks(self) -> int:
