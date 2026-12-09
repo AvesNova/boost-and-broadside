@@ -169,7 +169,7 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
 ## Hugging Face backup (`hf_backup.py`, `systemd/bnb-hf-backup.*`)
 
 `python -m lean.tool.hf_backup` uploads `data/runs/*`, `data/ratings` (SQLite stores as
-consistent snapshots under `ratings/stores`) and `data/archive` to a Hugging Face repository, one
+consistent snapshots under `ratings/stores`), `data/archive` and `data/remote` to a Hugging Face repository, one
 `upload_folder` call per source, skipping files the repository already holds at the same size.
 W&B folders, caches, pid/lock/key files and files changed in the last two minutes are left out.
 `--dry-run` prints the plan with sizes and needs no token.
@@ -182,3 +182,28 @@ until `pass` is used interactively again, and the next one catches up. Install:
 
     ln -sf $PWD/lean/tool/systemd/bnb-hf-backup.* ~/.config/systemd/user/
     systemctl --user daemon-reload && systemctl --user enable --now bnb-hf-backup.timer
+
+## Offload to Hugging Face (`hf_offload.py`)
+
+`python -m lean.tool.hf_offload` applies the author's disk policy (2026-12-09): every file goes to
+the backup repository; on the laptop stay the rating pool's checkpoints, the checkpoints the run
+registry, queue and rating scripts name, what a resume or fork needs (each `checkpoints`
+folder's latest, as `lean.train --resume` picks it; every snapshot; `bc.pt` / `rl.pt`), and small
+files. The rest is deleted locally once the repository holds it at the same size and LFS sha256.
+The module docstring has the full rules.
+
+    uv run --no-sync python -m lean.tool.hf_offload                     # the plan, no token
+    with-secrets huggingface -- uv run --no-sync python -m lean.tool.hf_offload --upload --delete
+
+The plan is written to `data/cache/offload-plan.tsv` on every run; deletions are logged to
+`data/cache/offload-deleted.tsv`. It is an explicit command, not part of the timer: "the
+checkpoints we might fork from" is the author's judgment, and the registry only names some of
+them. A fork point not named anywhere is still on the repository
+(`hf_hub_download` / `huggingface-cli download julianzia/boost-and-broadside-runs <path>`).
+Runs that are active (a file changed in the last two hours, a folder a pending queue job names,
+or `--skip NAME`) are left whole. The v1 tree was offloaded once with
+`--area ../main/checkpoints=v1/checkpoints --area ../main/wandb=v1/wandb --reference-tree ../main`.
+A run a pending queue job names keeps every checkpoint until the job's `.done` / `.failed`
+marker appears (e.g. extensions that a later rating job samples at fixed step counts); once the
+rating job has run, the checkpoints it rated are in the rating stores, so the pool rule keeps
+those and the resume rule the latest, and the rest can go.
