@@ -6,6 +6,7 @@ import pytest
 from lean import game, scripted
 from lean.eval import Evaluator, ScriptedAgent, Store
 from lean.eval.planner import (
+    PAIR_GAMES,
     UNPLACED_GAMES,
     Agents,
     ArmTest,
@@ -237,6 +238,57 @@ def test_a_size_stops_when_the_arm_stays_unplaced():
     assert not any(
         cell["purpose"] == "seeding" for cell in planner.plan(512, roster).pairings.values()
     )
+
+
+def losing_pair_pool(losses: dict[str, int]):
+    """Job 041: the ladder pool and an arm and a control (ema and live) that lose every game
+    against placed agents (`losses` games each against those members) and only win against
+    each other: their record over all games is mixed, against the pool it is all losses."""
+    pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=0)
+    for key in [key for key in pool.counts if {"arm", "control"} & set(key[:2])]:
+        del pool.counts[key]
+    named = ("arm", "arm_live", "control", "control_live")
+    for agent in named:
+        pool.kinds[agent] = "network"
+        for member, played in losses.items():
+            key, flipped = canonical(agent, member, SIZE, SIZE)
+            pool.counts[key] = (played, 0, 0) if flipped else (0, played, 0)
+    for a, b in (("arm", "control"), ("arm_live", "control_live")):
+        pool.counts[canonical(a, b, SIZE, SIZE)[0]] = (20, 76, 0)
+    return pool, ArmTest(["arm", "arm_live"], ["control", "control_live"])
+
+
+def test_an_agent_that_lost_every_game_against_the_pool_is_seeded_downward():
+    """Games against its unplaced partners do not make the record mixed (job 041 seeded at
+    the anchor and a spread of levels instead of below the agents it lost to)."""
+    pool, test = losing_pair_pool({"pool2200": 64, "pool2000": 64})
+    planner = planner_for(pool, test)
+    state = planner.state
+    assert not set(test.named) & state.placed
+    assert planner.placed_record("arm") == (0.0, 128)
+    seeds = planner.seeding("arm")
+    assert seeds[0] == ("control", "partner")
+    downward = [member for member, reason in seeds[1:]]
+    assert downward and all(reason == "downward" for _, reason in seeds[1:])
+    assert all(state.elo(member) < state.elo("pool2000") for member in downward)
+    assert planner.stop_reason() is None
+
+
+def test_an_agent_below_the_pool_stops_the_size_without_spending_the_unplaced_games():
+    """Lost every game against placed agents, PAIR_GAMES of them against the weakest (the
+    anchor): nothing at this size can place it, so the size stops at once."""
+    pool, test = losing_pair_pool({"pool2000": 64, "pool1200": 64, ANCHOR: PAIR_GAMES - 8})
+    planner = planner_for(pool, test)
+    # Short of PAIR_GAMES against the weakest: it is seeded against the weakest itself.
+    assert dict(planner.seeding("arm")).get(ANCHOR) == "downward"
+    assert planner.stop_reason() is None
+    key, flipped = canonical("arm", ANCHOR, SIZE, SIZE)
+    pool.counts[key] = (PAIR_GAMES, 0, 0) if flipped else (0, PAIR_GAMES, 0)
+    planner.stale = True
+    reason = planner.stop_reason()
+    assert reason.startswith("unplaced (arm after 0 new games: below the pool")
+    assert f"{PAIR_GAMES} against the weakest" in reason
+    assert planner.seeding("arm") == [("control", "partner")]
 
 
 def test_the_arm_verdict():

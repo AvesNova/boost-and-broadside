@@ -16,10 +16,14 @@ Opponents come from the pool: for each agent being rated, every other agent the 
 rates is a candidate, ranked by the objective's gain from one lot against it under the
 current fit (near-rated agents carry the most information per game). An agent the fit has
 not placed (no games, or unratable) is seeded until it is placed: against its partners in the
-objective (the arm test: the other side's agent), then upward from the strongest agent it has
-beaten when it won every game, downward when it lost every game, else against the anchor and
-agents at a spread of rating levels (SizePlanner.seeding). A size whose objective needs an
-agent placed stops after UNPLACED_GAMES new games of it without placing it. Every call writes
+objective (the arm test: the other side's agent), then by its record against placed agents
+(games against other unplaced agents, e.g. its partners, say nothing about where it sits in
+the pool): upward from the strongest agent it has beaten when it won every game, downward
+when it lost every game, else against the anchor and agents at a spread of rating levels
+(SizePlanner.seeding). A size whose objective needs an agent placed stops when the agent is
+beyond the pool (it won or lost every game against placed agents, PAIR_GAMES of them against
+the pool's strongest or weakest playable agent: no game here can place it) or after
+UNPLACED_GAMES new games of it without placing it. Every call writes
 its agents' rows to the store, as the pool reads only games whose agents have a row.
 
 The objective is the only per-use piece: `ArmTest` (the variance of the decision gap
@@ -483,8 +487,13 @@ class SizePlanner:
         if reason is not None:
             return reason
         for member in self.objective.required(state):
-            if member not in state.placed and self.played_by[member] >= UNPLACED_GAMES:
-                score, games = self.record_total(member)
+            if member in state.placed:
+                continue
+            beyond = self.beyond_pool(member)
+            if beyond is not None:
+                return f"unplaced ({member} after {self.played_by[member]} new games: {beyond})"
+            if self.played_by[member] >= UNPLACED_GAMES:
+                score, games = self.placed_record(member)
                 outcome = (
                     "won every game" if games and score == games
                     else "lost every game" if games and score == 0
@@ -492,7 +501,7 @@ class SizePlanner:
                 )  # fmt: skip
                 return (
                     f"unplaced ({member} after {self.played_by[member]} new games, "
-                    f"{games} at this size: {outcome})"
+                    f"{games} against placed agents at this size: {outcome})"
                 )
         if self.spent >= self.budget:
             return "cap"
@@ -513,10 +522,44 @@ class SizePlanner:
             results[opponent] = (score + own + 0.5 * draws, played + games)
         return results
 
-    def record_total(self, member: str) -> tuple[float, int]:
-        """`member`'s total (score, games) at this size."""
-        results = self.results_of(member).values()
+    def placed_results(self, member: str) -> dict[str, tuple[float, int]]:
+        """`member`'s (score, games) against each placed opponent at this size."""
+        placed = self.current().placed
+        return {
+            opponent: result
+            for opponent, result in self.results_of(member).items()
+            if opponent in placed
+        }
+
+    def placed_record(self, member: str) -> tuple[float, int]:
+        """`member`'s total (score, games) against placed agents at this size."""
+        results = self.placed_results(member).values()
         return sum(score for score, _ in results), sum(games for _, games in results)
+
+    def beyond_pool(self, target: str) -> str | None:
+        """Why no game at this size can place `target`: it lost every game against placed
+        agents, PAIR_GAMES of them against the weakest playable one ("below the pool"), or won
+        every game, PAIR_GAMES of them against the strongest ("above the pool"); else None."""
+        state = self.current()
+        rated = sorted(
+            (state.elo(member), member)
+            for member in state.placed
+            if member != target and self.agents.available(member)
+        )
+        score, games = self.placed_record(target)
+        if not rated or not games or 0 < score < games:
+            return None
+        side, outcome, which, (elo, member) = (
+            ("below", "lost", "weakest", rated[0]) if score == 0
+            else ("above", "won", "strongest", rated[-1])
+        )  # fmt: skip
+        against = self.placed_results(target).get(member, (0.0, 0))[1]
+        if against < PAIR_GAMES:
+            return None
+        return (
+            f"{side} the pool: {outcome} all {games} games against placed agents, "
+            f"{against} against the {which}, {member} at {elo:.0f}"
+        )
 
     def games_between(self, a: str, b: str) -> int:
         """The pool's games of A against B at this size, plus those waiting."""
@@ -554,11 +597,13 @@ class SizePlanner:
     def seeding(self, target: str) -> list[tuple[str, str]]:
         """The opponents of an unplaced agent, (agent, reason) in order of priority: first its
         partners in the objective (the arm test: its counterparts on the other side), then by
-        its record at this size so far: having won every game, the SEEDING_LEVELS strongest
-        placed agents above the strongest it has beaten (none above: only the partners);
-        having lost every game, the weakest below the weakest it has lost to; otherwise (no
-        games, or mixed) the anchor and the agents nearest SEEDING_LEVELS rating levels spread
-        evenly over the fit's rated range."""
+        its record against placed agents at this size so far (games against unplaced agents,
+        e.g. its partners, do not count): having won every game, the SEEDING_LEVELS strongest
+        placed agents above the strongest it has beaten (none above: the strongest itself until
+        PAIR_GAMES games against it, then only the partners); having lost every game, the
+        weakest below the weakest it has lost to (likewise); otherwise (no games, or mixed) the
+        anchor and the agents nearest SEEDING_LEVELS rating levels spread evenly over the fit's
+        rated range."""
         state = self.current()
         chosen = [
             member
@@ -571,10 +616,10 @@ class SizePlanner:
             for member in state.placed
             if member != target and member not in chosen and self.agents.available(member)
         )
-        results = self.results_of(target)
+        results = self.placed_results(target)
         score = sum(value for value, _ in results.values())
         games = sum(played for _, played in results.values())
-        played_elos = [state.elo(member) for member in results if member in state.placed]
+        played_elos = [state.elo(member) for member in results]
         limit = len(chosen) + SEEDING_LEVELS
 
         def take(members, reason: str) -> None:
@@ -585,12 +630,19 @@ class SizePlanner:
                     chosen.append(member)
                     reasons[member] = reason
 
+        def short(member: str) -> bool:
+            return results.get(member, (0.0, 0))[1] < PAIR_GAMES
+
         if games and score == games:
-            beaten = max(played_elos, default=-math.inf)
-            take([member for elo, member in reversed(rated) if elo > beaten], "upward")
+            beaten = max(played_elos)
+            above = [member for elo, member in reversed(rated) if elo > beaten]
+            edge = [member for elo, member in rated[-1:] if elo == beaten and short(member)]
+            take(above or edge, "upward")
         elif games and score == 0:
-            lost_to = min(played_elos, default=math.inf)
-            take([member for elo, member in rated if elo < lost_to], "downward")
+            lost_to = min(played_elos)
+            below = [member for elo, member in rated if elo < lost_to]
+            edge = [member for elo, member in rated[:1] if elo == lost_to and short(member)]
+            take(below or edge, "downward")
         else:
             if self.anchor != target:
                 take([self.anchor], "anchor")
