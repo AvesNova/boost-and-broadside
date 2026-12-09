@@ -26,7 +26,8 @@ Inside `data/` the backup's ignore rules hold (W&B folders, caches, pid and lock
 
 Every run writes the plan to `data/cache/offload-plan.tsv` (path, bytes, keep|offload, reason,
 repository path). `--upload` uploads every file the repository lacks at the same size, one
-commit per run folder and at most UPLOAD_CHUNK bytes, recording each commit's files in
+commit per chunk of an area (at most UPLOAD_CHUNK bytes and UPLOAD_FILES files: the Hub limits
+commits per hour), recording each commit's files in
 `data/cache/hf-offload/uploaded.tsv` (the repository listing is what a restart trusts).
 `--delete` deletes an offload file only when the repository holds it at the same size with an
 LFS sha256 equal to the local file's, and logs each deletion to `data/cache/offload-deleted.tsv`
@@ -40,7 +41,6 @@ import concurrent.futures
 import dataclasses
 import datetime
 import fcntl
-import glob
 import hashlib
 import json
 import os
@@ -56,6 +56,7 @@ REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMALL = 10_000_000
 ACTIVE_SECONDS = 2 * 3600
 UPLOAD_CHUNK = 4_000_000_000
+UPLOAD_FILES = 1000
 OFFLOADED_SUFFIXES = (".pt", ".wandb")
 STEPPED = re.compile(r"^(?P<prefix>.*?)(?P<step>\d{6,})\.pt$")
 CHECKPOINT_REFERENCE = re.compile(r"[\w$/{}.-]*\.pt\b")
@@ -403,8 +404,10 @@ def upload(
     record: pathlib.Path,
     deadline: float,
 ):
-    """Upload every planned file the repository lacks at the same size; one commit per run folder
-    chunk. Returns (bytes, files) uploaded."""
+    """Upload every planned file the repository lacks at the same size, one commit per chunk of
+    an area (the Hub limits commits per hour). Returns (bytes, files) uploaded."""
+    from huggingface_hub import CommitOperationAdd
+
     started = time.monotonic()
     missing = []
     for area in areas:
@@ -416,29 +419,31 @@ def upload(
                     missing.append((area, entry))
     total = sum(entry.size for _, entry in missing)
     print(f"hf_offload: {len(missing)} files ({total / 1e9:.2f} GB) to upload", flush=True)
-    chunks: list[tuple[pathlib.Path, str, list[Entry]]] = []
+    chunks: list[tuple[str, list[Entry]]] = []
     for area, entry in missing:
-        relative = entry.path.relative_to(area.folder)
-        run = area.folder / relative.parts[0] if len(relative.parts) > 1 else area.folder
-        prefix = area.prefix if run == area.folder else f"{area.prefix}/{relative.parts[0]}"
         last = chunks[-1] if chunks else None
-        if last and last[0] == run and sum(e.size for e in last[2]) + entry.size <= UPLOAD_CHUNK:
-            last[2].append(entry)
+        if (
+            last
+            and last[0] == area.prefix
+            and len(last[1]) < UPLOAD_FILES
+            and sum(item.size for item in last[1]) + entry.size <= UPLOAD_CHUNK
+        ):
+            last[1].append(entry)
         else:
-            chunks.append((run, prefix, [entry]))
+            chunks.append((area.prefix, [entry]))
     done = 0
     count = 0
-    for run, prefix, chunk in chunks:
+    for prefix, chunk in chunks:
         if time.monotonic() > deadline:
             print("hf_offload: time bound reached; stopping the upload", flush=True)
             break
-        names = [entry.path.relative_to(run).as_posix() for entry in chunk]
-        api.upload_folder(
+        api.create_commit(
             repo_id=repository,
-            folder_path=run,
-            path_in_repo=prefix,
-            allow_patterns=[glob.escape(name) for name in names],
-            commit_message=f"offload {prefix}",
+            operations=[
+                CommitOperationAdd(path_in_repo=entry.remote, path_or_fileobj=str(entry.path))
+                for entry in chunk
+            ],
+            commit_message=f"offload {prefix} ({len(chunk)} files)",
         )
         size = sum(entry.size for entry in chunk)
         done += size
