@@ -76,7 +76,11 @@ def without_timing(lines: list[str], numbers) -> list[str]:
     """The update lines (and their detail lines) of RL updates `numbers`, without the
     wall-clock rate and times and the process's peak memory."""
     return [
-        re.sub(r" perf/\S+=\S+", "", re.sub(r" (steps_per_second|agent_steps_per_second|peak_\w+_gib) \S+", "", line))
+        re.sub(
+            r" perf/\S+=\S+",
+            "",
+            re.sub(r" (steps_per_second|agent_steps_per_second|peak_\w+_gib) \S+", "", line),
+        )
         for line in lines
         if any(line.startswith(f"rl update {number} steps ") for number in numbers)
         or any(line.startswith(f"rl update {number} detail ") for number in numbers)

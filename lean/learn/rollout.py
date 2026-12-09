@@ -26,6 +26,7 @@ from lean.learn.diagnostics import tick_game_sums
 from lean.learn.pool import lopsided_rungs, sample_categorical
 from lean.learn.returns import ValueSupport, fallen_team_values, value_support
 from lean.learn.rewards import Ledger, blank_ledger, clear_ledger, reward_step, tick_events
+from lean.learn.tick_graph import TickGraph, league_holders, leaves, with_leaves
 from lean.model import Packing, draw_position_offset, next_state_target
 from lean.model.agent import (
     agent_step,
@@ -1166,6 +1167,33 @@ def deal_table(game_config, state, carry: CollectCarry) -> dict[str, Tensor]:
     return table
 
 
+def replays_ticks(config: LearnConfig, compiled: bool, device, ticks: int) -> bool:
+    """Whether a compiled collect replays its ticks as a CUDA graph (lean.learn.tick_graph):
+    LearnConfig.collect_cuda_graphs, static shapes, on a GPU, two ticks or more."""
+    return (
+        compiled
+        and config.collect_cuda_graphs
+        and config.compile_shapes == "static"
+        and torch.device(device).type == "cuda"
+        and ticks > 1
+    )
+
+
+def kept_records(records: dict, stacked: bool, horizons: bool) -> dict:
+    """A replayed tick's records made safe to keep past the next replay: every tensor cloned
+    when the segment's records are `stacked` on the device (no store), else only those
+    HorizonTargets holds over later ticks (`horizons`): "motion" and "observed". The store's
+    copies read the replay's own tensors (the next replay waits for them)."""
+    if stacked:
+        return with_leaves(records, [tensor.clone() for tensor in leaves(records)])
+    if horizons:
+        return {
+            name: value.clone() if name in ("motion", "observed") else value
+            for name, value in records.items()
+        }
+    return records
+
+
 @torch.no_grad()
 def collect(
     config: LearnConfig,
@@ -1211,7 +1239,9 @@ def collect(
     torch's default generator of the device instead, since a compiled graph cannot take a
     generator object. `deals` (a generator), when given, draws the segment's deals
     (NextEpisodes) instead, compiled or not: a stream of deals that the policy's own draws
-    do not move. Nothing is read back to the host in the loop.
+    do not move. Nothing is read back to the host in the loop. Compiled on a GPU with
+    LearnConfig.collect_cuda_graphs, the segment's first tick runs as above and the rest replay
+    it as one CUDA graph (lean.learn.tick_graph.TickGraph).
 
     A packed run (LearnConfig.packing; `state` and `carry` from its start) collects through
     lean.learn.packing.collect.
@@ -1251,6 +1281,7 @@ def collect(
     else:
         act_part, advance_part, networks = act, advance, league_networks
         scripted_call = scripted_actions
+    replay_graph = replays_ticks(config, compiled, device, ticks)
     if opponent.league is not None:
         opponent.league.prepare(carry.member.shape[0], carry.slot)
     carry = dataclasses.replace(
@@ -1288,7 +1319,8 @@ def collect(
             policy.config, game_config.tick_length, seat_environment.shape[0], device
         )
 
-    for index in range(ticks):
+    def tick(roots):
+        state, carry = roots
         decision = act_part(config, game_config, policy, opponent, state, carry, generator, support)
         deal_row = carry.deal_row.index_select(0, seat_environment)
         scripted_action, teacher_record = scripted_moves(
@@ -1314,10 +1346,7 @@ def collect(
             league_move,
             generator,
         )
-        hit_outcomes.append(tick_records.pop("hit_outcome"))
-        game_sums.append(tick_records.pop("game"))
-        if horizon_targets is not None:
-            horizon_targets.extend(tick_records)
+        hit_outcome, game_sum = tick_records.pop("hit_outcome"), tick_records.pop("game")
         tick_records = {
             "observation": decision.observation,
             "action": decision.joint,
@@ -1333,11 +1362,31 @@ def collect(
             tick_records["privileged"] = decision.privileged
         if decision.opponent_win_rate is not None:
             tick_records["opponent_win_rate"] = decision.opponent_win_rate
+        return (state, carry), (tick_records, hit_outcome, game_sum)
+
+    graph = None
+    for index in range(ticks):
+        if graph is None:
+            (state, carry), (tick_records, hit_outcome, game_sum) = tick((state, carry))
+            if index == 0 and replay_graph:
+                graph = TickGraph(tick, (state, carry), league_holders(opponent.league))
+        else:
+            tick_records, hit_outcome, game_sum = graph.replay(
+                None if store is None else store.copy_stream
+            )
+            tick_records = kept_records(tick_records, store is None, horizon_targets is not None)
+            hit_outcome, game_sum = hit_outcome.clone(), game_sum.clone()
+        hit_outcomes.append(hit_outcome)
+        game_sums.append(game_sum)
+        if horizon_targets is not None:
+            horizon_targets.extend(tick_records)
         if store is not None:
             store.write_tick(segment, index, tick_records)
         else:
             for name, item in tick_records.items():
                 records.setdefault(name, []).append(item)
+    if graph is not None:
+        state, carry = graph.release(None if store is None else store.copy_stream)
 
     seat_environment, seat_team = seats(carry.learner_team, self_play)
     # The value after the last tick from the tick's first half (one graph fewer to compile;

@@ -37,9 +37,10 @@ counters, the games in progress (game state and carry) and the random generators
 settings and plan; `--updates` may extend RL. A resumed run gives the same updates as one
 that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
-snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided league's)
-over the checkpoint's (any other setting must equal the checkpoint's) and `--updates` the
-stage's new total; without settings it repeats the source run's next updates.
+snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided
+league's, the CUDA-graph switches) over the checkpoint's (any other setting must equal the
+checkpoint's) and `--updates` the stage's new total; without settings it repeats the source
+run's next updates.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -238,9 +239,11 @@ GENERATOR_SEED_OFFSET = 1_000_003
 # The deal generator's seed less the default generators' (another large prime).
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
-# The LearnConfig fields `--fork` may change from its checkpoint's (the lopsided league's: none
-# changes a shape the checkpoint holds).
+# The LearnConfig fields `--fork` may change from its checkpoint's (none changes a shape the
+# checkpoint holds): the lopsided league's and the speed-only CUDA-graph switches.
 FORK_FIELDS = (
+    "collect_cuda_graphs",
+    "loss_cuda_graphs",
     "lopsided_splits",
     "lopsided_ratio_maximum",
     "lopsided_target",

@@ -387,6 +387,7 @@ def test_a_smoke_fork_into_the_wide_spread_league_runs(monkeypatch, tmp_path, ca
         "lopsided_splits": [list(split) for split in WIDE],
         "lopsided_ratio_maximum": 3.0,
         "lopsided_spread": 0.25,
+        "collect_cuda_graphs": False,  # a speed-only switch a fork may also change
     }
     settings.write_text(json.dumps({"learn": learn}))
     capsys.readouterr()
@@ -397,4 +398,5 @@ def test_a_smoke_fork_into_the_wide_spread_league_runs(monkeypatch, tmp_path, ca
     assert lopsided and all("2v6:" in line for line in lopsided)
     final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
     assert final["learn_config"]["lopsided_spread"] == 0.25
+    assert final["learn_config"]["collect_cuda_graphs"] is False
     assert tuple(tuple(rung) for rung in final["league"]["rungs"]) == ((4, 4), *WIDE)

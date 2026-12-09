@@ -46,6 +46,7 @@
  "learn.bf16": "both",
  "learn.compile_shapes": "none",
  "learn.loss_cuda_graphs": "none",
+ "learn.collect_cuda_graphs": "none",
  "learn.policy_step_chunks": "none",
  "learn.value_low": "both",
  "learn.value_high": "both",
