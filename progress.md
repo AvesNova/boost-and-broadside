@@ -468,3 +468,38 @@ so B-5v5 = A-5v5); C the arena x (n / 5)^0.25 with fleet size (only 10v10 change
 - Item 6, league: no-flee scripted agents and the fast-chaser ship. ETA ~15:45.
 - Item 7: round 6 (v15) is running in tmux `lethality-r6`; then 10v10 and 0.5x / 2x arena
   spot-checks for the finalists. Item 6's chaser needs a third kind in bench.game_loop to play.
+
+## fix-collect-regression (2026-12-10)
+
+## 2026-12-10 milestone 1: reproduced
+- Tried: fork of B22CR22C rl_000100663296.pt, one RL update, core@ef4a934b, collect_cuda_graphs off vs on.
+- off: kl_first 7.8e-5, explained_variance/outcome 0.986 (healthy, same as the box run).
+- on:  kl_first 0.403, explained_variance/outcome -0.091 (the broken resume's numbers exactly).
+- Worked: the tick CUDA graph (abb32fd4) is the cause; cross-token default not needed to explain it.
+- Next: find which records the graph path gets wrong (store copies vs replay outputs).
+
+## milestone 2: store records corrupted under the graph
+- Tried: clone each tick's records at write_tick (after a device sync) and compare with what the
+  RolloutStore holds after ready(), first collect of the fork, graphs on.
+- Result: 512 ticks; heading wrong on 255 ticks (every even tick), value on 114, key_mask on 11.
+  The store's async copy (copy stream) of a replay's outputs reads memory the next replay has
+  already rewritten.
+- Next: confirm outputs alias the capture's input roots (written by the other capture's
+  replay, which done_reading does not wait for).
+
+## milestone 3: root cause, fix, verification
+- Root cause: TickGraph's two chained captures share one memory pool. Capture 1's outputs (the
+  tick's records) can sit in blocks capture 0 used as temporaries; capture 0's next replay
+  rewrites them while the store's copy stream is still reading tick k's records
+  (done_reading only guards a capture against its own next replay). No output aliases the
+  carried inputs (checked).
+- Fix: every capture after the first copies its outputs into buffers allocated outside the
+  pool before it is captured (lean/learn/tick_graph.py). Store check: 0 mismatching fields on
+  512 ticks (was heading 255, value 114, key_mask 11).
+- Fork of B22CR22C rl_000100663296, one update: kl_first 7.76e-5, EV/outcome 0.9855 with graphs
+  on (= graphs off; broken: 0.403, -0.091). collect_seconds 28.5 (off 28.4, first update).
+- Fresh BC, B22 settings, seed 1, 10 updates: bc 3.49 -> 1.41, scripted_win_rate 0.13 at update
+  9 (box run B22CR22C: 1.406, 0.100; broken B22BR22B: bc=nan from update 1).
+- Test: test_a_replays_outputs_survive_the_other_captures_replay (GPU; fails before the fix).
+- Affected: B16BR16B, B22BR22B (+ its rating, queue 041), B22CR22C updates 96-105 (moved to
+  broken-resume-2026-12-10). Box runs (56a5e792) and ratings (no tick graph) are clean.

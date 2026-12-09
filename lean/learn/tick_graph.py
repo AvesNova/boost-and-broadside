@@ -24,7 +24,11 @@ would.
 
 A replay's outputs (the tick's records) stay valid until the same capture replays again,
 `copies` ticks later: the store's copies of one tick run while the next tick computes (the
-capture's next replay waits for them); collect's own lists take clones.
+capture's next replay waits for them); collect's own lists take clones. The captures share the
+pool, so a later capture may place its outputs in blocks an earlier capture used for its
+temporaries, which that capture's replay writes again: every capture after the first copies its
+outputs into buffers allocated outside the pool before it is captured (the first capture's
+outputs are allocated before any other capture's temporaries exist).
 """
 
 import dataclasses
@@ -185,8 +189,12 @@ class TickGraph:
         for index in range(copies):
             graph = torch.cuda.CUDAGraph()
             last = index == copies - 1
+            held = None
+            if index > 0:
+                # Buffers outside the pool for this capture's outputs (module docstring).
+                held = [torch.empty_like(tensor) for tensor in leaves(self.outputs[0])]
             current, outputs = self._capture(
-                graph, pool, tick, current, first if last else None, attributes
+                graph, pool, tick, current, first if last else None, attributes, held
             )
             self.graphs.append(graph)
             self.outputs.append(outputs)
@@ -201,10 +209,12 @@ class TickGraph:
         """The carried values the next replay reads (the segment's state after the replays)."""
         return self.inputs[self.count % len(self.graphs)]
 
-    def _capture(self, graph, pool, tick, roots, into, attributes):
+    def _capture(self, graph, pool, tick, roots, into, attributes, held=None):
         """Capture `tick` on `roots`; with `into` (a tree of buffers like `roots`) its new
-        values are copied there, else they are left as the graph's outputs. Returns (the new
-        carried values: `into` or the graph's, the other outputs)."""
+        values are copied there, else they are left as the graph's outputs. With `held` (one
+        buffer per distinct output tensor, leaves' order) the other outputs are copied there and
+        returned in them. Returns (the new carried values: `into` or the graph's, the other
+        outputs)."""
         compute = torch.cuda.current_stream()
         capture = self.stream
         capture.wait_stream(compute)
@@ -245,6 +255,20 @@ class TickGraph:
 
                 pairs = [(buffer, safe(value)) for buffer, value in pairs]
                 outputs = with_leaves(outputs, [safe(value) for value in leaves(outputs)])
+                if held is not None:
+                    values = leaves(outputs)
+                    if len(values) != len(held):
+                        raise RuntimeError(
+                            f"the tick returned {len(values)} outputs for {len(held)}"
+                        )
+                    for buffer, value in zip(held, values, strict=True):
+                        if value.shape != buffer.shape or value.dtype != buffer.dtype:
+                            raise RuntimeError(
+                                f"an output changed from {tuple(buffer.shape)} {buffer.dtype} "
+                                f"to {tuple(value.shape)} {value.dtype}"
+                            )
+                        buffer.copy_(value)
+                    outputs = with_leaves(outputs, held)
                 for buffer, value in pairs:
                     buffer.copy_(value)
             finally:

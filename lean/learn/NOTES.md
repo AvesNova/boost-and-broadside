@@ -71,7 +71,13 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   replay copies the tick's new values back into them); the league tallies the tick reassigns
   (`record`, `draw`) are copied back into the tensors they held before the capture. A
   replay's records are overwritten by the next replay: the next replay waits for the store's
-  copy stream, and collect's own lists take clones. Graph and no graph are bitwise equal on
+  copy stream, and collect's own lists take clones. The captures share one memory pool, so a
+  later capture can place its outputs in blocks an earlier capture used for temporaries (which
+  that capture's replay rewrites while the store's copy stream may still be reading them):
+  every capture after the first copies its outputs into buffers allocated outside the pool.
+  Without that (abb32fd4 to the fix) the store held other ticks' values in about half the
+  replayed ticks (heading, value, key_mask): BC diverged and RL's kl_first was 0.4.
+  Graph and no graph are bitwise equal on
   the same seeds (600 ticks, plain and packed, league networks playing). The tree walks
   (`positions`, `with_leaves`) recurse through module functions: a closure that calls itself
   is a reference cycle, and one per call held a replay's outputs and the graphs' memory until

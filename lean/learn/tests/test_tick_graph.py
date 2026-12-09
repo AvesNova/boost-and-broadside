@@ -162,3 +162,33 @@ def test_segments_reuse_the_graphs_memory():
             sum(s["total_size"] for s in segments if tuple(s["segment_pool_id"]) != (0, 0))
         )
     assert reserved[-1] == reserved[1]
+
+
+def _tick_with_temporaries(roots):
+    """A tick whose temporaries are as large as its output, freed inside the capture (a later
+    capture in the shared pool may place its outputs there)."""
+    (position,) = roots
+    temporaries = [position * float(k) + torch.rand_like(position) for k in range(1, 5)]
+    record = torch.stack(temporaries).sum(0)
+    del temporaries
+    return (position + 1,), {"record": record * 2}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
+def test_a_replays_outputs_survive_the_other_captures_replay():
+    # The store reads a tick's records on its copy stream while the next tick (the other
+    # capture) runs: no capture may write where another keeps its outputs.
+    device = torch.device("cuda")
+    torch.manual_seed(3)
+    roots = (torch.zeros(1 << 16, device=device),)
+    roots, _ = _tick_with_temporaries(roots)
+    graph = TickGraph(_tick_with_temporaries, roots)
+    for _ in range(3):
+        held = [graph.replay()["record"] for _ in range(2)]
+        torch.cuda.synchronize()
+        expected = [record.clone() for record in held]
+        graph.replay()  # the first capture again: the second's outputs must stay as they were
+        torch.cuda.synchronize()
+        torch.testing.assert_close(held[1], expected[1], rtol=0, atol=0)
+        graph.replay()
+    graph.release()
