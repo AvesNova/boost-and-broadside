@@ -13,3 +13,5 @@ and record the new source hash.
 | inference | 1 | f2eb613e | no behaviour change: Optional explicit capacity, tick cutoff and streaming completion reports for evaluation batches |
 | inference | 1 | 50f68630 | no behaviour change: game_token and globals_in_ships settings; at their defaults the model is unchanged (bitwise equal outputs against core on a fixed input and on a rated checkpoint) |
 | inference | 1 | 84719819 | no behaviour change: no behaviour change: temporal setting; at its default the model is unchanged (bitwise equal outputs against core on a fixed input, rotary and body frame; the same state-dict keys) |
+| inference | 1 | d7e31892 | no behaviour change: packed games (off by default) and the cross-token default; unpacked games and every checkpoint's outputs bitwise equal at f6e63ed7 vs HEAD on fixed inputs |
+| game | 1 | d7e31892 | no behaviour change: packed games (off by default) and the cross-token default; unpacked games and every checkpoint's outputs bitwise equal at f6e63ed7 vs HEAD on fixed inputs |
