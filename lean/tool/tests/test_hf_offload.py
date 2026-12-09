@@ -108,7 +108,9 @@ def test_references_from_stores_scripts_and_pending_jobs(tmp_path):
     jobs.mkdir(parents=True)
     (jobs / "001-done.sh").write_text(f"X={data}/runs/C\n")
     (jobs / "001-done.sh.done").write_text("")
-    (jobs / "002-pending.sh").write_text(f"D={data}/runs/D\nF=$D/checkpoints/rl_000000000030.pt\n")
+    (jobs / "002-pending.sh").write_text(
+        f"R={data}/runs\nD=$R/D\nF=$D/checkpoints/rl_000000000030.pt\n"
+    )
     tree = tmp_path / "repository"
     (tree / "docs").mkdir(parents=True)
     (tree / "docs" / "runs.md").write_text("| start data/runs/E/bc.pt |")
@@ -118,4 +120,6 @@ def test_references_from_stores_scripts_and_pending_jobs(tmp_path):
     assert data / "runs" / "B" / "checkpoints" / "rl_000000000020.pt" in named
     assert data / "runs" / "D" / "checkpoints" / "rl_000000000030.pt" in named
     assert tmp_path / "data" / "runs" / "E" / "bc.pt" in named
-    assert data / "runs" / "D" in hf_offload.pending_job_folders(data / "queue", data)
+    folders = hf_offload.pending_job_folders(data / "queue", data)
+    assert data / "runs" / "D" in folders
+    assert data / "runs" not in folders

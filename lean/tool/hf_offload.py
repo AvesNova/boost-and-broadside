@@ -175,13 +175,16 @@ def pending_jobs(queue: pathlib.Path) -> list[pathlib.Path]:
 
 
 def pending_job_folders(queue: pathlib.Path, data: pathlib.Path) -> set:
-    """The folders under data/ a pending queue job names (left whole: the job may write them)."""
+    """The folders under data/ a pending queue job names (left whole: the job may write them);
+    a top-level folder such as data/runs itself does not count."""
     folders = set()
     for job in pending_jobs(queue):
         text = expand_shell(job.read_text(errors="replace"))
         for match in re.findall(re.escape(str(data)) + r"/[\w./-]+", text):
             path = pathlib.Path(match)
-            folders.add(path.parent if path.suffix else path)
+            folder = path.parent if path.suffix else path
+            if len(folder.relative_to(data).parts) >= 2:  # a run folder or deeper, not data/runs
+                folders.add(folder)
     return folders
 
 

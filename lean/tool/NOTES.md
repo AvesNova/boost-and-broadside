@@ -203,3 +203,7 @@ them. A fork point not named anywhere is still on the repository
 Runs that are active (a file changed in the last two hours, a folder a pending queue job names,
 or `--skip NAME`) are left whole. The v1 tree was offloaded once with
 `--area ../main/checkpoints=v1/checkpoints --area ../main/wandb=v1/wandb --reference-tree ../main`.
+A run a pending queue job names keeps every checkpoint until the job's `.done` / `.failed`
+marker appears (e.g. extensions that a later rating job samples at fixed step counts); once the
+rating job has run, the checkpoints it rated are in the rating stores, so the pool rule keeps
+those and the resume rule the latest, and the rest can go.
