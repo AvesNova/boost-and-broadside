@@ -9,7 +9,8 @@ Sources, under the data folder (default: the `data` folder next to the repositor
 - `ratings/`: its loose files and each subfolder, at `ratings/...`. SQLite stores are copied with
   the SQLite backup API into `cache/hf-backup/` first, so a store that a collector is writing is
   uploaded as a consistent snapshot, never as a half-checkpointed file;
-- `archive/`, at `archive/...`.
+- `archive/`, at `archive/...`;
+- `remote/` (run folders pulled from rented machines), each subfolder at `remote/...`.
 
 Each source is one `HfApi.upload_folder` call; files the repository already holds at the same size
 are skipped, so a finished run costs one listing. Never uploaded: W&B folders (the runs are on
@@ -125,6 +126,7 @@ def sources(data: pathlib.Path) -> list[Source]:
     if stores is not None:
         found.append(stores)
     found += children(data / "archive", "archive")
+    found += children(data / "remote", "remote")
     return [source for source in found if source.folder.is_dir()]
 
 
