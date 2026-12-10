@@ -28,6 +28,10 @@ freedom; its verdict is the arm test's (lean.eval.rate.arm_verdict) on those int
 
 Runs whose checkpoints sit (same file hash) in a `data/runs-invalid-*` directory are left
 out, and so are their games' agents.
+
+Each rated run's speed, machine, shared GPU time, training health, FLOPs and standing come from
+lean.eval.arms_metrics: the main table shows speed and FLOPs per agent step, a short section
+per configuration the rest.
 """
 
 from __future__ import annotations
@@ -43,10 +47,12 @@ from pathlib import Path
 
 from scipy import stats
 
+from lean.eval import arms_metrics
+from lean.eval.arms_metrics import RunMeasures
 from lean.eval.leaderboard import SIZES, fit_size, game_config, write_atomic
 from lean.eval.planner import Z99
 from lean.eval.rate import arm_verdict
-from lean.eval.sd_elo import Pool
+from lean.eval.sd_elo import ANCHOR, Pool
 from lean.eval.store import file_hash
 from lean.runcodes import manifest
 from lean.runcodes.codes import RunCode, parse, seed_letter
@@ -520,6 +526,7 @@ class Results:
     runs: list[Run]
     registry: Registry
     pair_sources: dict[str, int]
+    measures: dict[tuple[str, int], RunMeasures] = field(default_factory=dict)
 
 
 def open_jobs(directory: Path = QUEUE_JOBS) -> list[tuple[str, str]]:
@@ -547,8 +554,10 @@ def build(
     registry: Registry | None = None,
     base: Path = BASE,
     jobs_directory: Path = QUEUE_JOBS,
+    measure: bool = True,
 ) -> Results:
-    """Everything the page shows, read from the pool, the manifest and the registry."""
+    """Everything the page shows, read from the pool, the manifest and the registry; with
+    `measure` each rated run's speed, health, FLOPs and standing (lean.eval.arms_metrics)."""
     registry = registry or Registry.load()
     runs = manifest_runs(manifest.read_rows(manifest_path), base)
     settings = {run.text: stage_settings(registry, run.code) for run in runs}
@@ -610,6 +619,16 @@ def build(
     sources: dict[str, int] = defaultdict(int)
     for pair in (pair for item in configurations for pair in item.pairs):
         sources["derived" if pair.source == "derived" else "report"] += 1
+    measures = {}
+    if measure:
+        measures = arms_metrics.measure_runs(
+            sorted(collected.rated.values(), key=lambda item: item.key),
+            pool,
+            fits,
+            ANCHOR,
+            base,
+            base / "data" / "queue" / "runner.log",
+        )
     return Results(
         generated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         pool=pool_directory,
@@ -627,6 +646,7 @@ def build(
         runs=runs,
         registry=registry,
         pair_sources=dict(sources),
+        measures=measures,
     )
 
 
@@ -667,6 +687,194 @@ def verdict_text(verdict: dict) -> str:
     return text
 
 
+# ------------------------------------------------------------------ measures on the page
+
+MACHINE_SHORT = {"laptop": "laptop", "box": "box", "server": "server", "box5090": "5090 box"}
+
+
+def machine_short(measures: RunMeasures | None) -> str | None:
+    """A run's main machine in one word or the recorded GPU; None without a speed."""
+    if measures is None or measures.speed is None:
+        return None
+    machine = measures.speed.machine
+    return MACHINE_SHORT.get(machine.key, machine.label)
+
+
+def thousands(value: float) -> str:
+    return f"{value / 1000:.1f}k"
+
+
+def flops_text(value: float) -> str:
+    """FLOPs with an SI prefix: 8.3M, 2.1P."""
+    for factor, prefix in ((1e18, "E"), (1e15, "P"), (1e12, "T"), (1e9, "G"), (1e6, "M")):
+        if value >= factor:
+            return f"{value / factor:.1f}{prefix}"
+    return f"{value:.0f}"
+
+
+def side_speeds(items: list[Rated], measures: dict) -> dict[str, float]:
+    """Per machine (one word) the mean of the runs' median steps per second."""
+    found: dict[str, list[float]] = defaultdict(list)
+    for item in items:
+        run = measures.get(item.key)
+        machine = machine_short(run)
+        if machine is not None:
+            found[machine].append(run.speed.median)
+    return {machine: sum(values) / len(values) for machine, values in found.items()}
+
+
+def speed_cell(configuration: Configuration, measures: dict) -> str:
+    """Arm against control, steps per second (median over the RL updates, mean over seeds),
+    with the machine; the ratio when both ran on the same single machine; "shared" when a
+    run overlapped another GPU job."""
+    arm = side_speeds([pair.arm for pair in configuration.pairs], measures)
+    control = side_speeds([pair.control for pair in configuration.pairs], measures)
+    if not arm and not control:
+        return "no log"
+
+    def side(speeds: dict[str, float]) -> str:
+        return ", ".join(f"{thousands(value)} {machine}" for machine, value in speeds.items())
+
+    if len(arm) == 1 and arm.keys() == control.keys():
+        ((machine, arm_value),) = arm.items()
+        text = (
+            f"{thousands(arm_value)} vs {thousands(control[machine])} {machine} "
+            f"(×{arm_value / control[machine]:.2f})"
+        )
+    else:
+        text = f"{side(arm) or 'no log'} vs {side(control) or 'no log'}"
+    items = [pair.arm for pair in configuration.pairs] + [
+        pair.control for pair in configuration.pairs
+    ]
+    if any((run := measures.get(item.key)) and run.shared for item in items):
+        text += " shared"
+    return text
+
+
+def flops_cell(configuration: Configuration, measures: dict) -> str:
+    """Inference FLOPs per agent step, arm against control (the first seed's of each)."""
+    arm = measures.get(configuration.pairs[0].arm.key)
+    control = measures.get(configuration.pairs[0].control.key)
+    arm_value = None if arm is None else arm.inference_flops
+    control_value = None if control is None else control.inference_flops
+    if arm_value is None:
+        return "not measured"
+    if control_value is None:
+        return f"{flops_text(arm_value)} (control not measured)"
+    if abs(arm_value - control_value) < 0.5:
+        return f"{flops_text(arm_value)} (same)"
+    return (
+        f"{flops_text(arm_value)} vs {flops_text(control_value)} (×{arm_value / control_value:.2f})"
+    )
+
+
+def run_label(item: Rated, measures: dict) -> str:
+    """The run code, with "(suspect)" when its training health is out of range."""
+    run = measures.get(item.key)
+    suspect = run is not None and run.health is not None and run.health.suspect
+    return item.run.text + (" (suspect)" if suspect else "")
+
+
+def health_text(run: RunMeasures | None) -> str:
+    if run is None or run.health is None:
+        return "no log"
+    health = run.health
+    if health.suspect:
+        return "suspect: " + ", ".join(health.reasons)
+    parts = []
+    if health.kl_first is not None:
+        parts.append(f"kl_first {health.kl_first:.1e}")
+    if health.outcome_explained_variance is not None:
+        parts.append(f"EV {health.outcome_explained_variance:.3f}")
+    if health.entropy is not None:
+        parts.append(f"entropy {health.entropy:.2f}")
+    return "ok (" + ", ".join(parts) + ")"
+
+
+def standing_text(entry: dict | None) -> str:
+    """Elo ±error #rank/members and the win rate against the scripted yardstick."""
+    if not entry:
+        return ""
+    parts = []
+    if "rating" in entry:
+        parts.append(
+            f"{entry['rating']:.0f} ±{entry['error']:.0f} #{entry['rank']}/{entry['members']}"
+        )
+    if "scripted_win_rate" in entry:
+        parts.append(f"{100 * entry['scripted_win_rate']:.0f}% vs scripted")
+    return ", ".join(parts)
+
+
+def run_row(role: str, item: Rated, measures: dict) -> list[str]:
+    """One run's row of a configuration's table."""
+    run = measures.get(item.key)
+    speed = None if run is None else run.speed
+    if speed is None:
+        speed_parts = ["no log", "", "", "", ""]
+    else:
+        machine = speed.machine.label + (f" (also {', '.join(speed.mixed)})" if speed.mixed else "")
+        speed_parts = [
+            f"{speed.median:,.0f} on {machine}",
+            f"{speed.hours_per_100m:.2f}",
+            "" if speed.peak_gib is None else f"{speed.peak_gib:.2f}",
+            "/".join(speed.power_profiles),
+        ]
+        speed_parts.append("unknown" if run.shared is None else ("; ".join(run.shared) or "no"))
+    if run is None or run.inference_flops is None:
+        flops = ["", "", "", "" if run is None else run.flops_note]
+    else:
+        flops = [
+            f"{run.parameters:,}",
+            flops_text(run.inference_flops),
+            "" if run.training_flops is None else flops_text(run.training_flops),
+            run.flops_note,
+        ]
+    standing = {} if run is None else run.standing
+    return [
+        f"{role} {item.run.text} at {steps_text(item.steps)}",
+        *speed_parts,
+        health_text(run),
+        *flops,
+        *(standing_text(standing.get(size)) for size in SIZES),
+    ]
+
+
+RUN_TABLE_HEADER = (
+    "| Run | Steps/s (median, machine) | Hours per 100M | Peak GiB | Power profile | Shared | "
+    "Health | Parameters | FLOPs per agent step | Training FLOPs | Note | 1v1 | 4v4 | 16v16 | "
+    "64v64 |"
+)
+
+
+def configuration_section(number: int, configuration: Configuration, results: Results) -> list[str]:
+    """A configuration's short section: per seed verdicts, open jobs and a row per run."""
+    pairs = configuration.pairs
+    arms_text = ", ".join(pair.arm.run.text for pair in pairs)
+    controls_text = ", ".join(pair.control.run.text for pair in pairs)
+    codes = {pair.arm.run.text for pair in pairs} | {pair.control.run.text for pair in pairs}
+    jobs = ", ".join(jobs_of(codes, results.jobs)) or "none"
+    per_seed = "; ".join(f"{seeds}: {verdict}" for seeds, verdict in configuration.seed_verdicts)
+    lines = [
+        f"### {number}. {arms_text} against {controls_text} "
+        f"(RL {steps_text(configuration.arm_steps)})",
+        "",
+        f"Per seed: {per_seed}. Open jobs: {jobs}.",
+        "",
+        RUN_TABLE_HEADER,
+        "|" + "---|" * RUN_TABLE_HEADER.count(" | ") + "---|",
+    ]
+    seen = set()
+    for role, item in [("arm", pair.arm) for pair in pairs] + [
+        ("control", pair.control) for pair in pairs
+    ]:
+        if item.key in seen:
+            continue
+        seen.add(item.key)
+        row = run_row(role, item, results.measures)
+        lines.append("| " + " | ".join(cell(text) for text in row) + " |")
+    return lines + [""]
+
+
 def render(results: Results) -> str:
     registry, runs = results.registry, results.runs
     stores = ", ".join(
@@ -704,6 +912,29 @@ def render(results: Results) -> str:
         "against that control (budget settings aside; the budget column has the steps rated "
         "and the fork start).",
         "- Seeds are run-code letters (A is seed 0); B→C is BC seed B, RL seed C.",
+        "- Speed: each run's median environment steps per second over its RL updates up to the "
+        "rated step (train.log; the median ignores compile warm-up and slow updates), the mean "
+        "over seeds, arm vs control, with the machine; the ratio when both ran on one machine. "
+        "**Speeds compare only within one machine**: the laptop (RTX 4070 Laptop GPU), the "
+        "rented box (2x RTX 5070, one run per GPU, two runs at once sharing its CPU), the rented "
+        '4-GPU server (RTX 5060 Ti). "shared": a run overlapped another GPU job on its GPU '
+        "(run.log intervals and the laptop queue's runner.log).",
+        "- FLOPs per agent step: one tick of the network for one team's view at 4v4 (8 ship "
+        "slots, the map's field slots), divided by its 4 ships, counted by "
+        "`torch.utils.flop_counter` on the CPU with the run's ModelConfig. Network matrix work "
+        "only (no simulation, no memory-bound operations such as the recurrent scan); attention "
+        "grows with the ship count, so larger games cost more per ship. Training FLOPs: the "
+        "learner's forward and backward per view and tick x (BC + RL steps up to the rated "
+        "step) x views per environment (1 + self-play share) x epochs.",
+        "- (suspect): a run whose training log has nan/inf, skipped steps, or ends with "
+        "kl_first above 1e-3, outcome explained variance below 0.9 or entropy outside 0.1 to "
+        "2.5 (healthy runs: kl_first 5e-5 to 1.6e-4, EV 0.96 to 0.99, entropy 0.5 to 1.2).",
+        "- Below the table, a short section per configuration: per seed verdicts, open jobs "
+        "and per run the speed, hours per 100M steps, peak GPU memory, power profile (recorded "
+        "since the trainer writes machine.json; earlier runs unknown), shared GPU, health, "
+        "parameters and FLOPs, and the absolute standing per size: Elo of the averaged weights "
+        "± error, its rank in that size's leaderboard (#rank/rated members) and the win rate "
+        "against the scripted yardstick in the pool's games.",
         "",
         "## Seed noise",
         "",
@@ -720,11 +951,12 @@ def render(results: Results) -> str:
         "",
         "## Configurations against their controls",
         "",
-        "| Arm runs | Control runs | Configuration | Change against the control | Budget | "
-        "Seeds | 1v1 | 4v4 | 16v16 | 64v64 | Verdict | Per seed | Open jobs |",
-        "|" + "---|" * 13,
+        "| # | Arm runs | Control runs | Configuration | Change against the control | Budget | "
+        "Seeds | 1v1 | 4v4 | 16v16 | 64v64 | Verdict | Speed (steps/s) | FLOPs per agent step |",
+        "|" + "---|" * 14,
     ]
-    for configuration in results.configurations:
+    sections: list[str] = []
+    for number, configuration in enumerate(results.configurations, 1):
         pairs = configuration.pairs
         arm = pairs[0].arm
         control = pairs[0].control
@@ -734,42 +966,58 @@ def render(results: Results) -> str:
         budget = budget_text([pair.arm for pair in pairs], runs)
         if control.steps != arm.steps or start_of(control.run, runs) is not None:
             budget += f"; control {budget_text([pair.control for pair in pairs], runs)}"
-        codes = {pair.arm.run.text for pair in pairs} | {pair.control.run.text for pair in pairs}
+        measures = results.measures
         row = [
-            ", ".join(pair.arm.run.text for pair in pairs),
-            ", ".join(pair.control.run.text for pair in pairs),
+            str(number),
+            ", ".join(run_label(pair.arm, measures) for pair in pairs),
+            ", ".join(run_label(pair.control, measures) for pair in pairs),
             f"`{configuration_name(registry, arm.run.code)}`",
             change,
             budget,
             f"{len(pairs)} ({', '.join(seeds_text(pair.arm.run.code) for pair in pairs)})",
             *(gap_cell(configuration.averages.get(size)) for size in SIZES),
             verdict_text(configuration.verdict),
-            "; ".join(f"{seeds}: {verdict}" for seeds, verdict in configuration.seed_verdicts),
-            ", ".join(jobs_of(codes, results.jobs)),
+            speed_cell(configuration, measures),
+            flops_cell(configuration, measures),
         ]
         lines.append("| " + " | ".join(cell(text) for text in row) + " |")
+        sections += configuration_section(number, configuration, results)
     sources = results.pair_sources
     lines += [
         "",
         f"{sources.get('report', 0)} pairs from arm-test reports (marked [report]), "
         f"{sources.get('derived', 0)} derived. Pairs with no gap at any size (rated only in "
-        "unequal-size games) are not shown.",
+        "unequal-size games) are not shown. Speeds compare only within one machine; FLOPs are "
+        "network matrix work at 4v4 (see How to read it).",
         "",
+        "## Per configuration",
+        "",
+        "Numbered as in the table above. Steps/s is the run's median over its RL updates up to "
+        "the rated step; hours per 100M environment steps at that rate. A standing cell is Elo "
+        "± error, #rank/rated members at that size, and the win rate against the scripted "
+        "yardstick.",
+        "",
+        *sections,
         "## Rated runs without a control",
         "",
         "Rated in the pool but neither arm nor control of a pair: baselines, the first run of a "
         "seed, repeats, extensions. Elo of the averaged weights (the yardstick at 1000).",
         "",
-        "| Run | Configuration | Budget | 1v1 | 4v4 | 16v16 | 64v64 | Manifest status |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Run | Configuration | Budget | 1v1 | 4v4 | 16v16 | 64v64 | Steps/s | Health | "
+        "Manifest status |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for item in results.baselines:
         rating = results.ratings.get(item.key, {})
+        run = results.measures.get(item.key)
+        machine = machine_short(run)
         row = [
             item.run.text,
             f"`{configuration_name(registry, item.run.code)}`",
             budget_text([item], runs),
             *(rating_cell(rating.get(size)) for size in SIZES),
+            "no log" if machine is None else f"{thousands(run.speed.median)} {machine}",
+            health_text(run),
             item.run.status,
         ]
         lines.append("| " + " | ".join(cell(text) for text in row) + " |")

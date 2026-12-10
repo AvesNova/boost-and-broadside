@@ -503,3 +503,16 @@ so B-5v5 = A-5v5); C the arena x (n / 5)^0.25 with fleet size (only 10v10 change
 - Test: test_a_replays_outputs_survive_the_other_captures_replay (GPU; fails before the fix).
 - Affected: B16BR16B, B22BR22B (+ its rating, queue 041), B22CR22C updates 96-105 (moved to
   broken-resume-2026-12-10). Box runs (56a5e792) and ratings (no tick graph) are clean.
+
+# arms-metrics progress (2026-12-10)
+
+- Trainer: lean/learn/machine.py + lean/train.py write DIR/machine.json at every stage start
+  (host, GPU, driver, power profile, torch/CUDA, CUDA_VISIBLE_DEVICES) and the stage's peak GPU
+  memory at its end. Tests: test_machine.py, test_train.py bc_then_rl. Committed 6a2a3fbf.
+- Page: lean/eval/arms_metrics.py (speed, machine, shared, health, FLOPs, standing) read by
+  lean/eval/arms.py; main table gains Speed and FLOPs per agent step (Per seed and Open jobs
+  moved to the per-configuration sections). Health thresholds checked: both invalid runs of
+  2026-12-10 suspect on every test, no rated run suspect. FLOPs cache data/cache/arms-flops.json;
+  generation ~6 s warm.
+- Not derivable for past runs: power profile (all unknown); speed/health for B2AR2A and B8AR8A
+  (no text training log, only W&B binary files); shared for the server runs (no run.log).

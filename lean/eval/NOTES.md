@@ -540,3 +540,33 @@ state, the fewest settings different). The seed-to-seed sigma per size is pooled
 configurations rated on two or more seeds at generation time; a configuration's gap is the
 seed mean with a t interval. `rate` rewrites the page after rating into the default pool
 (`data/ratings`); a failure there is logged and never fails the rating.
+
+Per run (lean/eval/arms_metrics.py), in the table's speed and FLOPs columns and a short section
+per configuration below it:
+
+- Speed: the median `steps_per_second` of the RL update lines up to the rated step in the
+  run's train.log (else `DIR.log` beside it, a chain's parent train.log naming the directory,
+  or `data/queue/box-logs/CODE.log`); a resumed update keeps its last line. Hours per 100M
+  steps at that rate. Machine per log segment (process start): `DIR/machine.json` when the
+  trainer recorded it (lean.learn.machine, every stage start since 2026-12-10: host, GPU,
+  driver, power profile, peak memory), else the run directory (data/remote/server4: the 4x RTX
+  5060 Ti server; data/remote/gpu5090) or the log's paths (/workspace/: the 2x RTX 5070 box,
+  /home/: the laptop). Power profile unknown before machine.json. Speeds compare only within
+  one machine.
+- Shared: another GPU job on the same machine and GPU overlapped the run's run.log intervals
+  by more than 5 minutes: other runs' run.log intervals (box: per GPU, its own clock) and on
+  the laptop the queue runner's jobs and filler (data/queue/runner.log). Rating lines in
+  run.log are not training time. Unknown without a run.log (the rented servers' runs).
+- Health: nan/inf in the update and detail lines, skipped steps, and the last update's
+  kl_first (> 1e-3), outcome explained variance (< 0.9) and entropy (outside 0.1 to 2.5) mark a
+  run suspect. Healthy runs end at kl_first 5e-5 to 1.6e-4, EV 0.96 to 0.99, entropy 0.5 to
+  1.2; the invalid runs of 2026-12-10 (B16BR16B, B22BR22B) fail every test.
+- FLOPs: `torch.utils.flop_counter` on the CPU with the rated checkpoint's ModelConfig at 4v4
+  (8 ship slots, the game's field slots): parameters, inference per agent step (`Policy.step`
+  of one team's view / 4 ships) and training per view and tick (`Policy.sequence` forward and
+  backward); a run's training FLOPs multiply the latter by (BC + RL steps) x (1 +
+  self_play_share) x epochs. Matrix work only (custom operators such as the scan are not
+  counted). Cached by the model settings' hash in `data/cache/arms-flops.json` (a new
+  configuration costs about half a second).
+- Standing: Elo ± error per size, the rank among the size's rated members and the win rate
+  against the scripted yardstick in the pool's games.
