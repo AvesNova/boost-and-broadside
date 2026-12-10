@@ -6,7 +6,8 @@ hand. How the codes work and how to add a run: [run-codes.md](run-codes.md). Dir
 relative to `~/avesnova/boost-and-broadside`; a full run (BC then RL in one directory) has a BC
 row and an RL row that share the directory and the resolved config. Elo columns are
 1v1/4v4/16v16/64v64 on the rung set of the named rating output (different outputs are different
-scales).
+scales). Results per configuration, pooled over seeds and generated from the rating pool:
+[arms-results.md](arms-results.md) (`python -m lean.eval arms`).
 
 <!-- runs:begin -->
 | Code | Name | Full words | Directory | Branch @ commit | Resolved config | BC source | Updates | Start | End | Rating output | Verdict | Status | State |

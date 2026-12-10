@@ -10,7 +10,8 @@ pool. The arm test decides on the averaged weights, ema(arm) - ema(control) (liv
 reported alongside), and stops a size when that gap is decided (its 99% interval excludes 0)
 or measured (its standard error within the target), or the cap is spent;
 the arm wins when it wins at 64v64 and loses at none of 1v1, 4v4 and 16v16. The leaderboards
-are published again at the end (lean.eval.leaderboard).
+are published again at the end (lean.eval.leaderboard), and, for the default pool, the arms
+results page (lean.eval.arms).
 """
 
 from __future__ import annotations
@@ -429,3 +430,6 @@ def main(argv=None) -> None:
             arguments.leaderboard or arguments.pool / "leaderboard",
             ANCHOR,
         )
+        from lean.eval.arms import refresh_after_rating
+
+        refresh_after_rating(arguments.pool)

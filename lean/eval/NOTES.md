@@ -19,6 +19,7 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval leaderboard POOL_DIR [--sizes 1 4 16 64] [--out DIR]
     python -m lean.eval gap POOL_DIR net:DIR/rl.pt:live net:OTHER/rl.pt --size 64
     python -m lean.eval rate POOL_DIR --arm net:A.pt:ema,live --control net:B.pt:ema,live
+    python -m lean.eval arms [--pool POOL_DIR] [--out FILE]
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
 `net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
@@ -528,3 +529,14 @@ length of 1,800 ticks, 8 networks and the yardstick in a round robin).
 - The margin is stored but no margin model uses it.
 - `ratio` fits what the store holds; it does not schedule the sizes it needs (the crossover
   does).
+
+## The arms results page
+
+`python -m lean.eval arms` (lean/eval/arms.py) writes `docs/rewrite/arms-results.md`: every
+configuration against its control, pooled over seeds, from the pool, the run manifest
+(`docs/rewrite/runs.md`) and the state registry (`lean/runcodes/states.json`). Pairs are the
+arm tests' decision agents (`POOL/*/report.json`) or derived (same seeds and step, an earlier
+state, the fewest settings different). The seed-to-seed sigma per size is pooled from the
+configurations rated on two or more seeds at generation time; a configuration's gap is the
+seed mean with a t interval. `rate` rewrites the page after rating into the default pool
+(`data/ratings`); a failure there is logged and never fails the rating.

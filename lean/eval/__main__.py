@@ -14,6 +14,7 @@
     python -m lean.eval gap POOL_DIRECTORY AGENT AGENT --size N
     python -m lean.eval rate POOL_DIRECTORY --arm AGENT [...] --control AGENT [...] [--sizes ...]
     python -m lean.eval rate POOL_DIRECTORY (AGENT [AGENT ...] | --all) [--sizes ...] [--dry-run]
+    python -m lean.eval arms [--pool POOL_DIRECTORY] [--out FILE]
     python -m lean.eval versions [--bump inference|game | --acknowledge] [--reason TEXT]
     python -m lean.eval migrate STORE [--alias HASH ... | --register CHECKPOINT ...] [--apply]
     python -m lean.eval identities STORE
@@ -132,6 +133,10 @@ def main() -> None:
         from lean.eval import leaderboard
 
         return leaderboard.main(sys.argv[1:])
+    if sys.argv[1:2] == ["arms"]:
+        from lean.eval import arms
+
+        return arms.main(sys.argv[2:])
     if sys.argv[1:2] == ["versions"]:
         from lean.eval import versions
 
