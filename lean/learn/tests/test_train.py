@@ -54,6 +54,10 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     run(monkeypatch, "--stage", "rl", "--start", str(tmp_path / "bc.pt"), "--out", str(tmp_path))
     rl = load_checkpoint(tmp_path / "rl.pt")
     assert rl["stage"] == "rl" and rl["teacher"] == {"updates": smoke.rl_updates, "off": False}
+    # Every stage start records its machine in DIR/machine.json (lean.learn.machine).
+    starts = json.loads((tmp_path / "machine.json").read_text())["starts"]
+    assert [(entry["stage"], entry["steps"]) for entry in starts] == [("bc", 0), ("rl", 0)]
+    assert starts[1]["end_steps"] == rl["steps"] and starts[1]["gpu"] == "cpu"
     lines = capsys.readouterr().out.splitlines()
     # The update lines print teacher_weight with :.4g (lean.train): BC's is the BC coefficient,
     # RL's first the teacher term's starting weight.

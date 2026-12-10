@@ -71,7 +71,9 @@ defined on it, is unchanged. It probes the model the run trains (fresh with `--s
 `--recurrence`, `--start`'s or the `--exploit` target's); data-parallel, the main process
 probes its share of the environments and every process takes that layout. Each update's line
 has `steps_per_second` and the peak memory (`peak_allocated_gib` on a GPU,
-`peak_resident_gib` on the CPU).
+`peak_resident_gib` on the CPU). Every stage start (fresh or resumed) appends the machine to
+DIR/machine.json (lean.learn.machine: host, GPU, driver, power profile; at the stage's end its
+peak GPU memory).
 
 `--seed` fixes the initial weights, the scenario draws and the data order. The explicit
 generator (sampling, data order, league draws) is seeded `--seed` + GENERATOR_SEED_OFFSET and
@@ -169,6 +171,7 @@ from lean.learn import (
 from lean.learn import parallel as data_parallel
 from lean.learn.config import LEARNING_RATE_DECAYS, check_size_mix
 from lean.learn.diagnostics import game_metrics
+from lean.learn.machine import MachineRecord
 from lean.learn.packing import PackedGames, packed_layout, ships_per_environment
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
@@ -578,6 +581,7 @@ def run_stage(
     score=None,
     parallel: DataParallel | None = None,
     deals=None,
+    machine: MachineRecord | None = None,
 ) -> WeightAverages | None:
     """The stage's remaining updates; saves out/checkpoints/<stage>_<steps>.pt every
     config.checkpoint_every environment steps and out/<stage>.pt at its end when `out`. On a
@@ -585,7 +589,8 @@ def run_stage(
     None. `log` gets every update's record (lean.wandb_log.update_record). `score` (path,
     steps, updates) is called on every periodic checkpoint and on out/<stage>.pt unless the
     last periodic one was at the same steps (lean.exploit.Scoring). `parallel`: this
-    process's share of a data-parallel run (the module's docstring); only rank 0 prints."""
+    process's share of a data-parallel run (the module's docstring); only rank 0 prints.
+    `machine` gets the run's peak GPU memory at every update (lean.learn.machine)."""
     device = next(policy.parameters()).device
     ticks = config.segment_ticks
     opponent = Opponent(scripted.ScriptedConfig(), stage.league)
@@ -721,6 +726,8 @@ def run_stage(
                 torch.cuda.reset_peak_memory_stats(device)
                 peak_so_far = max(peak_so_far, update_peak)
                 peak = peak_so_far  # the run's peak so far (as before), the update's below
+                if machine is not None:
+                    machine.peak(peak_so_far)
                 metrics["perf/peak_allocated_update_gib"] = update_peak
                 memory = f" peak_allocated_gib {peak:.2f}"
             else:  # the process's peak resident set so far (the whole run's: never reset)
@@ -1791,6 +1798,8 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 name,
                 run_config(name, config, policy, game_config, plan, out),
             )
+            # The machine, power profile and (at the end) peak memory of this start.
+            machine = MachineRecord(out if main else None, device, name, stage.steps)
             try:
                 averages = run_stage(
                     stage,
@@ -1806,9 +1815,11 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     score,
                     parallel,
                     deals,
+                    machine,
                 )
             finally:
                 log.finish()
+                machine.finish(stage.steps)
             if averages is None:
                 break
             if name == "bc":
