@@ -170,10 +170,6 @@ def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float
         "damage": config.damage_coefficient,
         "seen": config.seen_coefficient,
         "enemy_action": config.enemy_action_coefficient,
-        "fate": config.fate_coefficient,
-        "horizon_incoming": config.horizon_incoming_coefficient,
-        "horizon_damage": config.horizon_damage_coefficient,
-        "horizon_shield": config.horizon_shield_coefficient,
     }
 
 

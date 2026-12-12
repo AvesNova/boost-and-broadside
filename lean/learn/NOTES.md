@@ -757,7 +757,8 @@ option on, unpacked and packed): not run on a GPU, compiled, on several GPUs or 
 training run, and the compile tripwire has not been run on them.
 
 **The record.** `next_state` (float16 in the store) per ship row, L the longer horizons, C
-the next-state columns (5, or 6 with `angle_column`):
+the motion columns (`ModelConfig.motion_columns`: the `next_state_columns` field, 5, and the
+angle with `angle_column`, 6; the switch does not change the field):
 
 | Columns | Count | When |
 |---|---|---|
@@ -798,33 +799,56 @@ motion row. The window may end on the episode's last tick, and never passes it: 
 step is a real step (the one-tick incoming-hit and seen heads train on it, and a kill that
 ends the game is a death), while the motion columns still drop it (their target would read
 the state after the redeal). The enemy-action label is one-tick: its rows are the observed rows
-that are not the seat's own (the visible living enemies), no later tick needed.
+that are not the seat's own (the visible living enemies), no later tick needed. The label
+is the action the enemy chooses ("locks in") on tick t: the same moment and the same thing
+the policy head chooses for the seat's own ships on that tick.
 
 **Counts.** `RolloutStore.counts` appends `event_valid`'s sums after the horizons': columns
 4 to 4 + L the horizons' motion rows, 4 + L to 4 + 2 L the event rows, 4 + 2 L to 4 + 3 L the
 own-ship event rows (the fate's per-kind measures). `parallel` sums the counts over the
 ranks whatever their width. The enemy rows' count is the observed tokens less the own ones.
 
-**The loss** (`training.optional_head_terms`; each term a sum over the micro-batch's rows
-over the whole minibatch's count, as every term, and its own coefficient; none in the loss
-without its head). All coefficients are PROVISIONAL (unmeasured): no run stands behind any,
-each is the coefficient of the default term it resembles.
+**The loss.** The rule: everything that predicts future state is inside the next-state
+budget, and only the enemy's action, which is not future state, has a weight of its own.
+With L the number of longer horizons and C the number of motion columns
+(`ModelConfig.motion_columns`):
 
-| Term (and measure) | Coefficient | Default | Is |
-|---|---|---|---|
-| `enemy_action` | `enemy_action_coefficient` | 0.02 | nats per visible enemy row (starts at ln 42 = 3.74; a next-state column's scale) |
-| `fate` | `fate_coefficient` | 0.05 | nats per event row, each row on its kind's logits; the longer horizons' mean |
-| `horizon_incoming` | `horizon_incoming_coefficient` | 0.05 | nats per event row; the longer horizons' mean |
-| `horizon_damage` | `horizon_damage_coefficient` | 0.05 | HL-Gauss nats summed over the struck rows, per event row (as the one-tick damage per observed row); the longer horizons' mean |
-| `horizon_shield` | `horizon_shield_coefficient` | 0.02 | HL-Gauss nats per motion row of the horizon; the longer horizons' mean |
+    next-state term = next_state_coefficient x n(1)
+                      + sum over longer h of (next_state_horizon_coefficient / L) x n(h)
+    n(1) = (1 / C) x sum over motion columns c of nats(c, 1)
+    n(h) = (1 / K) x (sum over motion columns c of nats(c, h)
+                      + shield(h) + fate(h) + incoming(h) + damage(h)),  K = C + the heads on
+    loss = (the terms core has) + next-state term
+           + enemy_action_coefficient x enemy_action
 
-The angle column has no coefficient of its own: it is a next-state column
-(`next_state_coefficient` at one tick, `next_state_horizon_coefficient` beyond), and the
-next-state term is the mean over columns, so with it each of the other five weighs 5/6 of
-what it did.
+Each summand of n(h) is already a mean over its own rows: nats(c, h) and shield(h) over
+the horizon's motion rows (`horizon_valid`), fate(h) (each row on its kind's logits) and
+incoming(h) over its event rows, damage(h) the HL-Gauss nats summed over the struck rows
+and divided by the event rows (as the one-tick damage is per observed row). A head that is
+off is not in the sum or in K (`training.HORIZON_COLUMNS`: shield, fate, incoming, damage;
+`horizon_incoming` turns on both incoming and damage). So turning a head on moves weight
+inside the horizon's budget, each of its K columns weighing 1 / K of
+`next_state_horizon_coefficient` / L, and the whole next-state weight does not change: what
+the angle column does at every horizon (C 5 to 6). With everything on, K = 10, so a longer
+horizon's five original motion columns weigh 5/10 of what they did. The one-tick horizon
+has no head column; the one-tick hit, incoming, damage and seen terms keep their own
+coefficients as before (core-decisions.md has the open question). With every option off
+the arithmetic is core's, operation for operation (`training.minibatch_loss` takes the old
+expression when a horizon has no extra column), and the loss is bitwise core's.
 
-**Measures.** Each term by its name on the update line and in the logs, with its share in
-the gradient decomposition (`gradient/share/<scope>/<term>`). Against a baseline:
+`enemy_action`: nats per visible enemy row of the 42-way head against the action that
+enemy chose on the tick, times `enemy_action_coefficient` (0.02; PROVISIONAL, unmeasured:
+no run stands behind it; ln 42 = 3.74 nats at the start, a next-state column's scale). It
+is the only provisional weight of the branch, and the only `LearnConfig` field it adds.
+
+**Measures.** Each head's nats by its name on the update line and in the logs
+(`training.OPTIONAL_MEASURES`: `enemy_action`, and `fate`, `horizon_incoming`,
+`horizon_damage`, `horizon_shield`, each the longer horizons' mean of its column, before any
+weight). In the gradient decomposition the enemy action is a top-level term
+(`gradient/share/<scope>/enemy_action`) and the horizon heads are parts of `next_state`,
+one per longer horizon beside its motion columns: `next_state_shield_<h>`,
+`next_state_fate_<h>`, `next_state_incoming_<h>`, `next_state_damage_<h>`, each its
+column's share of the weighted horizon term (the parts sum to the loss). Against a baseline:
 `heads/enemy_action/accuracy` and `uniform_nats` (ln 42); `heads/fate/<kind>_<h>/nats`
 against `base_rate_nats` (the measured 4v4 shares as a constant predictor: the head's
 initial bias), `predicted_<class>` against `realised_<class>` for out_of_sight and dead,

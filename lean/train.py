@@ -181,7 +181,7 @@ from lean.learn.packing import PackedGames, packed_layout, ships_per_environment
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.schedule_free import ScheduleFreeAdamW
-from lean.learn.training import OPTIMISERS, OPTIONAL_TERMS
+from lean.learn.training import OPTIMISERS, OPTIONAL_MEASURES
 from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -722,7 +722,7 @@ def run_stage(
         if main:
             shown = " ".join(
                 f"{name}={metrics[name]:.4g}"
-                for name in SHOWN + tuple(name for name in OPTIONAL_TERMS if name in metrics)
+                for name in SHOWN + tuple(name for name in OPTIONAL_MEASURES if name in metrics)
             )
             shares = " ".join(
                 f"{value:.2f}"

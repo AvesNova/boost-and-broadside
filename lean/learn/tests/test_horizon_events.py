@@ -24,11 +24,13 @@ from lean.learn.rollout import HorizonTargets, horizon_extra_targets, next_state
 from lean.learn.tests.setting import small
 from lean.learn.tests.test_packing import mix_config
 from lean.learn.training import (
+    HORIZON_COLUMNS,
     LOSS_NAMES,
-    OPTIONAL_TERMS,
+    OPTIONAL_MEASURES,
     loss_inputs,
     loss_keywords,
     minibatch_loss,
+    next_state_loss_weights,
     target_pass,
 )
 from lean.model.policy import (
@@ -390,27 +392,99 @@ def loss_of(config, policy, rollout, parts=False):
     return result if parts else (*result, None)
 
 
-def test_every_term_is_weighted_by_its_own_coefficient_and_reaches_its_head():
-    """Catches a term left out of the loss or its parts, weighted by another's coefficient,
-    or cut from its head: with distinct coefficients each part is its coefficient x its
-    measure, the parts sum to the loss, and the loss's gradient reaches every head's last
-    layer."""
-    distinct = {field: 0.01 * (index + 2) for index, field in enumerate(OPTIONAL_TERMS.values())}
-    config, policy, rollout, _, _ = collected(struck=True, **distinct)
+def test_a_horizons_heads_are_columns_of_its_next_state_term():
+    """Catches a horizon head weighted outside the next-state budget, left out of the loss
+    or its parts, or cut from its head: at each longer horizon the weighted term is the
+    horizon's weight (next_state_loss_weights) x the mean nats over its motion columns and
+    the heads' columns (HORIZON_COLUMNS), each part is its column's share of that, the parts
+    sum to the loss, the enemy action is a term of its own at its coefficient, and the
+    loss's gradient reaches every head's last layer."""
+    config, policy, rollout, _, _ = collected(
+        struck=True, enemy_action_coefficient=0.03, next_state_horizon_coefficient=0.07
+    )
+    model_config = policy.config
     loss, measures, terms = loss_of(config, policy, rollout, parts=True)
-    assert [name for name, _ in policy.config.optional_heads] == list(OPTIONAL_TERMS)
-    for name, field in OPTIONAL_TERMS.items():
-        assert measures[name] > 0, name
-        expected = getattr(config, field) * measures[name].item()
-        assert terms[name].item() == pytest.approx(expected, rel=1e-5), name
+    assert [name for name, _ in model_config.optional_heads] == list(OPTIONAL_MEASURES)
     assert sum(terms.values()).item() == pytest.approx(loss.item(), rel=1e-5)
+    expected = config.enemy_action_coefficient * measures["enemy_action"].item()
+    assert terms["enemy_action"].item() == pytest.approx(expected, rel=1e-5)
+    # No other optional head is a top-level term.
+    assert not set(OPTIONAL_MEASURES) - {"enemy_action"} & set(terms)
+    names = [column.name for column in model_config.next_state_head_columns]
+    size = model_config.next_state_size
+    per_column = measures["heads/next_state"]
+    weights = next_state_loss_weights(config, model_config.next_state_horizons)
+    longer = model_config.longer_horizons
+    columns = size + len(HORIZON_COLUMNS)
+    heads = {name: [] for name in HORIZON_COLUMNS}  # each head's nats by longer horizon
+    for index, horizon in enumerate(model_config.next_state_horizons):
+        motion = per_column[index * size : (index + 1) * size]
+        motion_parts = [terms[f"next_state_{name}"] for name in names[index * size :][:size]]
+        if horizon == 1:  # the one-tick horizon: the motion columns alone, as ever
+            assert weights[index] == config.next_state_coefficient
+            for part, nats in zip(motion_parts, motion, strict=True):
+                assert part.item() == pytest.approx(weights[index] * nats.item() / size, rel=1e-5)
+            assert not any(f"next_state_{name}_1" in terms for name in HORIZON_COLUMNS)
+            continue
+        assert weights[index] == pytest.approx(config.next_state_horizon_coefficient / len(longer))
+        share = weights[index] / columns  # each column's weight: the horizon's, split evenly
+        for part, nats in zip(motion_parts, motion, strict=True):
+            assert part.item() == pytest.approx(share * nats.item(), rel=1e-5)
+        for name in HORIZON_COLUMNS:
+            part = terms[f"next_state_{name}_{horizon}"]
+            assert part > 0, (name, horizon)
+            heads[name].append(part.item() / share)
+        # The horizon's whole term: its weight x the mean over its columns.
+        whole = sum(motion_parts) + sum(
+            terms[f"next_state_{name}_{horizon}"] for name in HORIZON_COLUMNS
+        )
+        mean = (motion.sum().item() + sum(heads[name][-1] for name in HORIZON_COLUMNS)) / columns
+        assert whole.item() == pytest.approx(weights[index] * mean, rel=1e-5)
+    # Each head's measure is its columns' mean over the longer horizons, and the per-horizon
+    # measures are the same numbers.
+    for name, measure in HORIZON_COLUMNS.items():
+        assert measures[measure].item() == pytest.approx(sum(heads[name]) / len(longer), rel=1e-5)
+    for name in ("shield", "damage"):
+        nats = measures[f"heads/{HORIZON_COLUMNS[name]}"].unflatten(0, (len(longer), 2))[:, 0]
+        assert nats.tolist() == pytest.approx(heads[name], rel=1e-5)
     policy.zero_grad()
     loss.backward()
     group = policy.optional_heads
-    assert len(group.lasts) == len(OPTIONAL_TERMS)
-    for (name, _), last in zip(policy.config.optional_heads, group.lasts, strict=True):
+    assert len(group.lasts) == len(OPTIONAL_MEASURES)
+    for (name, _), last in zip(model_config.optional_heads, group.lasts, strict=True):
         assert last.weight.grad.abs().sum() > 0, name
     assert group.first.weight.grad.abs().sum() > 0
+
+
+def test_a_head_turned_on_shares_the_horizons_weight_and_adds_none():
+    """Catches a head that adds weight to the loss: with the shield head on, a horizon's
+    motion columns weigh size / (size + 1) of what they do without it (the one-tick
+    horizon's as before), the shield's column taking the rest of the same weight."""
+    results = {}
+    for shield in (False, True):
+        config, policy, rollout, _, _ = collected(
+            model_config=model.ModelConfig(next_state_horizons=HORIZONS, horizon_shield=shield)
+        )
+        _, measures, terms = loss_of(config, policy, rollout, parts=True)
+        results[shield] = (config, policy.config, measures, terms)
+    config, plain, measures, terms = results[False]
+    _, with_shield, shield_measures, shield_terms = results[True]
+    size = plain.next_state_size
+    assert with_shield.next_state_size == size
+    names = [column.name for column in plain.next_state_head_columns]
+    # The two policies share every weight but the shield head's (it is built last), and the
+    # rollouts are the same games: the motion columns' nats are equal.
+    assert torch.allclose(
+        measures["heads/next_state"], shield_measures["heads/next_state"], rtol=1e-4
+    )
+    for index, horizon in enumerate(HORIZONS):
+        scale = 1.0 if horizon == 1 else size / (size + 1)
+        for name in names[index * size :][:size]:
+            before, after = terms[f"next_state_{name}"], shield_terms[f"next_state_{name}"]
+            assert after.item() == pytest.approx(scale * before.item(), rel=1e-4), name
+        if horizon != 1:
+            assert shield_terms[f"next_state_shield_{horizon}"] > 0
+    assert "horizon_shield" not in terms and "horizon_shield" not in shield_terms
 
 
 def test_a_fresh_head_measures_its_base_rate():
@@ -473,8 +547,12 @@ def test_an_update_with_every_option_trains_and_measures_each_head():
     for metrics in history:
         measured = [value for name, value in metrics.items() if not name.startswith("gradient/")]
         assert torch.isfinite(torch.tensor(measured)).all()
-    for name in OPTIONAL_TERMS:
-        assert name in first and f"gradient/share/model/{name}" in first, name
+    for name in OPTIONAL_MEASURES:
+        assert name in first, name
+    assert "gradient/share/model/enemy_action" in first
+    for horizon in policy.config.longer_horizons:
+        for name in HORIZON_COLUMNS:  # parts of the next-state term
+            assert f"gradient/share/model/next_state_{name}_{horizon}" in first, name
     assert first["heads/enemy_action/uniform_nats"] == pytest.approx(math.log(contract.JOINT))
     assert "heads/next_state/angle" in first and f"heads/next_state/angle_{HORIZONS[-1]}" in first
     for horizon in policy.config.longer_horizons:
@@ -487,7 +565,7 @@ def test_an_update_with_every_option_trains_and_measures_each_head():
         assert first[f"heads/horizon_shield/{horizon}/prior_nats"] > 0
         assert first[f"heads/horizon_shield/baseline/shield_{horizon}_points"] >= 0
         assert f"heads/horizon_shield/error/shield_{horizon}_points" in first
-    for name in OPTIONAL_TERMS:
+    for name in OPTIONAL_MEASURES:
         assert history[-1][name] < first[name], name
 
 
@@ -502,7 +580,7 @@ def test_with_every_option_off_nothing_of_them_is_recorded_or_measured():
     longer = len(policy.config.longer_horizons)
     assert "event_valid" not in store.resident and store.counts().shape[1] == 4 + longer
     metrics = update(config, policy, make_optimiser(config, policy), rollout, generator=generator)
-    for name in OPTIONAL_TERMS:
+    for name in OPTIONAL_MEASURES:
         assert name not in metrics
         assert not any(key.startswith(f"heads/{name}") for key in metrics), name
     assert not any("angle" in key for key in metrics)
@@ -521,11 +599,14 @@ def test_the_shield_alone_records_no_event_rows_and_another_models_rollout_is_re
         loss_of(config, events, rollout)
 
 
-def test_the_coefficients_are_fields_of_the_learner_config():
-    config = LearnConfig()
-    for field in OPTIONAL_TERMS.values():
-        assert getattr(config, field) > 0
-    assert len(set(OPTIONAL_TERMS.values())) == len(OPTIONAL_TERMS)
+def test_only_the_enemy_action_has_a_coefficient_of_its_own():
+    """The heads that predict future state are inside the next-state budget: LearnConfig has
+    no weight for them."""
+    fields = {field.name for field in dataclasses.fields(LearnConfig)}
+    assert LearnConfig().enemy_action_coefficient > 0
+    for measure in HORIZON_COLUMNS.values():
+        assert f"{measure}_coefficient" not in fields, measure
+    assert set(HORIZON_COLUMNS.values()) | {"enemy_action"} == set(OPTIONAL_MEASURES)
 
 
 # ---- the measures' helpers
@@ -595,7 +676,7 @@ def test_a_packed_run_records_and_trains_the_optional_heads(layout):
     assert counts.shape[1] == 4 + 3 * longer
     assert counts[:, 4 + longer :].sum() == event_valid.sum()
     metrics = update(config, policy, make_optimiser(config, policy), store, generator=generator)
-    for name in OPTIONAL_TERMS:
+    for name in OPTIONAL_MEASURES:
         assert math.isfinite(metrics[name]), name
     assert metrics["fate"] > 0 and metrics["enemy_action"] > 0
 
