@@ -165,7 +165,8 @@ geometry of two seen ships predicts a collision; a step with both is a collision
 come from the next-state record's last two columns (`INCOMING_COLUMNS`, the step's bullet and
 collision damage before the shield's clamp, the attackers summed; `incoming_targets`); the
 boundary damage is left out. One tick needs no later tick (no row lost at a segment's end);
-longer horizons (4, 16, 32 ticks) are planned. Measured shares (the initial biases; 4v4,
+longer horizons are an option (`horizon_incoming`, "Horizon event heads"). Measured shares
+(the initial biases; 4v4,
 scripted, 6.17M ship steps, `docs/rewrite/sections/heads-25/collect_damage.py`): none
 99.254%, bullet 0.703%, collision 0.043%; damage on the hit steps median 7.1, 99th
 percentile 27, 99.9th 51 points. Details: `docs/rewrite/sections/heads-25.md` section 5.
@@ -494,6 +495,135 @@ game (a row-wide (..., F) mask raises).
   keys; no new parameter).
 
 Tests: `tests/test_packing.py`.
+
+## Horizon event heads (branch `feat/horizon-event-heads`, 2026-12-12; every option off by default)
+
+Six more auxiliary targets, five `ModelConfig` switches, all False. Off, the policy has the
+same parameters, state-dict keys and outputs as core's (bitwise equal against core d6f2c8f on
+a fixed input, default and with horizons (1, 4, 16, 32); `tests/test_optional_heads.py`), and
+a checkpoint pickled before the fields existed reads them as off. None has been in a
+training run or on a GPU; the coefficients are unmeasured (lean/learn/NOTES.md "Horizon event
+heads"). The per-horizon targets are for the horizons of `next_state_horizons` beyond one
+tick; a `horizon_*` switch without such a horizon is refused when the policy is built.
+
+| Switch | Head | Outputs | Rows | Parameters at (1, 4, 16, 32) |
+|---|---|---|---|---|
+| `angle_column` | one more next-state column, `angle` (every horizon) | 63 per horizon | the next-state head's | 64,764 |
+| `enemy_action_head` | `enemy_action` | 42 (`contract.JOINT`) | visible living enemies | 44,074 |
+| `horizon_fate` | `fate` | 3 classes x 2 kinds per longer horizon | event rows | 37,906 |
+| `horizon_incoming` | `horizon_incoming` and `horizon_damage` | 3 and 31 per longer horizon | event rows; those with a hit | 92,774 |
+| `horizon_shield` | `horizon_shield` | 63 per longer horizon | the longer horizons' next-state rows | 81,853 |
+
+All on: 321,371 parameters more (2,459,450 to 2,780,821). The angle column widens the
+next-state head's last layer. The other heads are one more `HeadGroup`, `Policy.optional_heads`
+(128 -> 256 per head -> the head's outputs, the heads of `ModelConfig.optional_heads` in
+`OPTIONAL_HEADS`' order), built last so that the other modules' initial weights are the
+same draws with it or without; it reads the ship tokens, as the auxiliary group, and exists
+only with at least one of the four switches. `Sequence` has a field per head (None when off):
+`enemy_action` (T, E, N, 42), `fate` (T, E, N, L, 2, 3), `horizon_incoming` (T, E, N, L, 3),
+`horizon_damage` (T, E, N, L, 31), `horizon_shield` (T, E, N, L, 63), L the longer horizons.
+`step` (acting) does not compute them.
+
+**Rows.** The motion columns (the next-state columns, the angle and the shield among them)
+keep the next-state rule: the seat observed the ship at t and it is alive and visible to the
+seat at the horizon's end. The events (fate, hits, damage) are trained on every row the seat
+observed at t whose window lies in one episode and in the segment: the ship may die or leave
+the view inside the window (those are the targets), and the label is the true state's, as
+the one-tick incoming-hit and seen labels are. Nothing is trained on a ship the seat does not
+see at t. The learner makes the targets (lean/learn/NOTES.md).
+
+**1 and 3, the fate head (`horizon_fate`).** What became of the ship by the end of tick
+t + h - 1: `in_sight`, `out_of_sight` or `dead` (`FATE_CLASSES`), one softmax per longer
+horizon and per kind of row (`FATE_KINDS`). For the seat's own ship "in sight" is inside a
+living enemy's sight (the seen head's label, at the horizon); for an enemy the seat sees at
+t it is still visible to the seat. Death and visibility are one categorical, not three
+Bernoullis: the three outcomes are exclusive and exhaustive (a dead ship is in nobody's
+sight), so the softmax needs no "given alive" mask on the sight classes and no row is lost
+to one; P(dead) is its own class and P(seen | alive) is in_sight / (in_sight + out_of_sight).
+The two kinds have their own logits because they are different questions with different base
+rates; each row trains its kind's. Measured 4v4 shares (the initial biases and the
+diagnostics' baseline; `FATE_FREQUENCIES`, interpolated in log h between the measured
+horizons, `shares_at`):
+
+| Kind, class | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|---|
+| own, out of sight | 0.289 | 0.288 | 0.285 | 0.280 | 0.268 | 0.246 |
+| own, dead | 0.0015 | 0.0028 | 0.0055 | 0.0109 | 0.0218 | 0.0439 |
+| enemy, out of sight | 0.0058 | 0.0084 | 0.0133 | 0.0219 | 0.0358 | 0.0542 |
+| enemy, dead | 0.0021 | 0.0039 | 0.0077 | 0.0153 | 0.0305 | 0.0612 |
+
+The shares move with the team size (an own ship in an enemy's sight at 2 ticks: 0.44 at 1v1,
+0.71 at 4v4, 0.85 at 16v16; an own ship dead by 64 ticks: 0.0003 / 0.044 / 0.069), so at
+another size the head starts off its base rate and the baseline measure is the 4v4 one.
+
+**2, hits in the window (`horizon_incoming`).** `horizon_incoming`: none / a bullet / a
+collision on ticks t to t + h - 1, the one-tick head's three classes (`INCOMING_CLASSES`)
+with its rule carried to the window: a window with any collision is a collision, otherwise
+any real bullet is a bullet. The classes were kept (not hit / no hit) because the one-tick
+head's reason holds at any horizon (a collision is predictable from the geometry of two seen
+ships, a bullet needs memory of who fired), and P(hit) is 1 - P(none). A count of hits was
+left out: the damage head carries it. `horizon_damage`: the window's total damage (bullets
+plus collisions, before the shield's clamp) as HL-Gauss targets on `DAMAGE_COLUMN`'s 31 bins
+and knee 8 with the upper end grown to the window's measured range (`horizon_damage_columns`,
+`HORIZON_DAMAGE_RANGES`), trained on the rows with a hit in the window. Measured 4v4 shares
+and the damage's ranges (the 99.9th percentile over struck rows, the largest of the three
+team sizes, rounded out, never under the one-tick 60):
+
+| | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|---|
+| bullet | 0.0144 | 0.0220 | 0.0351 | 0.0583 | 0.0986 | 0.1675 |
+| collision | 0.0012 | 0.0023 | 0.0045 | 0.0088 | 0.0174 | 0.0342 |
+| damage, upper end (points) | 60 | 60 | 70 | 96 | 110 | 120 |
+
+Hit within 64 ticks at 1v1 / 4v4 / 16v16: 0.067 / 0.202 / 0.277.
+
+**4, the shield at the longer horizons (`horizon_shield`).** The shield's plain change over
+h ticks, HL-Gauss on 63 bins, its own head column per longer horizon (`horizon_shield_columns`):
+not a next-state column, so the next-state head stays one rectangle of the same columns at
+every horizon and the one-tick column (98.9% of its 4v4 rows exactly 0: why queue item 25
+dropped it) is never built. It differs from the damage head: the motion rows (ships alive
+and seen at the end), net of the recharge and after the clamp. Exact zeros at 4v4: 97.9% at 4
+ticks, 95.0% at 16, 86.0% at 64. Knee 8 at every horizon (a bullet's scale does not grow
+with the horizon; measured against linear and knee 1 on the rows that changed, the comment
+at `SHIELD_COLUMN`).
+
+**6, the angle of attack (`angle_column`).** The wrapped change of `State.angle`, appended
+to `next_state_columns` (so present at every horizon, in the next-state term and under its
+coefficients, with the others' rows). Knee 4.7e-3 rad, the median |change| at one tick
+(measured occupancy at `ANGLE_COLUMN`), scaled with the range at the longer horizons as the
+other columns'.
+
+Measured ranges (`docs/rewrite/sections/horizon-events/measure.py` and `events_*.json`, the
+method and sizes of "Next-state horizons": the default scripted agent against itself, the
+training game, CPU, 2026-12-12; 4v4 128 environments x 3,000 ticks, 1v1 512 x 2,000, 16v16
+32 x 2,000; the largest |0.1st| or |99.9th| percentile over the three sizes, rounded out):
+
+| Column | 1 tick | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|---|---|
+| angle (rad) | 0.09 | 0.18 | 0.33 | 0.54 | 0.76 | 0.95 | 1.2 |
+| shield (points) | 8.8 (anchor only) | 18 | 31 | 44 | 58 | 70 | 82 |
+
+**5, the enemy's action (`enemy_action_head`).** The 42-way joint action each visible living
+enemy chose on tick t: the true `pending` of the state after the step, which the next tick
+applies (the one-tick action delay), recorded as one more column of the step's record
+(`next_state_target`, `enemy_action_targets`). One tick only. The seat never observes an
+enemy's pending action (`Obs.pending` is `NO_PENDING` on enemy rows), so the label is not in
+the input. The bias starts at 0 (uniform, ln 42 = 3.74 nats: the baseline measure); no
+marginal was measured, because the enemy is the league's mix and not the scripted agent
+alone. core-decisions.md 6.4(7) reads "No enemy-action head for now": that decision stands
+as the default; this branch offers the head as an option for an arm.
+
+**Priors.** `priors.json` has a record for the angle column (one tick; its longer horizons
+start from it, as every next-state column's) and for the shield and damage columns at the
+measured horizons 2 to 64 (`docs/rewrite/sections/horizon-events/make_priors.py`, the 4v4
+subsample). A horizon between two measured ones has an interpolated support and no record:
+its shield and damage heads start uniform. The supports and shares are refused beyond 64
+ticks.
+
+Not done: the fate and incoming shares are 4v4's at every team size; no prior for the
+enemy's action; the one-tick own in-sight share came out 0.709 here against `SEEN_RATE`'s
+0.588 of 2026-11-29 (the same test and method on a 3,000-tick run; not looked into, and
+`SEEN_RATE` is unchanged). Tests: `tests/test_optional_heads.py`.
 
 ## Removed (queue item 27, author 2026-11-29)
 

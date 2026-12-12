@@ -12,6 +12,8 @@ from lean.game import GameConfig
 from lean.model import ModelConfig, Policy, decode_value, hl_gauss_targets, value_bin_centres
 from lean.model.agent import Stepper, split_weights, stepper_weights
 from lean.model.policy import (
+    MOTION_AFTER,
+    MOTION_BEFORE,
     OBS_FIELDS,
     Spatial,
     field_heading,
@@ -1101,6 +1103,7 @@ def hand_made_pair():
         nose_rate=pair(0.6),
         speed=pair(250.0),
         energy=pair(1000.0),
+        angle=pair(0.05),
         shield=pair(50.0),
     )
     turned = math.pi / 2.0 + 0.03
@@ -1111,6 +1114,7 @@ def hand_made_pair():
         heading_sin=pair(math.sin(turned)),
         speed=pair(251.5),
         energy=pair(900.0),
+        angle=pair(0.07),
         shield=pair(50.4, 29.0),
     )
     bullet = torch.zeros(1, 2, 2)
@@ -1270,13 +1274,16 @@ def test_the_change_over_a_horizon_is_against_dead_reckoning_over_its_seconds():
     seconds, heading, rate = 0.8, 0.6, 0.25
     velocity = torch.tensor([120.0, -40.0])
     start = torch.tensor([500.0, -300.0])
-    before = torch.tensor(
-        [*start, math.cos(heading), math.sin(heading), 130.0, 900.0, *velocity, rate]
-    )
+    # MOTION_BEFORE and MOTION_AFTER: x, y, the heading, speed, energy, angle and shield,
+    # then (before) the world velocity and the nose rate.
+    rest = [130.0, 900.0, 0.05, 80.0]
+    before = torch.tensor([*start, math.cos(heading), math.sin(heading), *rest, *velocity, rate])
+    assert before.shape == (len(MOTION_BEFORE),)
     turned = heading + rate * seconds
     coasted = torch.tensor(
-        [*(start + velocity * seconds), math.cos(turned), math.sin(turned), 130.0, 900.0]
+        [*(start + velocity * seconds), math.cos(turned), math.sin(turned), *rest]
     )
+    assert coasted.shape == (len(MOTION_AFTER),)
     assert next_state_change(config, before, coasted, seconds).abs().max() < 1e-3
     ahead, left = 7.0, -3.0
     nose = torch.tensor([math.cos(heading), math.sin(heading)])
@@ -1284,7 +1291,7 @@ def test_the_change_over_a_horizon_is_against_dead_reckoning_over_its_seconds():
     moved = coasted.clone()
     moved[:2] += ahead * nose + left * side
     moved[2:4] = torch.tensor([math.cos(turned + 0.1), math.sin(turned + 0.1)])
-    moved[4:] += torch.tensor([-12.0, 250.0])
+    moved[4:6] += torch.tensor([-12.0, 250.0])
     change = dict(zip(names, next_state_change(config, before, moved, seconds), strict=True))
     for name, expected in (
         ("along", ahead),

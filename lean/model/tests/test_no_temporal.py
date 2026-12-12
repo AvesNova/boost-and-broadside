@@ -87,6 +87,8 @@ def test_the_carry_has_no_blocks_and_the_outputs_their_shapes():
     for name, tensor in out._asdict().items():
         if name == "carry":
             assert tensor.shape == carry.shape
+        elif tensor is None:  # an optional head that is off
+            assert getattr(reference, name) is None, name
         else:
             assert tensor.shape == getattr(reference, name).shape, name
             assert torch.isfinite(tensor).all(), name
@@ -112,7 +114,7 @@ def test_outputs_do_not_depend_on_the_incoming_carry_or_resets():
         changed = policy.sequence(obs, noisy, torch.ones_like(reset), offset)
         outputs, stepped = step_all(policy, obs, empty, reset, offset)
     for name, tensor in plain._asdict().items():
-        if name != "carry":
+        if name != "carry" and tensor is not None:  # None: an optional head that is off
             assert torch.equal(tensor, getattr(changed, name)), name
     assert changed.carry.numel() == 0 and stepped.numel() == 0
     for tick, (logits, values) in enumerate(outputs):

@@ -9,6 +9,7 @@ has no parameter or buffer whose shape depends on N or F, and nothing is compute
 entity axis except attention.
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -31,6 +32,40 @@ from lean.model.value import buffered_centres, hl_gauss_targets
 def _default_position_periods() -> tuple[float, ...]:
     return tuple(
         float(period) for period in torch.logspace(math.log10(64.0), math.log10(20000.0), 6)
+    )
+
+
+def range_at(points: tuple[tuple[int, float], ...], horizon: int, name: str) -> float:
+    """A measured range `horizon` ticks ahead: `points` ((horizon, range), ...) by rising
+    horizon, interpolated between the two nearest on log-log axes; ValueError outside them."""
+    for (near, near_range), (far, far_range) in zip(points, points[1:], strict=False):
+        if near <= horizon <= far:
+            share = math.log(horizon / near) / math.log(far / near)
+            return near_range * (far_range / near_range) ** share
+    raise ValueError(
+        f"{name} has no measured range {horizon} ticks ahead (measured: "
+        f"{[point[0] for point in points]})"
+    )
+
+
+def shares_at(
+    points: tuple[tuple[int, tuple[float, ...]], ...], horizon: int, name: str
+) -> tuple[float, ...]:
+    """Measured class shares `horizon` ticks ahead: `points` ((horizon, shares), ...) by
+    rising horizon; a measured horizon's own shares, else each class interpolated between
+    the two nearest horizons linearly in the logarithm of the horizon, then normalised;
+    ValueError outside them."""
+    for (near, near_shares), (far, far_shares) in zip(points, points[1:], strict=False):
+        if near <= horizon <= far:
+            share = math.log(horizon / near) / math.log(far / near)
+            mixed = [
+                (1.0 - share) * low + share * high
+                for low, high in zip(near_shares, far_shares, strict=True)
+            ]
+            return tuple(value / sum(mixed) for value in mixed)
+    raise ValueError(
+        f"{name} has no measured shares {horizon} ticks ahead (measured: "
+        f"{[point[0] for point in points]})"
     )
 
 
@@ -58,20 +93,9 @@ class NextStateColumn:
         the two nearest measured horizons on log-log axes (1 tick: `high`)."""
         if horizon == 1:
             return self
-        points = ((1, self.high),) + self.spread
-        for (near, near_range), (far, far_range) in zip(points, points[1:], strict=False):
-            if near <= horizon <= far:
-                share = math.log(horizon / near) / math.log(far / near)
-                factor = near_range * (far_range / near_range) ** share / self.high
-                return NextStateColumn(
-                    f"{self.name}_{horizon}",
-                    self.knee * factor,
-                    self.low * factor,
-                    self.high * factor,
-                )
-        raise ValueError(
-            f"{self.name} has no measured range {horizon} ticks ahead (measured: "
-            f"{[point[0] for point in points]})"
+        factor = range_at(((1, self.high),) + self.spread, horizon, self.name) / self.high
+        return NextStateColumn(
+            f"{self.name}_{horizon}", self.knee * factor, self.low * factor, self.high * factor
         )
 
 
@@ -171,6 +195,193 @@ DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
 # by the game's tick: 0.35 in the first 10 s, 0.67 to 33 s, 0.83 to 67 s, 0.89 after, as the
 # zone closes the teams in).
 SEEN_RATE = 0.588
+
+# ---- The optional targets of branch feat/horizon-event-heads (lean/model/NOTES.md "Horizon
+# event heads"; every one off by default, no parameter and no record column unless on).
+# Measured 2026-12-12 on the CPU, the default scripted agent against itself under the
+# training game, 4v4 (128 environments x 3,000 ticks), 1v1 (512 x 2,000) and 16v16 (32 x
+# 2,000), finished games re-dealt: docs/rewrite/sections/horizon-events/measure.py and its
+# events_*.json (horizons-46's sizes and method).
+#
+# The angle-of-attack column (ModelConfig.angle_column): the wrapped change of State.angle
+# (radians), one more next-state column at every horizon. The shield column
+# (ModelConfig.horizon_shield): the plain change of State.shield (shield points) at the
+# longer horizons only (98.9% of the one-tick rows are exactly 0 at 4v4, the reason the
+# one-tick column was dropped, queue item 25; 97.9% at 4 ticks, 86.0% at 64); its one-tick
+# range is `at`'s anchor and is never a head column. Ranges as SPREAD's: the largest |0.1st|
+# or |99.9th| percentile over the three team sizes, rounded out, of ships alive at both ends
+# in one episode (1.0M to 1.1M rows per horizon at 4v4 and 1v1, 0.5M at 16v16). 4v4 / 1v1 /
+# 16v16 at one tick: the angle 0.089 / 0.078 / 0.085, the shield 8.3 / 7.6 / 8.7 (all three
+# the loss side: a recharge is +0.8 a tick).
+# Knees, by the occupancy of the 4v4 rows' mean target (63 bins): the angle's is the median
+# |change| at one tick (4.7e-3: the largest bin 5.7%, perplexity 40; linear 18.9% and 15; a
+# quarter of it 3.0% and 48, four times it 10% and 28), scaled with the range at a longer
+# horizon as every next-state column's (16 ticks: 0.039 against a median of 0.042, 4.9% and
+# 41). The shield's is DAMAGE_COLUMN's 8 points at every horizon (horizon_shield_columns: a
+# bullet's scale does not grow with the horizon): over the rows whose shield changed,
+# perplexity 31 / 27 / 25 at 4 / 16 / 64 ticks (linear 26 / 19 / 17, knee 1: 30 / 26 / 23).
+ANGLE_SPREAD = tuple(zip(SPREAD_HORIZONS, (0.18, 0.33, 0.54, 0.76, 0.95, 1.2), strict=True))
+SHIELD_SPREAD = tuple(zip(SPREAD_HORIZONS, (18.0, 31.0, 44.0, 58.0, 70.0, 82.0), strict=True))
+ANGLE_COLUMN = NextStateColumn("angle", 4.7e-3, -0.09, 0.09, ANGLE_SPREAD)  # radians
+SHIELD_COLUMN = NextStateColumn("shield", 8.0, -8.8, 8.8, SHIELD_SPREAD)  # shield points
+# The fate head (ModelConfig.horizon_fate): what became of a ship the seat observes at tick
+# t by the end of tick t + h - 1, one categorical per longer horizon and per kind of row.
+# Classes, both kinds: 0 alive and in sight, 1 alive and out of sight, 2 dead (it died on a
+# tick of the window). "In sight" is the other side's sight of the ship: for the seat's own
+# ship, inside a living enemy's sight (the seen head's label at the horizon); for an enemy
+# the seat sees at t, still visible to the seat (its next view's Obs.visible). One head for
+# death and visibility: the three are exclusive and exhaustive (a dead ship is in nobody's
+# sight), so one softmax needs no "given alive" mask and death shares its rows with the
+# sight classes. The kinds have their own logits (the base rates differ: an own ship is in
+# sight 0.71 of the time, an enemy seen now is still seen two ticks later 0.99 of the time).
+# FATE_FREQUENCIES: the measured 4v4 class shares by kind and horizon (the initial biases and
+# the diagnostics' baseline; 2.2M own and 1.6M enemy rows per horizon), over the rows a team
+# observes (lean.learn.rollout.observed_rows, both teams' views) whose window lies in one
+# episode. The shares move with the team size (an own ship in sight at 2 ticks: 0.44 at 1v1,
+# 0.85 at 16v16; dead by 64 ticks, own: 0.0003 / 0.044 / 0.069 at 1v1 / 4v4 / 16v16).
+FATE_CLASSES = ("in_sight", "out_of_sight", "dead")
+FATE_KINDS = ("own", "enemy")
+FATE_FREQUENCIES = {
+    "own": tuple(
+        zip(
+            SPREAD_HORIZONS,
+            (
+                (0.70915, 0.28938, 0.00147),
+                (0.70918, 0.28800, 0.00282),
+                (0.70926, 0.28522, 0.00552),
+                (0.70952, 0.27954, 0.01094),
+                (0.71016, 0.26801, 0.02183),
+                (0.71043, 0.24571, 0.04386),
+            ),
+            strict=True,
+        )
+    ),
+    "enemy": tuple(
+        zip(
+            SPREAD_HORIZONS,
+            (
+                (0.99212, 0.00583, 0.00205),
+                (0.98768, 0.00839, 0.00393),
+                (0.97902, 0.01328, 0.00770),
+                (0.96279, 0.02194, 0.01528),
+                (0.93372, 0.03578, 0.03050),
+                (0.88458, 0.05420, 0.06122),
+            ),
+            strict=True,
+        )
+    ),
+}
+# The incoming-hit head at the longer horizons (ModelConfig.horizon_incoming): what hit the
+# ship on ticks t to t + h - 1, INCOMING_CLASSES with the one-tick head's rule over the
+# window (none; real bullets only; any collision: a window with a collision is a collision,
+# as a step with both is), and the window's damage (bullets plus collisions, shield points
+# before the clamp) on the rows with a hit. HORIZON_INCOMING_FREQUENCIES: the measured 4v4
+# class shares by horizon over the same rows as FATE_FREQUENCIES (3.7M to 3.9M per horizon;
+# hit within 64 ticks: 0.067 / 0.202 / 0.277 at 1v1 / 4v4 / 16v16). HORIZON_DAMAGE_RANGES:
+# the damage column's upper end at each horizon (horizon_damage_columns; DAMAGE_COLUMN's bins
+# and knee, one bullet's damage at any horizon): the 99.9th percentile of the window's damage
+# on the rows with a hit, the largest over the three team sizes, rounded out, and never
+# under the one-tick column's 60 (measured: 55 / 60 / 70 / 96 / 110 / 112 at 2 to 64 ticks;
+# 60,000 struck 4v4 rows at 2 ticks, 745,000 at 64; the largest window seen 121).
+HORIZON_INCOMING_FREQUENCIES = tuple(
+    zip(
+        SPREAD_HORIZONS,
+        (
+            (0.98443, 0.01442, 0.00115),
+            (0.97577, 0.02196, 0.00228),
+            (0.96042, 0.03511, 0.00447),
+            (0.93294, 0.05826, 0.00881),
+            (0.88401, 0.09862, 0.01738),
+            (0.79827, 0.16752, 0.03421),
+        ),
+        strict=True,
+    )
+)
+HORIZON_DAMAGE_RANGES = tuple(
+    zip(SPREAD_HORIZONS, (60.0, 60.0, 70.0, 96.0, 110.0, 120.0), strict=True)
+)
+# The learner's record of one longer horizon's events (lean.learn.rollout.HorizonTargets):
+# the fate class (FATE_CLASSES), the incoming class (INCOMING_CLASSES) and the window's damage.
+HORIZON_EVENT_COLUMNS = ("fate", "incoming", "damage")
+# The optional heads' names, in the order of Policy.optional_heads' outputs.
+OPTIONAL_HEADS = ("enemy_action", "fate", "horizon_incoming", "horizon_damage", "horizon_shield")
+
+
+def enemy_action_targets(config: ModelConfig, record: Tensor) -> Tensor:
+    """The enemy-action head's class (...) long (the joint action, lean.contract.join_action)
+    from next_state_target's record (..., record size) of a model with enemy_action_head."""
+    column = config.next_state_size + len(INCOMING_COLUMNS) + 1
+    return record[..., column].round().long().clamp(0, contract.JOINT - 1)
+
+
+def horizon_extras(config: ModelConfig, record: Tensor) -> dict[str, Tensor]:
+    """The learner's record's columns after the longer horizons' next-state columns, by name
+    (ModelConfig.horizon_extra_columns), each (..., longer horizons), as recorded: on the
+    tick the horizon ended (lean.learn.rollout.horizon_extra_targets moves them back)."""
+    names = config.horizon_extra_columns
+    block = record[..., config.horizon_extra_start :].unflatten(
+        -1, (len(config.longer_horizons), len(names))
+    )
+    return {name: block[..., index] for index, name in enumerate(names)}
+
+
+def horizon_damage_columns(config: ModelConfig) -> tuple[GeometryColumn, ...]:
+    """The damage head's column at each longer horizon, `<name>_<horizon>`: the one-tick
+    column (ModelConfig.damage_column: its bins, knee and lower end) with the upper end the
+    window's measured range (HORIZON_DAMAGE_RANGES, interpolated as NextStateColumn.at, the
+    one-tick column's upper end at 1)."""
+    base = config.damage_column
+    points = ((1, base.high),) + HORIZON_DAMAGE_RANGES
+    return tuple(
+        GeometryColumn(
+            f"{base.name}_{horizon}",
+            base.bins,
+            base.knee,
+            base.low,
+            range_at(points, horizon, base.name),
+        )
+        for horizon in config.longer_horizons
+    )
+
+
+def horizon_shield_columns(config: ModelConfig) -> tuple[NextStateColumn, ...]:
+    """The shield head's column at each longer horizon: SHIELD_COLUMN.at's range with
+    SHIELD_COLUMN's own knee (one bullet's scale at any horizon, as the damage's)."""
+    return tuple(
+        dataclasses.replace(SHIELD_COLUMN.at(horizon), knee=SHIELD_COLUMN.knee)
+        for horizon in config.longer_horizons
+    )
+
+
+def fate_shares(config: ModelConfig) -> Tensor:
+    """The fate head's measured class shares, (longer horizons, FATE_KINDS, FATE_CLASSES)
+    float32 (FATE_FREQUENCIES at each horizon, shares_at)."""
+    return torch.tensor(
+        [
+            [shares_at(FATE_FREQUENCIES[kind], horizon, f"fate ({kind})") for kind in FATE_KINDS]
+            for horizon in config.longer_horizons
+        ],
+        dtype=torch.float32,
+    )
+
+
+def horizon_incoming_shares(config: ModelConfig) -> Tensor:
+    """The horizon incoming-hit head's measured class shares, (longer horizons, incoming
+    classes) float32 (HORIZON_INCOMING_FREQUENCIES at each horizon, shares_at)."""
+    return torch.tensor(
+        [
+            shares_at(HORIZON_INCOMING_FREQUENCIES, horizon, "horizon incoming")
+            for horizon in config.longer_horizons
+        ],
+        dtype=torch.float32,
+    )
+
+
+def stacked_priors(priors: list[Tensor | None], bins: int) -> Tensor:
+    """(columns, bins) float32 log priors of a head's columns: each recorded one
+    (lean.model.priors.log_prior), the uniform distribution's where there is none."""
+    uniform = torch.full((bins,), -math.log(bins))
+    return torch.stack([uniform if prior is None else prior for prior in priors])
 
 
 def seen_targets(config: ModelConfig, record: Tensor) -> Tensor:
@@ -297,6 +508,17 @@ class ModelConfig:
     sublayer and no recurrent state; a block is its `spatial_per_block` spatial sublayers,
     the carry has no blocks (`carry_blocks` 0) and a tick's outputs read only its
     observation.
+    The optional targets (lean/model/NOTES.md "Horizon event heads"; each off by default,
+    and off the policy has no parameter, output or record column of it):
+    angle_column: next_state_columns also holds ANGLE_COLUMN (appended when the config is
+    made), the angle of attack's change, at every horizon.
+    enemy_action_head: a 42-way categorical on every ship token, trained on the enemies the
+    seat sees: the joint action that enemy chose on the tick (the pending action of the state
+    after the step); one more column in next_state_target's record.
+    horizon_fate, horizon_incoming, horizon_shield: heads with one output group per longer
+    horizon (they need one): the ship's fate after the horizon (FATE_CLASSES, per FATE_KINDS);
+    what hit it within the horizon (incoming_classes) and that damage (damage_column's bins
+    over horizon_damage_columns); its shield's change (horizon_shield_columns).
     """
 
     width: int = 128
@@ -361,6 +583,19 @@ class ModelConfig:
     game_token: str = "cross"
     globals_in_ships: bool = False
     temporal: bool = True
+    angle_column: bool = False
+    enemy_action_head: bool = False
+    horizon_fate: bool = False
+    horizon_incoming: bool = False
+    horizon_shield: bool = False
+
+    def __post_init__(self) -> None:
+        """angle_column: ANGLE_COLUMN joins next_state_columns (once; the field then lists
+        it, so a config made from this one with angle_column off must also be given the
+        columns without it)."""
+        names = [column.name for column in self.next_state_columns]
+        if self.angle_column and ANGLE_COLUMN.name not in names:
+            self.next_state_columns = self.next_state_columns + (ANGLE_COLUMN,)
 
     def __setstate__(self, state: dict) -> None:
         """A pickled config (a checkpoint's model_config): the fields it lacks take
@@ -468,16 +703,55 @@ class ModelConfig:
     @property
     def next_state_step_record_size(self) -> int:
         """next_state_target's columns: the next-state columns one tick ahead,
-        INCOMING_COLUMNS, then the seen head's label."""
-        return len(self.next_state_columns) + len(INCOMING_COLUMNS) + 1
+        INCOMING_COLUMNS, then the seen head's label, then (enemy_action_head) the joint
+        action the ship chose on the tick."""
+        return len(self.next_state_columns) + len(INCOMING_COLUMNS) + 1 + self.enemy_action_head
+
+    @property
+    def horizon_events(self) -> bool:
+        """Whether the learner records each longer horizon's events (HORIZON_EVENT_COLUMNS
+        and their rows): a head that reads them is on (horizon_fate or horizon_incoming)."""
+        return self.horizon_fate or self.horizon_incoming
+
+    @property
+    def horizon_extra_columns(self) -> tuple[str, ...]:
+        """The learner's record's columns per longer horizon after the next-state columns:
+        "shield" (horizon_shield), then HORIZON_EVENT_COLUMNS (horizon_events)."""
+        shield = ("shield",) if self.horizon_shield else ()
+        return shield + (HORIZON_EVENT_COLUMNS if self.horizon_events else ())
+
+    @property
+    def horizon_extra_start(self) -> int:
+        """The learner's record's first column after the longer horizons' next-state columns."""
+        return self.next_state_step_record_size + len(self.next_state_columns) * len(
+            self.longer_horizons
+        )
 
     @property
     def next_state_record_size(self) -> int:
         """The learner's next-state record: next_state_target's columns, then the next-state
-        columns of each longer horizon (lean.learn.rollout.HorizonTargets)."""
-        return self.next_state_step_record_size + len(self.next_state_columns) * len(
+        columns of each longer horizon, then horizon_extra_columns of each longer horizon
+        (lean.learn.rollout.HorizonTargets)."""
+        return self.horizon_extra_start + len(self.horizon_extra_columns) * len(
             self.longer_horizons
         )
+
+    @property
+    def optional_heads(self) -> tuple[tuple[str, int], ...]:
+        """The optional heads that are on, (name, outputs) in OPTIONAL_HEADS' order (Policy's
+        `optional_heads` group; none by default)."""
+        longer = len(self.longer_horizons)
+        heads = {}
+        if self.enemy_action_head:
+            heads["enemy_action"] = contract.JOINT
+        if self.horizon_fate:
+            heads["fate"] = longer * len(FATE_KINDS) * len(FATE_CLASSES)
+        if self.horizon_incoming:
+            heads["horizon_incoming"] = longer * len(self.incoming_classes)
+            heads["horizon_damage"] = longer * self.damage_column.bins
+        if self.horizon_shield:
+            heads["horizon_shield"] = longer * self.next_state_bins
+        return tuple((name, heads[name]) for name in OPTIONAL_HEADS if name in heads)
 
 
 def draw_position_offset(
@@ -503,7 +777,9 @@ def next_state_target(
     bullets and from collisions, shield points before the shield's clamp;
     StepOut.bullet_damage and collision_damage summed over the attackers), then the seen
     head's label (`sighted` (E, N) bool: in a living enemy's
-    sight after the step, lean.game.sighted_by_enemy; 1 or 0).
+    sight after the step, lean.game.sighted_by_enemy; 1 or 0), then with
+    config.enemy_action_head the joint action each ship chose on the tick (`next_state`'s
+    pending action, the one the next tick applies; lean.contract.join_action, 0 to 41).
 
     `state` and `next_state` are consecutive lean.contract.State objects, `step_out` the
     StepOut of the step between them, `tick_length` the game's tick in seconds. Columns, by
@@ -519,25 +795,25 @@ def next_state_target(
     """
     change = next_state_change(config, motion_before(state), motion_after(next_state), tick_length)
     incoming = (step_out.bullet_damage.sum(1), step_out.collision_damage.sum(1))
-    return torch.cat(
-        [change, torch.stack(list(incoming) + [sighted.to(state.x.dtype)], -1)], -1
-    ).float()
+    labels = list(incoming) + [sighted.to(state.x.dtype)]
+    if config.enemy_action_head:
+        labels.append(contract.join_action(next_state.pending).to(state.x.dtype))
+    return torch.cat([change, torch.stack(labels, -1)], -1).float()
 
 
-# A ship's motion at a tick's start (motion_before) and after a step (motion_after): what
-# next_state_change reads. The velocity is the world velocity.
-MOTION_BEFORE = (
+# A ship's motion after a step (motion_after) and at a tick's start (motion_before: the same
+# columns, then the world velocity and the nose rate): what motion_changes reads.
+MOTION_AFTER = (
     "x",
     "y",
     "heading_cos",
     "heading_sin",
     "speed",
     "energy",
-    "velocity_x",
-    "velocity_y",
-    "nose_rate",
+    "angle",
+    "shield",
 )
-MOTION_AFTER = MOTION_BEFORE[:6]
+MOTION_BEFORE = MOTION_AFTER + ("velocity_x", "velocity_y", "nose_rate")
 
 
 def motion_before(state) -> Tensor:
@@ -545,12 +821,7 @@ def motion_before(state) -> Tensor:
     inverse_index = torch.exp(-state.log_index)  # the world velocity is the stored one over n
     return torch.stack(
         [
-            state.x,
-            state.y,
-            state.heading_cos,
-            state.heading_sin,
-            state.speed,
-            state.energy,
+            *(getattr(state, name) for name in MOTION_AFTER),
             state.velocity_x * inverse_index,
             state.velocity_y * inverse_index,
             state.nose_rate,
@@ -564,25 +835,41 @@ def motion_after(state) -> Tensor:
     return torch.stack([getattr(state, name) for name in MOTION_AFTER], -1)
 
 
-def next_state_change(config: ModelConfig, before: Tensor, after: Tensor, seconds: float) -> Tensor:
-    """The next-state columns, (..., NEXT_STATE) in the columns' units, of ships whose motion
-    was `before` (..., len(MOTION_BEFORE)) and is `after` (..., len(MOTION_AFTER)) `seconds`
-    later (next_state_target's columns: one tick apart there, a horizon's ticks apart for the
-    longer horizons)."""
-    x, y, cos, sin, speed, energy, velocity_x, velocity_y, nose_rate = before.unbind(-1)
-    next_x, next_y, next_cos, next_sin, next_speed, next_energy = after.unbind(-1)
+def motion_changes(before: Tensor, after: Tensor, seconds: float) -> dict[str, Tensor]:
+    """Every change a head predicts, by column name, each (...) in the column's units, of
+    ships whose motion was `before` (..., len(MOTION_BEFORE)) and is `after` (...,
+    len(MOTION_AFTER)) `seconds` later: next_state_target's columns, "angle" (the angle of
+    attack's change, wrapped into (-pi, pi]; ANGLE_COLUMN) and "shield" (the shield's plain
+    change; SHIELD_COLUMN)."""
+    x, y, cos, sin, speed, energy, angle, shield, velocity_x, velocity_y, nose_rate = before.unbind(
+        -1
+    )
+    next_x, next_y, next_cos, next_sin, next_speed, next_energy, next_angle, next_shield = (
+        after.unbind(-1)
+    )
     drift_x = next_x - x - velocity_x * seconds
     drift_y = next_y - y - velocity_y * seconds
     turned = torch.atan2(cos * next_sin - sin * next_cos, cos * next_cos + sin * next_sin)
     # The turn against constant turn, wrapped into (-pi, pi] (a long horizon's can pass +-pi).
     heading = turned - nose_rate * seconds
-    columns = {
+    pitched = next_angle - angle
+    return {
         "along": cos * drift_x + sin * drift_y,
         "across": cos * drift_y - sin * drift_x,
         "heading": torch.atan2(torch.sin(heading), torch.cos(heading)),
         "speed": next_speed - speed,
         "energy": next_energy - energy,
+        "angle": torch.atan2(torch.sin(pitched), torch.cos(pitched)),
+        "shield": next_shield - shield,
     }
+
+
+def next_state_change(config: ModelConfig, before: Tensor, after: Tensor, seconds: float) -> Tensor:
+    """The next-state columns, (..., NEXT_STATE) in the columns' units, of ships whose motion
+    was `before` (..., len(MOTION_BEFORE)) and is `after` (..., len(MOTION_AFTER)) `seconds`
+    later (next_state_target's columns: one tick apart there, a horizon's ticks apart for the
+    longer horizons; motion_changes)."""
+    columns = motion_changes(before, after, seconds)
     return torch.stack([columns[column.name] for column in config.next_state_columns], -1)
 
 
@@ -944,6 +1231,16 @@ class Policy(nn.Module):
             raise ValueError("state_critic_trunk_features needs state_critic")
         if config.blocks < 1 or config.sublayers_per_block < 1:
             raise ValueError("the trunk needs at least one block of at least one sublayer")
+        horizon_heads = [
+            name
+            for name in ("horizon_fate", "horizon_incoming", "horizon_shield")
+            if getattr(config, name)
+        ]
+        if horizon_heads and not config.longer_horizons:
+            raise ValueError(
+                f"{', '.join(horizon_heads)}: no horizon beyond one tick in next_state_horizons "
+                f"{horizons}"
+            )
         self.config = config
         if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
             raise ValueError("ring_directions must be even")
@@ -998,9 +1295,25 @@ class Policy(nn.Module):
         self.opponent_win_rate_encoder = (
             OpponentWinRateEncoder(config.width) if config.opponent_win_rate_critic else None
         )
+        # The optional heads (ModelConfig.optional_heads: the enemy's action, and per longer
+        # horizon the fate, the incoming hit, its damage and the shield's change), their own
+        # group: absent (no parameters) unless one is on. Made last, so the modules above
+        # start from the same draws with or without it.
+        self.optional_heads = (
+            HeadGroup(
+                config.width,
+                config.head_hidden,
+                tuple(size for _, size in config.optional_heads),
+                config,
+            )
+            if config.optional_heads
+            else None
+        )
         # The supports on the device, built once (a table made inside a compiled graph is a
         # host-to-device copy at every call); not in the state dict.
         families = {"damage": (config.damage_column,)}
+        if config.horizon_incoming:
+            families["horizon_damage"] = horizon_damage_columns(config)
         for family, columns in families.items():
             for part, table in zip(SupportTable._fields, support_table(columns), strict=True):
                 self.register_buffer(f"{family}_{part}", table, persistent=False)
@@ -1014,6 +1327,47 @@ class Policy(nn.Module):
         # The seen head's base rate (its initial biases; the diagnostics' baseline).
         rate = torch.tensor([1.0 - config.seen_rate, config.seen_rate], dtype=torch.float64)
         self.register_buffer("seen_log_prior", torch.log(rate).float(), persistent=False)
+        # The optional heads' supports and base rates, each only with its head.
+        if config.horizon_fate:
+            self.register_buffer("fate_log_prior", torch.log(fate_shares(config)), persistent=False)
+        if config.horizon_incoming:
+            self.register_buffer(
+                "horizon_incoming_log_prior",
+                torch.log(horizon_incoming_shares(config)),
+                persistent=False,
+            )
+            priors = [column_log_prior(column) for column in horizon_damage_columns(config)]
+            self.register_buffer(
+                "horizon_damage_log_prior",
+                stacked_priors(priors, config.damage_column.bins),
+                persistent=False,
+            )
+        if config.horizon_shield:
+            columns = horizon_shield_columns(config)
+            priors = [
+                log_prior(
+                    f"next_state/{column.name}",
+                    config.next_state_bins,
+                    column.low,
+                    column.high,
+                    column.knee,
+                )
+                for column in columns
+            ]
+            self.register_buffer(
+                "horizon_shield_log_prior",
+                stacked_priors(priors, config.next_state_bins),
+                persistent=False,
+            )
+            knees = torch.tensor([column.knee for column in columns], dtype=torch.float32)
+            centres = buffered_centres(
+                torch.tensor([column.low for column in columns], dtype=torch.float32),
+                torch.tensor([column.high for column in columns], dtype=torch.float32),
+                knees,
+                config.next_state_bins,
+            )
+            self.register_buffer("horizon_shield_centres", centres, persistent=False)
+            self.register_buffer("horizon_shield_knees", knees, persistent=False)
         self.initialise_priors()
 
     def initialise_priors(self) -> None:
@@ -1062,9 +1416,19 @@ class Policy(nn.Module):
             if prior is not None:
                 self.auxiliary_heads.lasts[3].bias.copy_(prior)
             self.auxiliary_heads.lasts[4].bias.copy_(self.seen_log_prior)
+            # The optional heads: the enemy-action head keeps bias 0 (uniform over the 42
+            # actions, as the policy head: an opponent's action marginal is the league's, not
+            # one measurement's); the fate and horizon incoming-hit heads start at their
+            # measured class shares; a horizon's damage and shield columns at their recorded
+            # marginal when priors.json has one for the support, else uniform (stacked_priors).
+            for index, (name, _) in enumerate(config.optional_heads):
+                if name != "enemy_action":
+                    prior = getattr(self, f"{name}_log_prior")
+                    self.optional_heads.lasts[index].bias.copy_(prior.flatten())
 
     def support(self, family: str) -> SupportTable:
-        """A head's SupportTable on the device: "damage"."""
+        """A head's SupportTable on the device: "damage", and with horizon_incoming
+        "horizon_damage" (a column per longer horizon)."""
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
     def initial_carry(self, envs: int, slots: int, device, games: int = 1) -> Tensor:
@@ -1143,6 +1507,10 @@ class Policy(nn.Module):
         after the last tick; the incoming-hit logits (T, E, N, incoming classes) and the damage
         logits (T, E, N, damage bins) (what hits the ship on this tick's step, and its
         damage); and the seen logits (T, E, N, 2) (in an enemy's sight after the step).
+        With an optional head on (ModelConfig.optional_heads; L the longer horizons), its
+        logits, else None: enemy_action (T, E, N, 42); fate (T, E, N, L, FATE_KINDS,
+        FATE_CLASSES); horizon_incoming (T, E, N, L, incoming classes) and horizon_damage
+        (T, E, N, L, damage bins); horizon_shield (T, E, N, L, next_state_bins).
         """
         if position_offset is not None and position_offset.dim() == 2:
             position_offset = position_offset[None]
@@ -1420,6 +1788,16 @@ class Policy(nn.Module):
                 len(self.config.next_state_head_columns),
                 self.config.next_state_bins,
             )
+        optional = {}
+        if with_auxiliary and self.optional_heads is not None:
+            longer = len(self.config.longer_horizons)
+            names = [name for name, _ in self.config.optional_heads]
+            for name, output in zip(names, self.optional_heads(ships), strict=True):
+                if name != "enemy_action":  # one group of outputs per longer horizon
+                    output = output.unflatten(-1, (longer, -1))
+                if name == "fate":
+                    output = output.unflatten(-1, (len(FATE_KINDS), len(FATE_CLASSES)))
+                optional[name] = output
         return Sequence(
             logits,
             value_logits,
@@ -1430,6 +1808,7 @@ class Policy(nn.Module):
             incoming_logits,
             damage_logits,
             seen_logits,
+            **optional,
         )
 
 
@@ -1463,6 +1842,12 @@ class Sequence(NamedTuple):
     incoming: Tensor | None = None
     damage: Tensor | None = None
     seen: Tensor | None = None
+    # The optional heads' logits (ModelConfig.optional_heads), None unless the head is on.
+    enemy_action: Tensor | None = None
+    fate: Tensor | None = None
+    horizon_incoming: Tensor | None = None
+    horizon_damage: Tensor | None = None
+    horizon_shield: Tensor | None = None
 
 
 def field_heading(field_pos: Tensor) -> Tensor:

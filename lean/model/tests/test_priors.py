@@ -5,6 +5,7 @@ import math
 import torch
 
 from lean.model import ModelConfig
+from lean.model.policy import SPREAD_HORIZONS
 from lean.model.priors import (
     PRIOR_FLOOR,
     column_log_prior,
@@ -31,7 +32,10 @@ def test_every_default_support_has_a_recorded_prior():
     # Only the model's heads have records (queue item 27: the pair, field-edge and map-edge
     # records went with those heads).
     assert {name.split("/")[0] for name in records()} == {"next_state", "geometry"}
-    assert [name for name in records() if name.startswith("geometry/")] == ["geometry/damage"]
+    # ... and the optional heads' supports at the measured horizons (branch
+    # feat/horizon-event-heads; test_optional_heads checks each against its support).
+    geometry = [name for name in records() if name.startswith("geometry/")]
+    assert geometry == ["geometry/damage"] + [f"geometry/damage_{h}" for h in SPREAD_HORIZONS]
 
 
 def test_a_prior_is_a_floored_log_distribution_and_needs_its_own_support():
