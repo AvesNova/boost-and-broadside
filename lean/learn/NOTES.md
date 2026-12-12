@@ -9,6 +9,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train                                   # BC (96 updates), then RL (1000)
     python -m lean.train --stage bc --out DIR              # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR   # RL from the hand-off: DIR/rl.pt
+    python -m lean.train --stage rl --start RUN/rl.pt:ema --out DIR  # a fresh RL stage from a checkpoint's EMA
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
     python -m lean.train --fork CKPT --out NEW --updates N [--settings F]  # CKPT continued in NEW
     python -m lean.train --smoke --device cpu [--stage bc|rl]     # tiny, eager
