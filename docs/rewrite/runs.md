@@ -91,7 +91,29 @@ scales). Results per configuration, pooled over seeds and generated from the rat
 | B29DR29D | bc:ns010+v16+blocks=1+game_token=cross+spatial_per_block=5+environments=512-s3 → rl:ns010+v16+league_snapshot_steps=[1250000,2500000,3750000,5000000,6250000,7500000,10000000,12500000,15000000,18750000,22500000,27500000,32500000,40000000]+blocks=1+game_token=cross+spatial_per_block=5+environments=512-s3 | BC: Next state 010, 16v16 specialist, blocks 1, game token cross, spatial per block 5, environments 512, seed 3 · RL: league snapshot steps [1250000,2500000,3750000,5000000,6250000,7500000,10000000,12500000,15000000,18750000,22500000,27500000,32500000,40000000], seed 3 | /home/vizia/avesnova/boost-and-broadside/data/runs/B29DR29D_ns010-v16-blocks1-game_tokencross-spatial_per_block5-environments512 |  | docs/rewrite/run-configs/B29DR29D.json | same run | BC 96, RL 96 (512 envs, 16v16) |  |  |  |  | queued (laptop; tsssss cross 16v16 at matched agent steps) | verified |
 | B29B | bc:ns010+v16+blocks=1+game_token=cross+spatial_per_block=5+environments=512-s1 | Next state 010, 16v16 specialist, blocks 1, game token cross, spatial per block 5, environments 512, seed 1 | /home/vizia/avesnova/boost-and-broadside/data/runs/B29BR29B_ns010-v16-blocks1-game_tokencross-spatial_per_block5-environments512 |  | docs/rewrite/run-configs/B29BR29B.json |  | BC 96, RL 96 (512 envs, 16v16) |  |  |  | rated as B29BR29B | queued (laptop; tsssss cross 16v16 at matched agent steps) | verified |
 | B29BR29B | bc:ns010+v16+blocks=1+game_token=cross+spatial_per_block=5+environments=512-s1 → rl:ns010+v16+league_snapshot_steps=[1250000,2500000,3750000,5000000,6250000,7500000,10000000,12500000,15000000,18750000,22500000,27500000,32500000,40000000]+blocks=1+game_token=cross+spatial_per_block=5+environments=512-s1 | BC: Next state 010, 16v16 specialist, blocks 1, game token cross, spatial per block 5, environments 512, seed 1 · RL: league snapshot steps [1250000,2500000,3750000,5000000,6250000,7500000,10000000,12500000,15000000,18750000,22500000,27500000,32500000,40000000], seed 1 | /home/vizia/avesnova/boost-and-broadside/data/runs/B29BR29B_ns010-v16-blocks1-game_tokencross-spatial_per_block5-environments512 |  | docs/rewrite/run-configs/B29BR29B.json | same run | BC 96, RL 96 (512 envs, 16v16) |  |  |  |  | queued (laptop; tsssss cross 16v16 at matched agent steps) | verified |
+| B16CR30C | bc:ns010+game_token=cross-s2 → rl:ns010+game_token=cross+rl_updates=672-s2 | BC: Next state 010, game token cross, seed 2 · RL: rl updates 672, seed 2 | data/runs/B16CR30C_ns010-game_tokencross-rl_updates672 | core@506008b8 | docs/rewrite/run-configs/B16CR30C.json | B16C /home/vizia/avesnova/boost-and-broadside/data/runs/B16CR16C_ns010-game_tokencross/checkpoints/rl_000600834048.pt | RL 672 (99 new: forked at update 573) | fork of B16CR16C checkpoints/rl_000600834048.pt (573 updates, 600.8M steps) |  |  |  | queued (laptop job 055): continuation control of B16CR16C at 604M, +100M normal league training | unverified: not started |
+| B16CR31C | bc:ns010+game_token=cross-s2 → rl:ns010+league_personas=[]+self_play_share=0+snapshot_members=1+game_token=cross-s2 | BC: Next state 010, game token cross, seed 2 · RL: league personas [], self play share 0, snapshot members 1, seed 2 | data/runs/B16CR31C_ns010-league_personas-self_play_share0-snapshot_members1-game_tokencross | core@506008b8 | docs/rewrite/run-configs/B16CR31C.json | B16C /home/vizia/avesnova/boost-and-broadside/data/runs/B16CR16C_ns010-game_tokencross/rl.pt:ema | RL 96 (100.7M) | B16CR16C rl.pt:ema (604M averaged weights) |  |  |  | queued (laptop job 056): pure exploiter of B16CR16C rl.pt:ema (604M), learner from the same weights | unverified: not started |
+| B16CR32C | bc:ns010+game_token=cross-s2 → rl:ns010+league_personas=[]+self_play_share=0+snapshot_members=1+game_token=cross+rl_updates=192-s2 | BC: Next state 010, game token cross, seed 2 · RL: league personas [], self play share 0, snapshot members 1, rl updates 192, seed 2 | data/runs/B16CR32C_ns010-league_personas-self_play_share0-snapshot_members1-game_tokencross-rl_updates192 | core@506008b8 | docs/rewrite/run-configs/B16CR32C.json | B16C /home/vizia/avesnova/boost-and-broadside/data/runs/B16CR16C_ns010-game_tokencross/bc.pt | RL 192 (201.3M) | B16C bc.pt (hand-off EMA) |  |  |  | queued (laptop job 057): pure exploiter of B16CR16C rl.pt:ema (604M), learner from B16CR16C's BC | unverified: not started |
 <!-- runs:end -->
+
+## Continuation and exploiters of B16CR16C at 604M (2026-12-13)
+
+B16CR16C (tsstss, cross token, seed 2) extended to 576 RL updates (603,979,776 environment
+steps; `rl.pt`) is the target of three runs (laptop queue jobs 055-057):
+
+- B16CR30C: the continuation control. `lean.train --fork` of B16CR16C's last periodic
+  checkpoint (`checkpoints/rl_000600834048.pt`, update 573: `rl.pt` holds no resume state) to
+  672 updates total, normal league training, every setting the source run's.
+- B16CR31C: a pure exploiter (lean.exploit: every environment a game against the frozen target
+  `B16CR16C/rl.pt:ema`, self_play_share 0) whose learner starts from the same averaged weights
+  (`--start B16CR16C/rl.pt:ema`), 96 updates (100.7M).
+- B16CR32C: the same exploiter with the learner from B16CR16C's BC (`--start bc.pt`, its
+  hand-off EMA), 192 updates (201.3M).
+
+The exploit target and the start checkpoint are not settings, so they are not part of a code's
+state (they are in each resolved config's `meta`): B16CR31C and B16CR32C differ in the registry
+only by their RL length; another exploiter with the same settings and length would need a new
+seed or `--repeat`.
 
 ## Checks (no code)
 
