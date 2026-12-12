@@ -11,7 +11,7 @@ from lean.runcodes.codes import RunCode, parse, seed_letter
 from lean.runcodes.names import names
 from lean.runcodes.register import plan_codes
 from lean.runcodes.registry import MissingBaselineError, Registry
-from lean.runcodes.resolve import read_wandb_record
+from lean.runcodes.resolve import from_settings, read_wandb_record
 from lean.runcodes.settings import UnmappedSettingError, flatten, load_map
 
 MAPPING = {
@@ -426,3 +426,15 @@ def test_a_new_code_epoch_makes_the_same_settings_a_new_state(registry):
     }
     old = plan_codes(resolved(), registry, [], None, epoch=0)
     assert str(old.bc) == "B1A"
+
+
+def test_an_exploit_run_not_started_resolves_with_the_exploit_settings():
+    """--exploit: the learner's exploit settings (lean.exploit.exploit_config) over the
+    defaults, and the target in meta."""
+    resolved = from_settings(None, stage="rl", seed=2, exploit="run/rl.pt:ema")
+    assert resolved["meta"]["exploit"] == "run/rl.pt:ema"
+    assert resolved["learn"]["self_play_share"] == 0.0
+    assert resolved["learn"]["snapshot_members"] == 1
+    assert resolved["learn"]["league_personas"] == []
+    plain = from_settings(None, stage="rl", seed=2)
+    assert plain["meta"]["exploit"] is None and plain["learn"]["self_play_share"] > 0.0

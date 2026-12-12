@@ -1,11 +1,13 @@
 """Resolved configs: the settings a run trained with, from what the run left behind.
 
-A resolved config is {"meta": {stage, seed, commit, start, source}, "run": {environments,
+A resolved config is {"meta": {stage, seed, commit, start, exploit, source}, "run": {environments,
 bc_updates, rl_updates}, "learn": ..., "model": ..., "game": ...}: JSON of LearnConfig,
 ModelConfig and GameConfig with every field present. Sources, best first: a W&B run file
 (has the commit and the game settings), a checkpoint (its LearnConfig and ModelConfig, the
 plan's settings over the game defaults of the tree it is read with), or a settings file
-over the defaults of the tree it is read with (a run not started yet).
+over the defaults of the tree it is read with (a run not started yet). `start` is lean.train's
+--start (`CHECKPOINT[:ema|live|uniform]`), `exploit` its --exploit target
+(`CHECKPOINT:weights`) or None.
 """
 
 import dataclasses
@@ -39,6 +41,16 @@ def read_wandb_record(path: Path) -> dict:
     return found
 
 
+def exploit_target(plan: dict) -> str | None:
+    """The plan's exploit target as `CHECKPOINT:weights`, or None."""
+    exploiting = plan.get("exploit")
+    if not exploiting:
+        return None
+    if isinstance(exploiting, str):
+        return exploiting
+    return f"{exploiting['target']}:{exploiting['weights']}"
+
+
 def assemble(
     plan: dict,
     learn: dict,
@@ -58,6 +70,7 @@ def assemble(
             "seed": plan["seed"] if seed is None else seed,
             "commit": commit,
             "start": plan.get("start"),
+            "exploit": exploit_target(plan),
             "source": source,
         },
         "run": {
@@ -121,21 +134,24 @@ def from_settings(
     *,
     stage: str,
     seed: int,
-    start: Path | None = None,
+    start: str | None = None,
+    exploit: str | None = None,
     environments: int | None = None,
     bc_updates: int | None = None,
     rl_updates: int | None = None,
     commit: str | None = None,
 ) -> dict:
     """For a run not started: --settings FILE's changes (none: the defaults) over this tree's
-    defaults, and for an RL run from `start` that BC checkpoint's model with the
-    START_MODEL_FIELDS changes."""
+    defaults (an exploit run's with lean.exploit.exploit_config over them), and for an RL run
+    from `start` that checkpoint's model with the START_MODEL_FIELDS changes."""
+    from lean import exploit as exploiting
     from lean import game, model
     from lean.learn import LearnConfig
     from lean.learn.weights import load_checkpoint
     from lean.train import (
         START_MODEL_FIELDS,
         read_settings,
+        start_source,
         with_settings,
     )
 
@@ -145,6 +161,8 @@ def from_settings(
         else read_settings(settings_path)
     )
     learn = with_settings(LearnConfig(), settings["learn"])
+    if exploit is not None:
+        learn = exploiting.exploit_config(learn)
     game_config = with_settings(game.GameConfig(training_spawn=True), settings["game"])
     if start is None:
         base = model.ModelConfig.for_arena(
@@ -152,7 +170,7 @@ def from_settings(
         )
         model_config = with_settings(base, settings["model"])
     else:
-        start_model = load_checkpoint(start, "cpu")["model_config"]
+        start_model = load_checkpoint(start_source(str(start))[0], "cpu")["model_config"]
         changes = {k: v for k, v in settings["model"].items() if k in START_MODEL_FIELDS}
         model_config = with_settings(start_model, changes)
     plan = {
@@ -162,6 +180,7 @@ def from_settings(
         "updates": learn.rl_updates if rl_updates is None else rl_updates,
         "seed": seed,
         "start": None if start is None else str(start),
+        "exploit": exploit,
     }
     return assemble(
         plan,

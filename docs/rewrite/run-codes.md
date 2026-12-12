@@ -76,6 +76,9 @@ Run from the repository root with `uv run --no-sync python -m lean.runcodes`:
     resolve --wandb DIR/wandb/run-*/run-ID.wandb --out CONFIG.json
     resolve --checkpoint DIR/checkpoints/rl_N.pt --commit HASH --out CONFIG.json
     resolve --settings FILE --stage rl --seed 2 --start BC.pt --rl-updates 96 --out CONFIG.json
+    #    An RL stage from an RL checkpoint's weights: --start RUN/rl.pt:ema; an exploit run
+    #    (lean.exploit) adds --exploit TARGET.pt:ema (its exploit settings and the target in meta).
+    resolve --settings FILE --stage rl --seed 2 --start RUN/rl.pt:ema --exploit RUN/rl.pt:ema ...
 
     # 2. What codes it would get (nothing written), then add the rows.
     lookup CONFIG.json [--bc B7A]
