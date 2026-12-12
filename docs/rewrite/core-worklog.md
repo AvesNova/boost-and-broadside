@@ -317,6 +317,45 @@ probe's layout on a GPU, the compile tripwire.
 - For the author: the arena, the value supports and the update's size in environment ticks
   do not change with the team size (`lean/learn/NOTES.md`).
 
+## 2026-12-12: horizon event heads (branch feat/horizon-event-heads)
+
+Done on a cloud box with 4 CPU cores and no GPU: every number below is the CPU's, eager.
+Not run anywhere: a GPU, the compiled graphs (the compile tripwire), several GPUs, a training
+run. Torch's own threads are slower than one thread on this box (the scripted agent's call
+1.25 s a tick on 4 threads, 0.047 s on 1), so everything ran with `OMP_NUM_THREADS=1`.
+
+- Options, all off by default (`lean/model/NOTES.md`, `lean/learn/NOTES.md`, "Horizon event
+  heads"): `ModelConfig.angle_column`, `enemy_action_head`, `horizon_fate`,
+  `horizon_incoming`, `horizon_shield`; `LearnConfig.enemy_action_coefficient` 0.02,
+  `fate_coefficient` 0.05, `horizon_incoming_coefficient` 0.05, `horizon_damage_coefficient`
+  0.05, `horizon_shield_coefficient` 0.02, all five PROVISIONAL (unmeasured). Off: the
+  parameters, state-dict keys, outputs, records, counts, loss and metric names are core's;
+  the default policy's weights and its sequence and step outputs are bitwise equal against
+  d6f2c8f on a fixed input, with and without longer horizons (the inference hash was
+  acknowledged with that, `lean/eval/VERSIONS.md`).
+- Measured (`docs/rewrite/sections/horizon-events/measure.py`, `events_*.json`; the scripted
+  agent against itself, the training game; 4v4 128 environments x 3,000 ticks in 23 minutes,
+  1v1 512 x 2,000, 16v16 32 x 2,000): the angle's and the shield's ranges at 1 to 64 ticks,
+  the fate and incoming class shares (4v4's are the base rates), the window damage's
+  ranges; the angle's and the shield's knees from the occupancy of the 4v4 rows; priors for
+  the angle, shield and damage supports (`make_priors.py`, 13 records added to
+  `lean/model/priors.json`).
+- The one-tick share of own living ships in an enemy's sight came out 0.709 at 4v4 here;
+  `SEEN_RATE` is 0.588 (2026-11-29, a 6,000-tick run). Not looked into and not changed.
+- Existing tests touched: three built the motion record by position (`test_model.py`,
+  `test_horizons.py`; they now have the angle and the shield, which the record gained);
+  `test_no_temporal.py` skips the optional outputs that are None; `test_priors.py` lists the
+  new damage records; `lean/runcodes/settings_map.json` has the ten new fields as "both"
+  (the registry's baseline in `states.json` is not extended: `python -m lean.runcodes
+  extend-baseline` before an arm with them is registered).
+- Checked: `pytest lean -m "not slow"` 945 passed, 7 skipped (16 minutes); `ruff format lean` and `ruff check lean`
+  clean; `python -m lean.train --smoke --device cpu` with the defaults, with every option on
+  at horizons (1, 4, 16, 32) through `--settings`, and with every option on in a packed run
+  (`row_per_size`, the cross token): BC then RL to the end, every new term finite on the
+  update lines.
+- Commits: bd9418e (the measurement), 8df3007 (the model), a5c648f (the learner), then the
+  notes and this entry.
+
 ## 2026-11-28: history moved from the package notes
 
 Moved out of `lean/*/NOTES.md` when the notes were cut to what is and what is open. What

@@ -1257,3 +1257,28 @@ docs/rewrite/sections/zone-13-progress.md and zone-13/tables.md.
 - Not changed: the league's placeholder personas (lean/learn/config.py) still set
   `fire_tolerance` about 1 (their own rows, so they keep the old tight window); the persona
   box for `fire_tolerance` (log, width 0.3) is now centred on 10.
+
+## Horizon event heads as options (PROPOSAL, not decided; branch `feat/horizon-event-heads`, 2026-12-12)
+
+- **What is offered**, each a `ModelConfig` switch that is off by default (with all off the
+  model, the store, the loss and the checkpoints are core's): the enemy's chosen action at
+  one tick (`enemy_action_head`); per longer next-state horizon a ship's fate, in sight / out
+  of sight / dead (`horizon_fate`), the hits in the window and their damage
+  (`horizon_incoming`) and the shield's change (`horizon_shield`); the angle of attack as one
+  more next-state column (`angle_column`). Details: lean/model/NOTES.md and
+  lean/learn/NOTES.md, "Horizon event heads".
+- **6.4(7) stands.** "No enemy-action head for now" is still the default. The branch builds
+  the head so that an arm can rate it; turning it on by default would be a new decision.
+- **For the author to decide**: whether to run the arm (the settings are in
+  lean/learn/NOTES.md), and the five coefficients, all PROVISIONAL (unmeasured; each copies
+  the default term it resembles: 0.02 for the enemy action and the shield, 0.05 for the fate,
+  the hits and the damage).
+- **Design choices made on the branch**, open to change: death and visibility as one
+  three-class head with separate logits for own and enemy rows; the window's hits in the
+  one-tick head's three classes (a window with any collision is a collision); the events
+  trained on every row observed at t whose window lies in one episode, the window's last
+  tick allowed to be the episode's last; the shield as its own head at the longer horizons,
+  not a next-state column; base rates and supports measured on the scripted agent, the class
+  shares 4v4's at every team size.
+- **Not measured**: any training run, the GPU, the compiled graphs (the compile tripwire was
+  not run), several GPUs.
