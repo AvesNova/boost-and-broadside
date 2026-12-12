@@ -8,6 +8,7 @@ from lean.eval.arms import (
     Collected,
     Rated,
     Run,
+    budget_text,
     collect_rated,
     derived_control,
     difference_words,
@@ -17,6 +18,7 @@ from lean.eval.arms import (
     report_pairs,
     seed_average,
 )
+from lean.eval.arms_metrics import RunMeasures
 from lean.eval.sd_elo import Pool
 from lean.eval.store import file_hash
 from lean.runcodes.codes import parse
@@ -180,3 +182,11 @@ def test_refresh_after_rating_skips_other_pools_and_never_raises(tmp_path, monke
 
 def test_collected_defaults_are_empty():
     assert Collected().rated == {} and Collected().invalid_agents == 0
+
+
+def test_budget_text_adds_agent_steps_when_the_log_has_them():
+    item = rated("B29DR29D", 25_165_824)
+    measures = {item.key: RunMeasures(agent_steps=805_306_368)}
+    assert budget_text([item], [], measures) == "RL 25.2M (805M agent steps)"
+    assert budget_text([item], [], {item.key: RunMeasures()}) == "RL 25.2M"
+    assert budget_text([item], []) == "RL 25.2M"

@@ -101,6 +101,8 @@ class Update:
     line: str
     segment: int
     detail: str = ""
+    agent_steps: int | None = None
+    agent_steps_per_second: float | None = None
 
 
 @dataclass
@@ -141,6 +143,8 @@ def read_training_log(path: Path) -> TrainingLog:
         match = UPDATE_LINE.match(line)
         if match:
             stage, index, steps = match.group(1), int(match.group(2)), int(match.group(3))
+            logged_agent_steps = number(field_value(line, "agent_steps"))
+            agent_steps = None if logged_agent_steps is None else int(logged_agent_steps)
             log.updates[stage, index] = Update(
                 stage,
                 index,
@@ -149,6 +153,8 @@ def read_training_log(path: Path) -> TrainingLog:
                 number(field_value(line, "peak_allocated_gib")),
                 line,
                 segment,
+                agent_steps=agent_steps,
+                agent_steps_per_second=number(field_value(line, "agent_steps_per_second")),
             )
             if log.segment_first_steps[segment] is None:
                 log.segment_first_steps[segment] = (stage, steps)
@@ -393,9 +399,10 @@ def health_of(updates: list[Update], limits: dict = HEALTH_LIMITS) -> Health | N
 
 @dataclass
 class Speed:
-    """A run's median RL steps per second on its main machine (the one most of the updates up
-    to the rated step ran on), the hours per 100M steps at that rate, the machines, power
-    profiles and peak memory."""
+    """A run's median RL environment steps per second on its main machine (the one most of the
+    updates up to the rated step ran on), the hours per 100M environment steps at that rate,
+    the same median in agent steps per second (None for logs without the field), the machines,
+    power profiles and peak memory."""
 
     median: float
     updates: int
@@ -403,10 +410,17 @@ class Speed:
     mixed: list[str]
     power_profiles: list[str]
     peak_gib: float | None
+    agent_median: float | None = None
 
     @property
     def hours_per_100m(self) -> float:
         return 1e8 / self.median / 3600
+
+    @property
+    def hours_per_1b_agent_steps(self) -> float | None:
+        if not self.agent_median:
+            return None
+        return 1e9 / self.agent_median / 3600
 
 
 def speed_of(
@@ -423,6 +437,9 @@ def speed_of(
         machines[machine.key] = machine
     main = max(by_machine, key=lambda key: len(by_machine[key]))
     peaks = [item.peak_gib for item in updates if item.peak_gib is not None]
+    agent_rates = [
+        item.agent_steps_per_second for item in by_machine[main] if item.agent_steps_per_second
+    ]
     return Speed(
         median=statistics.median(item.steps_per_second for item in by_machine[main]),
         updates=len(by_machine[main]),
@@ -430,6 +447,9 @@ def speed_of(
         mixed=sorted(machines[key].label for key in by_machine if key != main),
         power_profiles=sorted({machine.power_profile for machine in machines.values()}),
         peak_gib=max(peaks) if peaks else None,
+        agent_median=statistics.median(agent_rates)
+        if len(agent_rates) == len(by_machine[main])
+        else None,
     )
 
 
@@ -438,6 +458,7 @@ class RunMeasures:
     """Everything measured for one run at one rated step; None where it is not derivable."""
 
     log: Path | None = None
+    agent_steps: int | None = None  # RL agent steps at the rated step (None: old log)
     speed: Speed | None = None
     health: Health | None = None
     shared: list[str] | None = None
@@ -716,6 +737,7 @@ def measure_runs(
             updates = rl_updates(log, item.steps)
             measures.log = path
             measures.speed = speed_of(log, updates, starts, fixed)
+            measures.agent_steps = updates[-1].agent_steps if updates else None
             measures.health = health_of(updates)
         own = [entry for entry in intervals if entry.name == run.text]
         if measures.speed is not None and measures.speed.machine.key in ("laptop", "box"):

@@ -74,6 +74,9 @@ def test_segments_machines_and_a_resume_keeps_the_last_lines(tmp_path):
     assert speed.machine.key == "box" and speed.median == 8000
     assert speed.mixed == ["laptop (RTX 4070 Laptop GPU)"]
     assert speed.hours_per_100m == pytest.approx(1e8 / 8000 / 3600)
+    assert speed.agent_median == 64000
+    assert speed.hours_per_1b_agent_steps == pytest.approx(1e9 / 64000 / 3600)
+    assert updates[-1].agent_steps == 8 * 300
     assert speed.power_profiles == ["unknown"] and speed.peak_gib == 1.5
     assert not health_of(updates).suspect
 
@@ -223,3 +226,12 @@ def test_flops_are_measured_once_per_configuration(tmp_path):
     again = FlopsCache(tmp_path / "flops.json")
     assert again.get("key", measure) == json.loads(json.dumps(measured))
     assert len(calls) == 1
+
+
+def test_a_log_without_agent_fields_has_environment_speed_only(tmp_path):
+    line = "rl update 0 steps 100 steps_per_second 5000 peak_allocated_gib 1.0"
+    log = read_training_log(write_log(tmp_path / "train.log", [["model: x", line]]))
+    speed = speed_of(log, rl_updates(log, 100), [], None)
+    assert speed.median == 5000 and speed.agent_median is None
+    assert speed.hours_per_1b_agent_steps is None
+    assert rl_updates(log, 100)[-1].agent_steps is None

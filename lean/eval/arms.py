@@ -668,9 +668,17 @@ def rating_cell(rating: tuple[float, float] | None) -> str:
     return "" if rating is None else f"{rating[0]:.0f} ±{rating[1]:.0f}"
 
 
-def budget_text(items: list[Rated], runs: list[Run]) -> str:
-    """The RL steps rated and, for forks, the parent runs and the step they fork at."""
+def agent_steps_text(agent_steps: float) -> str:
+    return f"{agent_steps / 1e9:.1f}B" if agent_steps >= 1e9 else f"{agent_steps / 1e6:.0f}M"
+
+
+def budget_text(items: list[Rated], runs: list[Run], measures: dict | None = None) -> str:
+    """The RL environment steps rated (with the RL agent steps when the first run's log has
+    them) and, for forks, the parent runs and the step they fork at."""
     text = f"RL {steps_text(items[0].steps)}"
+    run = (measures or {}).get(items[0].key)
+    if run is not None and run.agent_steps:
+        text += f" ({agent_steps_text(run.agent_steps)} agent steps)"
     starts = [start_of(item.run, runs) for item in items]
     if starts[0] is not None:
         parents = "/".join(parent.text for parent, _ in starts if parent is not None)
@@ -712,23 +720,30 @@ def flops_text(value: float) -> str:
     return f"{value:.0f}"
 
 
-def side_speeds(items: list[Rated], measures: dict) -> dict[str, float]:
-    """Per machine (one word) the mean of the runs' median steps per second."""
+def side_speeds(items: list[Rated], measures: dict, agent: bool) -> dict[str, float]:
+    """Per machine (one word) the mean of the runs' median agent steps per second (`agent`)
+    or environment steps per second."""
     found: dict[str, list[float]] = defaultdict(list)
     for item in items:
         run = measures.get(item.key)
         machine = machine_short(run)
         if machine is not None:
-            found[machine].append(run.speed.median)
+            found[machine].append(run.speed.agent_median if agent else run.speed.median)
     return {machine: sum(values) / len(values) for machine, values in found.items()}
 
 
 def speed_cell(configuration: Configuration, measures: dict) -> str:
-    """Arm against control, steps per second (median over the RL updates, mean over seeds),
-    with the machine; the ratio when both ran on the same single machine; "shared" when a
-    run overlapped another GPU job."""
-    arm = side_speeds([pair.arm for pair in configuration.pairs], measures)
-    control = side_speeds([pair.control for pair in configuration.pairs], measures)
+    """Arm against control, agent steps per second (median over the RL updates, mean over
+    seeds; environment steps per second, marked "env", when a log lacks agent steps), with
+    the machine; the ratio when both ran on the same single machine; "shared" when a run
+    overlapped another GPU job."""
+    items = [pair.arm for pair in configuration.pairs] + [
+        pair.control for pair in configuration.pairs
+    ]
+    logged = [measures.get(item.key) for item in items]
+    agent = all(run is None or run.speed is None or run.speed.agent_median for run in logged)
+    arm = side_speeds([pair.arm for pair in configuration.pairs], measures, agent)
+    control = side_speeds([pair.control for pair in configuration.pairs], measures, agent)
     if not arm and not control:
         return "no log"
 
@@ -743,12 +758,19 @@ def speed_cell(configuration: Configuration, measures: dict) -> str:
         )
     else:
         text = f"{side(arm) or 'no log'} vs {side(control) or 'no log'}"
-    items = [pair.arm for pair in configuration.pairs] + [
-        pair.control for pair in configuration.pairs
-    ]
+    if not agent:
+        text += " env"
     if any((run := measures.get(item.key)) and run.shared for item in items):
         text += " shared"
     return text
+
+
+def baseline_speed(run: RunMeasures, machine: str) -> str:
+    """A run's median agent steps per second (environment steps per second, marked "env",
+    for a log without agent steps) with its machine."""
+    if run.speed.agent_median:
+        return f"{thousands(run.speed.agent_median)} {machine}"
+    return f"{thousands(run.speed.median)} {machine} env"
 
 
 def flops_cell(configuration: Configuration, measures: dict) -> str:
@@ -813,9 +835,19 @@ def run_row(role: str, item: Rated, measures: dict) -> list[str]:
         speed_parts = ["no log", "", "", "", ""]
     else:
         machine = speed.machine.label + (f" (also {', '.join(speed.mixed)})" if speed.mixed else "")
+        rate = (
+            f"{speed.agent_median:,.0f} agent ({speed.median:,.0f} env)"
+            if speed.agent_median
+            else f"{speed.median:,.0f} env"
+        )
+        hours = (
+            f"{speed.hours_per_1b_agent_steps:.2f} (agent), {speed.hours_per_100m:.2f} (env, 100M)"
+            if speed.agent_median
+            else f"{speed.hours_per_100m:.2f} (env, 100M)"
+        )
         speed_parts = [
-            f"{speed.median:,.0f} on {machine}",
-            f"{speed.hours_per_100m:.2f}",
+            f"{rate} on {machine}",
+            hours,
             "" if speed.peak_gib is None else f"{speed.peak_gib:.2f}",
             "/".join(speed.power_profiles),
         ]
@@ -840,7 +872,8 @@ def run_row(role: str, item: Rated, measures: dict) -> list[str]:
 
 
 RUN_TABLE_HEADER = (
-    "| Run | Steps/s (median, machine) | Hours per 100M | Peak GiB | Power profile | Shared | "
+    "| Run | Steps/s (median, machine) | Hours per 1B agent steps (100M env) | Peak GiB | "
+    "Power profile | Shared | "
     "Health | Parameters | FLOPs per agent step | Training FLOPs | Note | 1v1 | 4v4 | 16v16 | "
     "64v64 |"
 )
@@ -909,12 +942,15 @@ def render(results: Results) -> str:
         "- Pairs come from the arm tests' reports (`data/ratings/*/report.json`) or, for runs "
         "rated before those, are derived: the rated run with the same seeds and step, an "
         "earlier state and the fewest settings different. Changes are the arm's settings "
-        "against that control (budget settings aside; the budget column has the steps rated "
-        "and the fork start).",
+        "against that control (budget settings aside; the budget column has the steps rated, "
+        "environment and agent, and the fork start).",
         "- Seeds are run-code letters (A is seed 0); B→C is BC seed B, RL seed C.",
-        "- Speed: each run's median environment steps per second over its RL updates up to the "
-        "rated step (train.log; the median ignores compile warm-up and slow updates), the mean "
-        "over seeds, arm vs control, with the machine; the ratio when both ran on one machine. "
+        "- Speed: each run's median agent steps per second (`agent_steps_per_second` in "
+        "train.log; a game with more ships per side costs more agent steps per environment step, "
+        "so agent steps compare runs at different game sizes) over its RL updates up to the "
+        "rated step (the median ignores compile warm-up and slow updates), the mean "
+        'over seeds, arm vs control, with the machine ("env": a log without agent steps, '
+        "environment steps per second); the ratio when both ran on one machine. "
         "**Speeds compare only within one machine**: the laptop (RTX 4070 Laptop GPU), the "
         "rented box (2x RTX 5070, one run per GPU, two runs at once sharing its CPU), the rented "
         '4-GPU server (RTX 5060 Ti). "shared": a run overlapped another GPU job on its GPU '
@@ -930,7 +966,7 @@ def render(results: Results) -> str:
         "kl_first above 1e-3, outcome explained variance below 0.9 or entropy outside 0.1 to "
         "2.5 (healthy runs: kl_first 5e-5 to 1.6e-4, EV 0.96 to 0.99, entropy 0.5 to 1.2).",
         "- Below the table, a short section per configuration: per seed verdicts, open jobs "
-        "and per run the speed, hours per 100M steps, peak GPU memory, power profile (recorded "
+        "and per run the speed, hours per 1B agent steps, peak GPU memory, power profile (recorded "
         "since the trainer writes machine.json; earlier runs unknown), shared GPU, health, "
         "parameters and FLOPs, and the absolute standing per size: Elo of the averaged weights "
         "± error, its rank in that size's leaderboard (#rank/rated members) and the win rate "
@@ -952,7 +988,8 @@ def render(results: Results) -> str:
         "## Configurations against their controls",
         "",
         "| # | Arm runs | Control runs | Configuration | Change against the control | Budget | "
-        "Seeds | 1v1 | 4v4 | 16v16 | 64v64 | Verdict | Speed (steps/s) | FLOPs per agent step |",
+        "Seeds | 1v1 | 4v4 | 16v16 | 64v64 | Verdict | Speed (agent steps/s) | "
+        "FLOPs per agent step |",
         "|" + "---|" * 14,
     ]
     sections: list[str] = []
@@ -963,9 +1000,11 @@ def render(results: Results) -> str:
         settings_arm = stage_settings(registry, arm.run.code)
         settings_control = stage_settings(registry, control.run.code)
         change = "; ".join(difference_words(settings_arm, settings_control)) or "none"
-        budget = budget_text([pair.arm for pair in pairs], runs)
+        budget = budget_text([pair.arm for pair in pairs], runs, results.measures)
         if control.steps != arm.steps or start_of(control.run, runs) is not None:
-            budget += f"; control {budget_text([pair.control for pair in pairs], runs)}"
+            budget += (
+                f"; control {budget_text([pair.control for pair in pairs], runs, results.measures)}"
+            )
         measures = results.measures
         row = [
             str(number),
@@ -993,9 +1032,10 @@ def render(results: Results) -> str:
         "## Per configuration",
         "",
         "Numbered as in the table above. Steps/s is the run's median over its RL updates up to "
-        "the rated step; hours per 100M environment steps at that rate. A standing cell is Elo "
-        "± error, #rank/rated members at that size, and the win rate against the scripted "
-        "yardstick.",
+        "the rated step, in agent steps and environment steps; hours per 1B agent steps at "
+        "that rate (per 100M environment steps for a log without agent steps). A standing "
+        "cell is Elo ± error, #rank/rated members at that size, and the win rate against the "
+        "scripted yardstick.",
         "",
         *sections,
         "## Rated runs without a control",
@@ -1003,7 +1043,7 @@ def render(results: Results) -> str:
         "Rated in the pool but neither arm nor control of a pair: baselines, the first run of a "
         "seed, repeats, extensions. Elo of the averaged weights (the yardstick at 1000).",
         "",
-        "| Run | Configuration | Budget | 1v1 | 4v4 | 16v16 | 64v64 | Steps/s | Health | "
+        "| Run | Configuration | Budget | 1v1 | 4v4 | 16v16 | 64v64 | Agent steps/s | Health | "
         "Manifest status |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -1014,9 +1054,9 @@ def render(results: Results) -> str:
         row = [
             item.run.text,
             f"`{configuration_name(registry, item.run.code)}`",
-            budget_text([item], runs),
+            budget_text([item], runs, results.measures),
             *(rating_cell(rating.get(size)) for size in SIZES),
-            "no log" if machine is None else f"{thousands(run.speed.median)} {machine}",
+            "no log" if machine is None else baseline_speed(run, machine),
             health_text(run),
             item.run.status,
         ]
