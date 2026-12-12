@@ -188,7 +188,7 @@ def test_an_update_trains_and_measures_every_horizon():
     config, _, policy, rollout, generator, _ = collected(learning_rate=1e-3)
     optimiser = make_optimiser(config, policy)
     names = [column.name for column in policy.config.next_state_head_columns]
-    assert names[:5] == [column.name for column in policy.config.next_state_columns]
+    assert names[:5] == [column.name for column in policy.config.motion_columns]
     assert names[5] == f"{names[0]}_{HORIZONS[1]}" and names[-5] == f"{names[0]}_{HORIZONS[2]}"
     history = [
         update(
@@ -283,7 +283,7 @@ def test_the_heading_change_wraps_at_long_horizons():
     """A ship turning at a constant rate the turn against constant turn is 0 even when the
     turn passes pi; a turn of pi + 0.1 against none reads as -(pi - 0.1)."""
     config = model.ModelConfig()
-    names = [column.name for column in config.next_state_columns]
+    names = [column.name for column in config.motion_columns]
     heading = names.index("heading")
     seconds, rate = 2.0, 2.0  # 4 rad turned: past pi
 

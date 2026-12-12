@@ -502,8 +502,9 @@ Six more auxiliary targets, five `ModelConfig` switches, all False. Off, the pol
 same parameters, state-dict keys and outputs as core's (bitwise equal against core d6f2c8f on
 a fixed input, default and with horizons (1, 4, 16, 32); `tests/test_optional_heads.py`), and
 a checkpoint pickled before the fields existed reads them as off. None has been in a
-training run or on a GPU; the coefficients are unmeasured (lean/learn/NOTES.md "Horizon event
-heads"). The per-horizon targets are for the horizons of `next_state_horizons` beyond one
+training run or on a GPU. The heads that predict future state are columns of the next-state
+term and share its weight; only the enemy's action has a coefficient, unmeasured
+(lean/learn/NOTES.md "Horizon event heads"). The per-horizon targets are for the horizons of `next_state_horizons` beyond one
 tick; a `horizon_*` switch without such a horizon is refused when the policy is built.
 
 | Switch | Head | Outputs | Rows | Parameters at (1, 4, 16, 32) |
@@ -587,9 +588,15 @@ ticks, 95.0% at 16, 86.0% at 64. Knee 8 at every horizon (a bullet's scale does 
 with the horizon; measured against linear and knee 1 on the rows that changed, the comment
 at `SHIELD_COLUMN`).
 
-**6, the angle of attack (`angle_column`).** The wrapped change of `State.angle`, appended
-to `next_state_columns` (so present at every horizon, in the next-state term and under its
-coefficients, with the others' rows). Knee 4.7e-3 rad, the median |change| at one tick
+**6, the angle of attack (`angle_column`).** The wrapped change of `State.angle`, one more
+motion column at every horizon, in the next-state term and under its coefficients, with the
+others' rows. The switch does not touch the `next_state_columns` field: the head's columns
+are `ModelConfig.motion_columns`, the field as given and then `ANGLE_COLUMN` when the
+switch is on, and every reader (`next_state_size`, `next_state_head_columns`, the record's
+sizes, `next_state_change`, the priors, the diagnostics) goes through it. So
+`replace(config, angle_column=False)` drops the column, a saved config says what was set,
+and a config is the same model after replace, pickle or the run config's JSON. Listing the
+angle in the field and setting the switch is refused. Knee 4.7e-3 rad, the median |change| at one tick
 (measured occupancy at `ANGLE_COLUMN`), scaled with the range at the longer horizons as the
 other columns'.
 
@@ -604,13 +611,15 @@ training game, CPU, 2026-12-12; 4v4 128 environments x 3,000 ticks, 1v1 512 x 2,
 | shield (points) | 8.8 (anchor only) | 18 | 31 | 44 | 58 | 70 | 82 |
 
 **5, the enemy's action (`enemy_action_head`).** The 42-way joint action each visible living
-enemy chose on tick t: the true `pending` of the state after the step, which the next tick
-applies (the one-tick action delay), recorded as one more column of the step's record
+enemy chooses ("locks in") on tick t: the same moment and the same thing the policy head
+chooses for the seat's own ships. It is the true `pending` of the state after the step,
+which the next tick applies (the one-tick action delay), recorded as one more column of the step's record
 (`next_state_target`, `enemy_action_targets`). One tick only. The seat never observes an
 enemy's pending action (`Obs.pending` is `NO_PENDING` on enemy rows), so the label is not in
 the input. The bias starts at 0 (uniform, ln 42 = 3.74 nats: the baseline measure); no
 marginal was measured, because the enemy is the league's mix and not the scripted agent
-alone. core-decisions.md 6.4(7) reads "No enemy-action head for now": that decision stands
+alone. It is not a prediction of future state, so its term is outside the next-state
+budget, with its own `enemy_action_coefficient`. core-decisions.md 6.4(7) reads "No enemy-action head for now": that decision stands
 as the default; this branch offers the head as an option for an arm.
 
 **Priors.** `priors.json` has a record for the angle column (one tick; its longer horizons

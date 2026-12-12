@@ -457,8 +457,9 @@ class ModelConfig:
     rotary_finest to the coarsest rotary period. With rotate_values the attended values
     arrive in the query's body frame.
     next_state_columns: the next-state head's columns (NextStateColumn, next_state_target's
-    names), each a categorical over `next_state_bins` bins; next_state_sigma: the HL-Gauss
-    targets' standard deviation in bin widths (the geometry and damage columns' too).
+    names; with angle_column the head has one more, `motion_columns`), each a categorical
+    over `next_state_bins` bins; next_state_sigma: the HL-Gauss targets' standard deviation
+    in bin widths (the geometry and damage columns' too).
     next_state_horizons: how many ticks ahead the next-state head predicts, rising; the head
     has every column once per horizon (`next_state_head_columns`: NextStateColumn.at), the
     change from the tick's state to the state that many ticks later. (1,) (the default): the
@@ -510,8 +511,9 @@ class ModelConfig:
     observation.
     The optional targets (lean/model/NOTES.md "Horizon event heads"; each off by default,
     and off the policy has no parameter, output or record column of it):
-    angle_column: next_state_columns also holds ANGLE_COLUMN (appended when the config is
-    made), the angle of attack's change, at every horizon.
+    angle_column: the motion columns (`motion_columns`) are next_state_columns and then
+    ANGLE_COLUMN, the angle of attack's change, at every horizon; the next_state_columns
+    field is not changed by it.
     enemy_action_head: a 42-way categorical on every ship token, trained on the enemies the
     seat sees: the joint action that enemy chose on the tick (the pending action of the state
     after the step); one more column in next_state_target's record.
@@ -590,12 +592,14 @@ class ModelConfig:
     horizon_shield: bool = False
 
     def __post_init__(self) -> None:
-        """angle_column: ANGLE_COLUMN joins next_state_columns (once; the field then lists
-        it, so a config made from this one with angle_column off must also be given the
-        columns without it)."""
+        """Refuses angle_column with a next_state_columns that already has a column of
+        ANGLE_COLUMN's name (the switch adds it: motion_columns)."""
         names = [column.name for column in self.next_state_columns]
-        if self.angle_column and ANGLE_COLUMN.name not in names:
-            self.next_state_columns = self.next_state_columns + (ANGLE_COLUMN,)
+        if self.angle_column and ANGLE_COLUMN.name in names:
+            raise ValueError(
+                f"angle_column adds the {ANGLE_COLUMN.name!r} column: next_state_columns "
+                "must not list it too"
+            )
 
     def __setstate__(self, state: dict) -> None:
         """A pickled config (a checkpoint's model_config): the fields it lacks take
@@ -681,9 +685,15 @@ class ModelConfig:
         return len(self.value_level_names)
 
     @property
+    def motion_columns(self) -> tuple[NextStateColumn, ...]:
+        """The next-state head's columns at one horizon, the ones every reader uses: the
+        next_state_columns field as given, then ANGLE_COLUMN with angle_column."""
+        return self.next_state_columns + ((ANGLE_COLUMN,) if self.angle_column else ())
+
+    @property
     def next_state_size(self) -> int:
-        """NEXT_STATE in the contract: the next-state head's columns."""
-        return len(self.next_state_columns)
+        """NEXT_STATE in the contract: the next-state head's columns (motion_columns)."""
+        return len(self.motion_columns)
 
     @property
     def longer_horizons(self) -> tuple[int, ...]:
@@ -692,12 +702,12 @@ class ModelConfig:
 
     @property
     def next_state_head_columns(self) -> tuple[NextStateColumn, ...]:
-        """The next-state head's columns: next_state_columns at each horizon, horizon by
+        """The next-state head's columns: motion_columns at each horizon, horizon by
         horizon."""
         return tuple(
             column.at(horizon)
             for horizon in self.next_state_horizons
-            for column in self.next_state_columns
+            for column in self.motion_columns
         )
 
     @property
@@ -705,7 +715,7 @@ class ModelConfig:
         """next_state_target's columns: the next-state columns one tick ahead,
         INCOMING_COLUMNS, then the seen head's label, then (enemy_action_head) the joint
         action the ship chose on the tick."""
-        return len(self.next_state_columns) + len(INCOMING_COLUMNS) + 1 + self.enemy_action_head
+        return self.next_state_size + len(INCOMING_COLUMNS) + 1 + self.enemy_action_head
 
     @property
     def horizon_events(self) -> bool:
@@ -723,9 +733,7 @@ class ModelConfig:
     @property
     def horizon_extra_start(self) -> int:
         """The learner's record's first column after the longer horizons' next-state columns."""
-        return self.next_state_step_record_size + len(self.next_state_columns) * len(
-            self.longer_horizons
-        )
+        return self.next_state_step_record_size + self.next_state_size * len(self.longer_horizons)
 
     @property
     def next_state_record_size(self) -> int:
@@ -783,7 +791,7 @@ def next_state_target(
 
     `state` and `next_state` are consecutive lean.contract.State objects, `step_out` the
     StepOut of the step between them, `tick_length` the game's tick in seconds. Columns, by
-    name (config.next_state_columns picks and orders them):
+    name (config.motion_columns picks and orders them):
     along, across: the move against dead reckoning (the move minus the world velocity times
     the tick), in the ship's frame at the tick's start (along the nose, then to its left).
     heading: the heading's change against constant turn (minus the nose rate times the tick).
@@ -870,7 +878,7 @@ def next_state_change(config: ModelConfig, before: Tensor, after: Tensor, second
     later (next_state_target's columns: one tick apart there, a horizon's ticks apart for the
     longer horizons; motion_changes)."""
     columns = motion_changes(before, after, seconds)
-    return torch.stack([columns[column.name] for column in config.next_state_columns], -1)
+    return torch.stack([columns[column.name] for column in config.motion_columns], -1)
 
 
 def next_state_knees(config: ModelConfig, device=None) -> Tensor:
@@ -1397,7 +1405,7 @@ class Policy(nn.Module):
             size = config.next_state_size
             for index, column in enumerate(config.next_state_head_columns):
                 prior = None
-                for candidate in (column, config.next_state_columns[index % size]):
+                for candidate in (column, config.motion_columns[index % size]):
                     prior = log_prior(
                         f"next_state/{candidate.name}",
                         config.next_state_bins,

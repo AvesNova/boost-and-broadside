@@ -494,7 +494,7 @@ def next_state_errors(
     baseline = masked_mean_vector(target.abs(), valid, count)
     out = {}
     names = config.next_state_head_columns[columns]
-    for index, column in enumerate(config.next_state_columns):
+    for index, column in enumerate(config.motion_columns):
         unit, scale = NEXT_STATE_UNITS.get(column.name, ("", 1.0))
         suffix = f"{names[index].name}_{unit}" if unit else names[index].name
         out[f"heads/next_state/error/{suffix}"] = error[index] * scale

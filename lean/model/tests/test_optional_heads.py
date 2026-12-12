@@ -77,7 +77,7 @@ def test_every_option_is_off_by_default_and_then_there_is_nothing_of_it():
     size = len(config.next_state_columns)
     assert config.next_state_step_record_size == size + len(INCOMING_COLUMNS) + 1
     assert config.next_state_record_size == config.next_state_step_record_size
-    assert ANGLE_COLUMN not in config.next_state_columns
+    assert config.motion_columns == config.next_state_columns
     policy = policy_of(config)
     assert policy.optional_heads is None
     assert not any(name.startswith("optional_heads") for name in policy.state_dict())
@@ -144,7 +144,7 @@ def test_each_option_adds_its_own_heads_and_columns():
             assert (getattr(outputs, name) is not None) == (name in heads), name
     full = config_with(*OPTIONS)
     assert [name for name, _ in full.optional_heads] == list(OPTIONAL_HEADS)
-    assert full.next_state_size == size + 1 and full.next_state_columns[-1] is ANGLE_COLUMN
+    assert full.next_state_size == size + 1 and full.motion_columns[-1] is ANGLE_COLUMN
     outputs = sequence_of(policy_of(full), ticks=3, envs=2, slots=6)
     lead = (3, 2, 6)
     assert outputs.next_state.shape == lead + (len(HORIZONS) * (size + 1), full.next_state_bins)
@@ -259,9 +259,54 @@ def test_the_angle_change_wraps_and_the_shield_change_is_plain():
     assert [names[index * size + size - 1] for index in range(1, len(HORIZONS))] == [
         ANGLE_COLUMN.at(horizon).name for horizon in HORIZONS[1:]
     ]
-    # Made from a config that has it, the columns are not doubled.
-    again = dataclasses.replace(config, next_state_horizons=(1,))
-    assert again.next_state_columns == config.next_state_columns
+
+
+def test_the_angle_switch_derives_the_column_and_leaves_the_field_alone():
+    """Catches the switch written into the next_state_columns field (a config made from an
+    angle config with the switch off would keep the column, and a saved config would not
+    say what was set): the field is as given whatever the switch, the motion columns follow
+    the switch both ways, and a config that went through replace, pickle or the run
+    config's JSON is the same model."""
+    import json
+    import pickle
+
+    from lean.train import with_settings
+
+    plain = ModelConfig(next_state_horizons=HORIZONS)
+    base = plain.next_state_columns
+    assert plain.motion_columns == base
+    on = dataclasses.replace(plain, angle_column=True)
+    assert on.next_state_columns == base  # the field is unchanged by the switch
+    assert on.motion_columns == base + (ANGLE_COLUMN,)
+    assert on.next_state_size == plain.next_state_size + 1
+    assert on.next_state_step_record_size == plain.next_state_step_record_size + 1
+    longer = len(on.longer_horizons)
+    assert on.next_state_record_size == plain.next_state_record_size + 1 + longer
+    assert len(on.next_state_head_columns) == len(plain.next_state_head_columns) + len(HORIZONS)
+    off = dataclasses.replace(on, angle_column=False)
+    assert off == plain and off.motion_columns == base
+    assert off.next_state_head_columns == plain.next_state_head_columns
+    # Other fields replaced: the column is there once.
+    again = dataclasses.replace(on, next_state_horizons=(1,))
+    assert again.motion_columns == on.motion_columns
+    # Pickle (a checkpoint's model_config) and the run config's JSON (the scalar settings).
+    assert pickle.loads(pickle.dumps(on)) == on
+    assert pickle.loads(pickle.dumps(on)).motion_columns == on.motion_columns
+    saved = json.loads(json.dumps(dataclasses.asdict(on)))
+    assert len(saved["next_state_columns"]) == len(base) and saved["angle_column"] is True
+    settings = {"next_state_horizons": saved["next_state_horizons"], "angle_column": True}
+    assert with_settings(ModelConfig(), settings) == on
+    assert with_settings(on, {"angle_column": False}) == plain
+    # A config pickled on this branch's first version held the column in the field: listing
+    # it there and setting the switch is refused, not doubled.
+    with pytest.raises(ValueError, match="angle_column"):
+        ModelConfig(next_state_columns=base + (ANGLE_COLUMN,), angle_column=True)
+    # The policies follow: the head's width, and the same weights elsewhere.
+    for config, other in ((on, off), (off, on)):
+        policy = Policy(config)
+        head = policy.auxiliary_heads.lasts[0]
+        assert head.out_features == len(config.next_state_head_columns) * config.next_state_bins
+        assert head.out_features != len(other.next_state_head_columns) * other.next_state_bins
 
 
 def test_measured_ranges_and_shares_are_read_at_their_horizons_and_interpolated_between():
@@ -365,7 +410,7 @@ def test_a_config_pickled_before_the_options_reads_them_as_off():
     old = ModelConfig.__new__(ModelConfig)
     old.__setstate__(state)
     assert not any(getattr(old, option) for option in OPTIONS)
-    assert old.optional_heads == () and old.next_state_columns == config.next_state_columns
+    assert old.optional_heads == () and old.motion_columns == config.next_state_columns
     assert old.next_state_record_size == config.next_state_record_size
 
 
@@ -377,7 +422,7 @@ def test_every_optional_support_at_a_measured_horizon_has_a_recorded_prior():
     measured ones has none and starts uniform."""
     config = config_with(*OPTIONS, horizons=(1, *SPREAD_HORIZONS))
     bins = config.next_state_bins
-    angle = config.next_state_columns[-1]
+    angle = config.motion_columns[-1]
     assert angle.name == "angle"
     assert log_prior("next_state/angle", bins, angle.low, angle.high, angle.knee) is not None
     policy = Policy(config)

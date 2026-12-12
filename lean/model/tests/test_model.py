@@ -995,7 +995,7 @@ def test_heads_start_small_with_the_measured_priors():
     next_bias = policy.auxiliary_heads.lasts[0].bias.view(
         config.next_state_size, config.next_state_bins
     )
-    for index, column in enumerate(config.next_state_columns):
+    for index, column in enumerate(config.motion_columns):
         prior = log_prior(
             f"next_state/{column.name}",
             config.next_state_bins,
@@ -1131,7 +1131,7 @@ def test_next_state_targets_per_column_on_a_hand_made_pair():
     """Catches a wrong frame, extrapolation or bin space in any column: the targets equal the
     hand-made pair's residuals and land in the bins worked out by hand."""
     config = ModelConfig()
-    names = [column.name for column in config.next_state_columns]
+    names = [column.name for column in config.motion_columns]
     assert names == ["along", "across", "heading", "speed", "energy"]
     record = next_state_target(config, *hand_made_pair(), torch.tensor([[True, False]]))[0]
     # The record: the five columns, the bullet and collision damage taken, the seen label.
@@ -1185,9 +1185,9 @@ def test_incoming_targets_class_and_damage_from_the_record():
 def test_one_tick_is_the_default_horizon_and_its_columns_are_the_heads():
     config = ModelConfig()
     assert config.next_state_horizons == (1,) and config.longer_horizons == ()
-    assert config.next_state_head_columns == config.next_state_columns
+    assert config.next_state_head_columns == config.motion_columns
     assert config.next_state_record_size == config.next_state_step_record_size
-    assert all(column.at(1) is column for column in config.next_state_columns)
+    assert all(column.at(1) is column for column in config.motion_columns)
 
 
 def test_a_column_at_a_longer_horizon_has_its_measured_range_and_the_same_shape():
@@ -1195,7 +1195,7 @@ def test_a_column_at_a_longer_horizon_has_its_measured_range_and_the_same_shape(
     factor (the bins keep their layout relative to the range); between two measured horizons
     the range is their log-log interpolation; the ranges rise with the horizon; a horizon
     past the last measured one is refused."""
-    for column in ModelConfig().next_state_columns:
+    for column in ModelConfig().motion_columns:
         assert column.spread and column.spread[0][0] > 1
         horizons = [horizon for horizon, _ in column.spread]
         assert horizons == sorted(horizons)
@@ -1227,7 +1227,7 @@ def test_the_next_state_head_has_every_column_at_every_horizon():
     columns = config.next_state_head_columns
     assert len(columns) == len(horizons) * size
     assert [column.name for column in columns[:size]] == [
-        column.name for column in config.next_state_columns
+        column.name for column in config.motion_columns
     ]
     assert columns[size].name == f"{columns[0].name}_{horizons[1]}"
     assert config.longer_horizons == horizons[1:]
@@ -1270,7 +1270,7 @@ def test_the_change_over_a_horizon_is_against_dead_reckoning_over_its_seconds():
     """A ship that keeps its velocity and turn rate for `seconds` has no change in any
     column; a displacement beyond that reads in the ship's frame at the start."""
     config = ModelConfig()
-    names = [column.name for column in config.next_state_columns]
+    names = [column.name for column in config.motion_columns]
     seconds, heading, rate = 0.8, 0.6, 0.25
     velocity = torch.tensor([120.0, -40.0])
     start = torch.tensor([500.0, -300.0])
@@ -1332,7 +1332,7 @@ def all_supports():
     from lean.learn import LearnConfig, value_centres, value_knees
 
     config, learn = ModelConfig(), LearnConfig()
-    columns = config.next_state_columns
+    columns = config.motion_columns
     low = torch.tensor([*learn.per_level(learn.value_low)] + [c.low for c in columns])
     high = torch.tensor([*learn.per_level(learn.value_high)] + [c.high for c in columns])
     knee = torch.cat([value_knees(learn), next_state_knees(config)])
