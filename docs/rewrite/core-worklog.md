@@ -327,8 +327,7 @@ run. Torch's own threads are slower than one thread on this box (the scripted ag
 - Options, all off by default (`lean/model/NOTES.md`, `lean/learn/NOTES.md`, "Horizon event
   heads"): `ModelConfig.angle_column`, `enemy_action_head`, `horizon_fate`,
   `horizon_incoming`, `horizon_shield`; `LearnConfig.enemy_action_coefficient` 0.02,
-  `fate_coefficient` 0.05, `horizon_incoming_coefficient` 0.05, `horizon_damage_coefficient`
-  0.05, `horizon_shield_coefficient` 0.02, all five PROVISIONAL (unmeasured). Off: the
+  PROVISIONAL (unmeasured), the only weight added (the follow-up below). Off: the
   parameters, state-dict keys, outputs, records, counts, loss and metric names are core's;
   the default policy's weights and its sequence and step outputs are bitwise equal against
   d6f2c8f on a fixed input, with and without longer horizons (the inference hash was
@@ -345,16 +344,33 @@ run. Torch's own threads are slower than one thread on this box (the scripted ag
 - Existing tests touched: three built the motion record by position (`test_model.py`,
   `test_horizons.py`; they now have the angle and the shield, which the record gained);
   `test_no_temporal.py` skips the optional outputs that are None; `test_priors.py` lists the
-  new damage records; `lean/runcodes/settings_map.json` has the ten new fields as "both"
+  new damage records; `lean/runcodes/settings_map.json` has the six new fields as "both"
   (the registry's baseline in `states.json` is not extended: `python -m lean.runcodes
   extend-baseline` before an arm with them is registered).
-- Checked: `pytest lean -m "not slow"` 945 passed, 7 skipped (16 minutes); `ruff format lean` and `ruff check lean`
+- Checked: `pytest lean -m "not slow"` 945 passed, 7 skipped (16 minutes); `ruff format
+  lean` and `ruff check lean`
   clean; `python -m lean.train --smoke --device cpu` with the defaults, with every option on
   at horizons (1, 4, 16, 32) through `--settings`, and with every option on in a packed run
   (`row_per_size`, the cross token): BC then RL to the end, every new term finite on the
   update lines.
 - Commits: bd9418e (the measurement), 8df3007 (the model), a5c648f (the learner), then the
   notes and this entry.
+- Follow-up the same day (owner's decisions, relayed): (1) the angle column is derived, not
+  written into the config: `ModelConfig.motion_columns` is the `next_state_columns` field as
+  given and then the angle when `angle_column` is on; the `__post_init__` that appended it
+  is gone, so `replace(angle_column=False)` drops the column and replace, pickle and the run
+  config's JSON give the same model both ways. (2) The four horizon heads have no weights
+  of their own: each longer horizon's next-state term is the mean nats over its motion
+  columns and the heads' columns that are on, at the horizon's existing weight
+  (`lean/learn/NOTES.md` has the formula); `fate_coefficient`,
+  `horizon_incoming_coefficient`, `horizon_damage_coefficient` and
+  `horizon_shield_coefficient` are deleted, and `enemy_action_coefficient` (0.02) is the only
+  PROVISIONAL weight left. The parts are `next_state_<name>_<h>`. The one-tick hit, incoming,
+  damage and seen terms were not moved (an open question in core-decisions.md). Checked:
+  options off, the weights, the outputs, the loss, every measure and part, the gradients
+  and the rollout's record bitwise equal against d6f2c8f, with and without longer horizons;
+  `pytest lean -m "not slow"` 947 passed, 7 skipped (22 minutes); ruff clean; the three smoke
+  runs again (defaults; everything on; everything on, packed). Commits 1f1b7fb, 83f9a79.
 
 ## 2026-11-28: history moved from the package notes
 

@@ -1269,16 +1269,31 @@ docs/rewrite/sections/zone-13-progress.md and zone-13/tables.md.
   lean/learn/NOTES.md, "Horizon event heads".
 - **6.4(7) stands.** "No enemy-action head for now" is still the default. The branch builds
   the head so that an arm can rate it; turning it on by default would be a new decision.
+- **The weights** (owner, 2026-12-12): everything that predicts future state lives inside
+  the next-state budget. Each longer horizon's term is the mean nats over its columns, the
+  motion columns and one each for the shield, the fate, the window's incoming class and the
+  window's damage, whichever are on, at the horizon's existing weight
+  (`next_state_horizon_coefficient` split evenly over the longer horizons). Turning a head
+  on redistributes weight inside the horizon and the total next-state weight is unchanged,
+  as with the angle column. There is no `fate_coefficient`, `horizon_incoming_coefficient`,
+  `horizon_damage_coefficient` or `horizon_shield_coefficient`.
+- **The enemy's action** is the action the enemy chooses ("locks in") on tick t, the same
+  moment and thing our own policy head chooses for our ships. It is not future state: its
+  term stays outside the next-state budget with `enemy_action_coefficient` 0.02, the only
+  PROVISIONAL (unmeasured) weight of the branch.
+- **Open question for the author**: by the same principle the one-tick hit, incoming-hit,
+  damage and seen terms (`hit_coefficient`, `incoming_coefficient`, `damage_coefficient`,
+  `seen_coefficient`) would belong in the one-tick next-state budget. They were not moved
+  and no default changed.
 - **For the author to decide**: whether to run the arm (the settings are in
-  lean/learn/NOTES.md), and the five coefficients, all PROVISIONAL (unmeasured; each copies
-  the default term it resembles: 0.02 for the enemy action and the shield, 0.05 for the fate,
-  the hits and the damage).
+  lean/learn/NOTES.md), and `enemy_action_coefficient`.
 - **Design choices made on the branch**, open to change: death and visibility as one
   three-class head with separate logits for own and enemy rows; the window's hits in the
   one-tick head's three classes (a window with any collision is a collision); the events
   trained on every row observed at t whose window lies in one episode, the window's last
   tick allowed to be the episode's last; the shield as its own head at the longer horizons,
-  not a next-state column; base rates and supports measured on the scripted agent, the class
-  shares 4v4's at every team size.
+  not a motion column; the angle column derived from the switch
+  (`ModelConfig.motion_columns`), the `next_state_columns` field left as given; base rates
+  and supports measured on the scripted agent, the class shares 4v4's at every team size.
 - **Not measured**: any training run, the GPU, the compiled graphs (the compile tripwire was
   not run), several GPUs.
