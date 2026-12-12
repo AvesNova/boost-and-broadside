@@ -690,19 +690,21 @@ class SizePlanner:
 
     def roster(self) -> tuple[list[str], dict[str, list[Opponent]]]:
         """The agents of the next call and the ranked opponents of the objective's `ranked`
-        agents and of the named agents being seeded. Named agents (those the objective rates
-        by name) and the anchor first, then the seeding opponents of the agents the objective
-        needs placed (in their order of priority), then each ranked agent's best opponents in
-        turn (round robin; opponents that reduce nothing take no place) until `roster_limit`
-        networks; scripted and random opponents take no place. With no agent named (every
-        member is rated), pairings are taken by their gain, both sides joining, until the
-        limit."""
+        agents and of the named agents being seeded. The anchor first, then each agent the
+        objective needs placed that is still being seeded with its seeding opponents (in their
+        order of priority), then the other named agents (those the objective rates by name),
+        then each ranked agent's best opponents in turn (round robin; opponents that reduce
+        nothing take no place) until `roster_limit` networks; scripted and random opponents
+        take no place. Seeding comes before the other named agents so an unplaced agent's
+        opponents (e.g. the pool's strongest, upward) always get a place: named agents left
+        out wait for a later call. With no agent named (every member is rated), pairings are
+        taken by their gain, both sides joining, until the limit."""
         named = self.objective.named
-        chosen = list(dict.fromkeys([*named, self.anchor]))
-        for member in chosen:
+        for member in dict.fromkeys([*named, self.anchor]):
             if self.agents.agent(member) is None:
                 raise ValueError(f"{member} cannot be played (no readable checkpoint)")
-        networks = sum(self.agents.network(member) for member in chosen)
+        chosen = [self.anchor]
+        networks = self.agents.network(self.anchor)
 
         def join(member: str) -> bool:
             nonlocal networks
@@ -722,13 +724,16 @@ class SizePlanner:
         }
         required = set(self.objective.required(self.current()))
         for target in seeding:
-            if target in required:
+            if target in required and join(target):
                 for opponent in ranking[target]:
                     join(opponent.agent)
+        for member in named:
+            join(member)
         if named:
             queues = {
                 target: [o for o in ranked if o.gain is None or o.gain > 1e-12]
                 for target, ranked in ranking.items()
+                if target in chosen
             }
             while networks < self.roster_limit and any(queues.values()):
                 for target in queues:
@@ -785,7 +790,7 @@ class SizePlanner:
         best = float(gain.max())
         if best <= 1e-12:
             return 1.0
-        mask = torch.tensor([b in inside for _, b in pairs])
+        mask = torch.tensor([a in inside and b in inside for a, b in pairs])
         return float(gain[mask].max()) / best if bool(mask.any()) else 0.0
 
     # Games.
