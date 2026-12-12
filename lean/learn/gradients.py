@@ -169,6 +169,11 @@ def coefficients(config, weights: tuple[float, float, float]) -> dict[str, float
         "incoming": config.incoming_coefficient,
         "damage": config.damage_coefficient,
         "seen": config.seen_coefficient,
+        "enemy_action": config.enemy_action_coefficient,
+        "fate": config.fate_coefficient,
+        "horizon_incoming": config.horizon_incoming_coefficient,
+        "horizon_damage": config.horizon_damage_coefficient,
+        "horizon_shield": config.horizon_shield_coefficient,
     }
 
 
@@ -189,7 +194,7 @@ def decompose(
     (store.batch_index's, host), split into two halves of its micro-batches; `counts`
     (RolloutStore.counts), `loss_names`, `blank_teacher`, `weights` and `support` as `update`
     uses them. Leaves every .grad as it was; draws nothing."""
-    from lean.learn.training import critic_inputs, loss_inputs, minibatch_loss
+    from lean.learn.training import loss_inputs, loss_keywords, minibatch_loss
 
     device = store.device
     rows = [row for row, owner in enumerate(owners) if owner == 0]
@@ -213,7 +218,7 @@ def decompose(
                 denominators,
                 support,
                 parts=True,
-                **critic_inputs(batch),
+                **loss_keywords(batch),
             )
             if accumulated is None:
                 names = tuple(terms)

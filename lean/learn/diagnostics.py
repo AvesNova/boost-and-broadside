@@ -219,6 +219,87 @@ def seen_measures(
     return {"heads/seen": masked_mean_vector(per_row, rows, count)}
 
 
+# ---- the optional heads (ModelConfig.optional_heads; lean/learn/NOTES.md "Horizon event heads")
+
+ENEMY_ACTION_NAMES = (
+    "heads/enemy_action/accuracy",
+    "heads/enemy_action/uniform_nats",
+)
+
+
+def enemy_action_measures(logits: Tensor, label: Tensor, rows: Tensor, count: Tensor) -> dict:
+    """`heads/enemy_action` (ENEMY_ACTION_NAMES): over `rows` (the enemies the seat sees; sums
+    over the minibatch's `count`), the share of rows whose most probable action is the one
+    the enemy chose, and the log-loss in nats of the uniform predictor over the actions (ln
+    42: the head's initial bias), the head's own loss (`enemy_action`) to compare it with."""
+    uniform = math.log(logits.shape[-1])
+    per_row = torch.stack(
+        [(logits.argmax(-1) == label).float(), torch.full_like(logits[..., 0], uniform)], -1
+    )
+    return {"heads/enemy_action": masked_mean_vector(per_row, rows, count)}
+
+
+def horizon_means(values: Tensor, rows: Tensor, counts: Tensor) -> Tensor:
+    """(L,): per longer horizon the sum of values (..., L) over its rows (..., L) bool,
+    divided by its count, `counts` (L,)."""
+    return (values * rows.to(values.dtype)).flatten(0, -2).sum(0) / counts
+
+
+def horizon_class_labels(classes: tuple[str, ...]) -> tuple[str, ...]:
+    """The entries of one horizon's row of horizon_class_measures: nats, base_rate_nats, then
+    predicted_<class> and realised_<class> for every class but the first."""
+    rest = classes[1:]
+    return (
+        ("nats", "base_rate_nats")
+        + tuple(f"predicted_{name}" for name in rest)
+        + tuple(f"realised_{name}" for name in rest)
+    )
+
+
+def horizon_class_measures(
+    logits: Tensor, label: Tensor, rows: Tensor, counts: Tensor, log_prior: Tensor
+) -> Tensor:
+    """(L, 2 C) per longer horizon (horizon_class_labels): a categorical head's log-loss in
+    nats over its rows, the base-rate predictor's (the measured class shares, `log_prior`
+    (L, C): the head's initial biases), and its predicted against realised shares of every
+    class but the first. logits (..., L, C), label and rows (..., L), sums over each
+    horizon's count, `counts` (L,)."""
+    log_probability = torch.log_softmax(logits.float(), -1)
+    index = label[..., None]
+    nats = -log_probability.gather(-1, index)
+    base = -log_prior.expand_as(log_probability).gather(-1, index)
+    realised = torch.nn.functional.one_hot(label, logits.shape[-1]).to(nats.dtype)
+    per_row = torch.cat([nats, base, log_probability.exp()[..., 1:], realised[..., 1:]], -1)
+    weight = rows[..., None].to(per_row.dtype)
+    return (per_row * weight).flatten(0, -3).sum(0) / counts[:, None]
+
+
+def horizon_column_errors(
+    out: dict,
+    prefix: str,
+    names: tuple[str, ...],
+    decoded: Tensor,
+    target: Tensor,
+    rows: Tensor,
+    baseline: str,
+) -> None:
+    """Into `out`, per longer horizon (the column `names`, e.g. `damage_4`): the RATIO
+    measures `<prefix>/error/<name>_points` (the mean |decoded - target| over its rows,
+    shield points) and `<prefix>/baseline/<name>_points`: `baseline` "mean" the rows' mean
+    target as the constant predictor (the damage's), "zero" a zero change (the shield's).
+    decoded, target and rows (..., L)."""
+    for index, name in enumerate(names):
+        weight = rows[..., index].float()
+        total = weight.sum()
+        value = torch.where(rows[..., index], target[..., index], 0.0)
+        error = torch.where(rows[..., index], (decoded[..., index] - value).abs(), 0.0)
+        centre = (value * weight).sum() / total.clamp(min=1e-12) if baseline == "mean" else 0.0
+        out[f"{RATIO}{prefix}/error/{name}_points"] = ratio((error * weight).sum(), total)
+        out[f"{RATIO}{prefix}/baseline/{name}_points"] = ratio(
+            ((value - centre).abs() * weight).sum(), total
+        )
+
+
 # ---- the critic, from the target pass
 
 
@@ -548,7 +629,7 @@ def diagnose(
     `config.diagnostics_views` views of the first minibatch (owner 0) of the micro-batches
     `index` (store.batch_index's, host), before its step: eager minibatch_loss with `errors`,
     the trunk tapped. Means over those views' valid rows. Draws nothing."""
-    from lean.learn.training import critic_inputs, loss_inputs, minibatch_loss
+    from lean.learn.training import loss_inputs, loss_keywords, minibatch_loss
 
     device = store.device
     rows = [row for row, owner in enumerate(owners) if owner == 0]
@@ -576,7 +657,7 @@ def diagnose(
                 denominators,
                 support,
                 errors=True,
-                **critic_inputs(batch),
+                **loss_keywords(batch),
             )
             for name, value in measures.items():
                 if name.startswith(RATIO) or "/error/" in name or "/baseline/" in name:

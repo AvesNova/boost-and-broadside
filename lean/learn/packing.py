@@ -73,6 +73,7 @@ SLOT_RECORDS = (
     "next_state",
     "next_valid",
     "horizon_valid",
+    "event_valid",
     "observed",
     "fallen",
 )

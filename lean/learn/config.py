@@ -173,6 +173,21 @@ class LearnConfig:
     # The seen head (queue item 27, author 2026-11-29; lean.model.policy SEEN_RATE): nats per
     # own living row (PROVISIONAL, as hit).
     seen_coefficient: float = 0.05
+    # The optional heads' terms (branch feat/horizon-event-heads; ModelConfig.optional_heads:
+    # each term is in the loss only with its head, none by default). Every coefficient is
+    # PROVISIONAL (unmeasured: no run behind any of them), set by the term it resembles.
+    # The enemy-action head: nats per visible enemy row of a 42-way categorical (ln 42 = 3.7
+    # at the start, a next-state column's scale: next_state_coefficient).
+    enemy_action_coefficient: float = 0.02
+    # The fate head and the incoming-hit and damage heads at the longer horizons: nats per
+    # event row, the longer horizons' mean (as seen, incoming and damage: the same events
+    # over a window).
+    fate_coefficient: float = 0.05
+    horizon_incoming_coefficient: float = 0.05
+    horizon_damage_coefficient: float = 0.05
+    # The shield column at the longer horizons: nats per valid row, the longer horizons' mean
+    # (one more next-state column there: next_state_horizon_coefficient).
+    horizon_shield_coefficient: float = 0.02
     # A warning in RL when an epoch's mean approximate KL to the collecting policy exceeds
     # this (a monitor: no early stop; not printed in BC, whose updates move the policy toward
     # the teacher; the metric is logged in both stages).

@@ -136,6 +136,11 @@ ModelConfig.state_critic (no flag: `--settings` with {"model": {"state_critic": 
 the true state in each ship's body frame (lean.model.state_critic), sized for the run's
 team_size_maximum and field slots (run_sized); the same fields may change from `--start`, a
 checkpoint without the network (or with one shaped otherwise) getting a fresh one.
+
+The optional heads (no flags: `--settings` with {"model": {...}}; lean/model/NOTES.md "Horizon
+event heads"): `enemy_action_head`, and with a longer next-state horizon `horizon_fate`,
+`horizon_incoming` and `horizon_shield`, may change from `--start` (the checkpoint gets a
+fresh group of heads); `angle_column`, one more next-state column, is a fresh model's.
 """
 
 import argparse
@@ -176,7 +181,7 @@ from lean.learn.packing import PackedGames, packed_layout, ships_per_environment
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.schedule_free import ScheduleFreeAdamW
-from lean.learn.training import OPTIMISERS
+from lean.learn.training import OPTIMISERS, OPTIONAL_TERMS
 from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -267,7 +272,10 @@ def checkpoint_learn_config(saved: dict) -> LearnConfig:
 
 # The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
 # critic's, the state critic's and the opponent-win-rate critic's (a checkpoint without the
-# module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES).
+# module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES), and the optional
+# heads' (lean.model.policy.OPTIONAL_HEADS: one group of heads, fresh whenever its heads
+# change; the horizon heads need a checkpoint with a longer next-state horizon, and
+# angle_column is not among them: it widens the next-state head).
 START_MODEL_FIELDS = (
     "privileged_critic",
     "privileged_hidden",
@@ -278,6 +286,10 @@ START_MODEL_FIELDS = (
     "state_critic_fields",
     "state_critic_trunk_features",
     "opponent_win_rate_critic",
+    "enemy_action_head",
+    "horizon_fate",
+    "horizon_incoming",
+    "horizon_shield",
 )
 # The policy's optional modules and the ModelConfig fields that shape each: from --start, a
 # module whose fields differ from the checkpoint's takes the new policy's fresh weights (or
@@ -292,6 +304,7 @@ OPTIONAL_MODULES = {
         "state_critic_trunk_features",
     ),
     "opponent_win_rate_encoder.": ("opponent_win_rate_critic",),
+    "optional_heads.": ("enemy_action_head", "horizon_fate", "horizon_incoming", "horizon_shield"),
 }
 
 
@@ -707,7 +720,10 @@ def run_stage(
         if main:
             metrics.update(gpu_state(device))
         if main:
-            shown = " ".join(f"{name}={metrics[name]:.4g}" for name in SHOWN)
+            shown = " ".join(
+                f"{name}={metrics[name]:.4g}"
+                for name in SHOWN + tuple(name for name in OPTIONAL_TERMS if name in metrics)
+            )
             shares = " ".join(
                 f"{value:.2f}"
                 for name, value in metrics.items()

@@ -21,7 +21,13 @@ from lean.learn.training import (
     next_state_loss_weights,
     target_pass,
 )
-from lean.model.policy import motion_after, motion_before, next_state_change
+from lean.model.policy import (
+    MOTION_AFTER,
+    MOTION_BEFORE,
+    motion_after,
+    motion_before,
+    next_state_change,
+)
 
 HORIZONS = (1, 2, 5)
 TICKS = 12
@@ -280,14 +286,24 @@ def test_the_heading_change_wraps_at_long_horizons():
     names = [column.name for column in config.next_state_columns]
     heading = names.index("heading")
     seconds, rate = 2.0, 2.0  # 4 rad turned: past pi
-    before = torch.tensor([[0.0, 0.0, 1.0, 0.0, 100.0, 1.0, 100.0, 0.0, rate]])
-    after = torch.tensor(
-        [[200.0, 0.0, math.cos(rate * seconds), math.sin(rate * seconds), 100.0, 1.0]]
+
+    def motion(names, **values):
+        return torch.tensor([[values.get(name, 0.0) for name in names]])
+
+    still = {"speed": 100.0, "energy": 1.0}
+    before = motion(MOTION_BEFORE, heading_cos=1.0, velocity_x=100.0, nose_rate=rate, **still)
+    after = motion(
+        MOTION_AFTER,
+        x=200.0,
+        heading_cos=math.cos(rate * seconds),
+        heading_sin=math.sin(rate * seconds),
+        **still,
     )
     change = next_state_change(config, before, after, seconds)
     assert abs(float(change[0, heading])) < 1e-5
-    before[0, -1] = 0.0
+    before[0, MOTION_BEFORE.index("nose_rate")] = 0.0
     turned = math.pi + 0.1
-    after[0, 2], after[0, 3] = math.cos(turned), math.sin(turned)
+    after[0, MOTION_AFTER.index("heading_cos")] = math.cos(turned)
+    after[0, MOTION_AFTER.index("heading_sin")] = math.sin(turned)
     change = next_state_change(config, before, after, seconds)
     assert float(change[0, heading]) == pytest.approx(turned - 2 * math.pi, abs=1e-5)
