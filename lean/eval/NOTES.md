@@ -104,8 +104,10 @@ the weakest it lost to; with no games or a mixed record, the anchor and the agen
 `SEEDING_LEVELS` ratings spread evenly over the rated range. The seeding opponents of the
 agents the objective needs placed (the arm test: the decision pair) take roster places first,
 before the other named agents (a roster of named agents alone could otherwise lock an unplaced
-agent's upward opponents out for the whole size: job 044's two 1v1 agents stayed at 16 games),
-and a call ends for a fresh roster as soon as their seeding moves to an agent outside it.
+agent's upward opponents out for the whole size: job 044's two 1v1 agents stayed at 16 games):
+each such agent joins only with room for one of its seeding opponents, their opponents join in
+turn, and one left out waits for a later call. A call ends for a fresh roster as soon as their
+seeding moves to an agent outside it or a waiting agent would join.
 After `UNPLACED_GAMES` (512) new games of an agent at a size its seeding stops, and a size
 whose objective needs it placed stops with `unplaced (AGENT after N new games, ...: won every
 game | lost every game | ...)` instead of spending the cap. Games involving an unplaced agent

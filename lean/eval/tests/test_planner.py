@@ -420,6 +420,20 @@ def test_seeding_opponents_outside_a_roster_full_of_named_agents_still_get_a_pla
     plan = planner.plan(512, roster)
     seeded = {b for (a, b), cell in plan.pairings.items() if cell["purpose"] == "seeding"}
     assert seeded & set(upward)
+    # Every game is inside the roster (a target left out waits for a later call).
+    assert all({a, b} <= set(roster) for a, b, _ in plan.games)
+    # Many unplaced targets: each joins only with room for an opponent.
+    many = [f"new{number}" for number in range(6)]
+    for new in many:
+        key, flipped = canonical(new, ANCHOR, SIZE, SIZE)
+        pool.counts[key] = (0, 16, 0) if flipped else (16, 0, 0)
+        pool.kinds[new] = "network"
+    planner = planner_for(pool, Leaderboard(many), roster_limit=4)
+    roster, _ = planner.roster()
+    assert set(roster) - set(many) - {ANCHOR}  # an upward opponent has a place
+    plan = planner.plan(512, roster)
+    assert plan.games and all({a, b} <= set(roster) for a, b, _ in plan.games)
+    assert planner.seeding_outside(roster) is False
 
 
 def test_every_member_mode_plans_within_its_roster():
