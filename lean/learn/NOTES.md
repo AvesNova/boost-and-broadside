@@ -873,9 +873,18 @@ horizons:
                "enemy_action_head": true, "horizon_fate": true,
                "horizon_incoming": true, "horizon_shield": true}}
 
-Cost, not measured on a GPU: 0.32M parameters (13%) on the heads, 17 float16 columns more
-per ship row in the store at these horizons (23 to 40) and 6 bool columns of `event_valid`
-on the device.
+Cost: 0.32M parameters (13%) on the heads, 17 float16 columns more per ship row in the
+store at these horizons (23 to 40) and 6 bool columns of `event_valid` on the device.
+Measured 2026-12-13 on the laptop's RTX 4070 (performance profile; 2048 environments x 512
+ticks, bf16, CUDA graphs, steady updates; agent steps per second): the default model (B16's
+settings) BC 76.1k, RL 73.5k; with horizons (1, 4, 16, 32) alone BC 70.7k (-7%); with them
+and every option on BC 61.3k, RL 59.5k (-19%). Nearly all of it is the learn step (collect
++0.7 to 0.9 s of ~12 to 16 s an update). A profile of the compiled update (64 environments)
+finds no hotspot: the extra time is the heads' own work, spread over their first
+projections, norms and gelus (5 heads x `head_hidden` 256 features per token, ten times the
+trunk's width), their output layers (widths 93, 189, 42, 18 and 9 take unaligned GEMM
+kernels) and the log-softmaxes. A narrower hidden layer for this group would be the lever
+(a model choice, not made). Peak allocated memory in RL 1.74 to 2.89 GiB.
 
 Tests: `test_horizon_events.py`.
 
