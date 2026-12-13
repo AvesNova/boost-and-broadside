@@ -3,6 +3,7 @@
     python -m lean.train                       # BC (LearnConfig.bc_updates updates), then RL
     python -m lean.train --stage bc --out DIR  # BC only: DIR/bc.pt
     python -m lean.train --stage rl --start DIR/bc.pt --out DIR  # RL from a BC checkpoint
+    python -m lean.train --stage rl --start RUN/rl.pt:ema --out DIR  # from a checkpoint's EMA
     python -m lean.train --resume DIR          # continue from DIR's latest checkpoint
     python -m lean.train --fork CKPT --out NEW --updates N [--settings F]  # CKPT continued in NEW
     python -m lean.train --smoke [--stage ...] # a few tiny updates on the CPU
@@ -36,6 +37,9 @@ counters, the games in progress (game state and carry) and the random generators
 `--resume` (a checkpoint, or a directory: its latest) continues the run with its own
 settings and plan; `--updates` may extend RL. A resumed run gives the same updates as one
 that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
+`--start CKPT[:ema|live|uniform]` starts RL (a fresh RL stage: fresh optimiser, warm-up,
+teacher term and league) from a checkpoint's weights, a BC or an RL one: the named weights, or
+without a suffix LearnConfig.handoff's (the EMA by default).
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
 snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided
 league's, the CUDA-graph switches) over the checkpoint's (any other setting must equal the
@@ -1209,7 +1213,7 @@ def auto_layout(
     if main:
         if arguments.start is not None:
             probed = start_model_config(
-                load_checkpoint(arguments.start, "cpu")["model_config"],
+                load_checkpoint(start_source(arguments.start)[0], "cpu")["model_config"],
                 arguments,
                 model_settings,
                 config,
@@ -1245,6 +1249,15 @@ def auto_layout(
         config, segments_per_update=segments, micro_batch_views=micro_batch_views
     )
     return config, environments * processes
+
+
+def start_source(text: str) -> tuple[Path, str | None]:
+    """(checkpoint path, weights) of --start's `PATH[:ema|live|uniform]`; without a suffix the
+    weights are None (LearnConfig.handoff's)."""
+    path, separator, weights = text.rpartition(":")
+    if separator and weights in exploit.WEIGHTS:
+        return Path(path), weights
+    return Path(text), None
 
 
 def smoke_config() -> LearnConfig:
@@ -1327,9 +1340,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--start",
-        type=Path,
         default=None,
-        help="RL: start from this BC checkpoint's hand-off weights",
+        metavar="CHECKPOINT.pt[:ema|live|uniform]",
+        help=(
+            "RL: start from this BC or RL checkpoint's weights (without a suffix "
+            "LearnConfig.handoff's)"
+        ),
     )
     parser.add_argument(
         "--out", type=Path, default=None, help="directory for the stages' checkpoints"
@@ -1485,7 +1501,7 @@ def main() -> None:
             parser.error("--exploit needs --out (its checkpoints and exploit.csv)")
         arguments.stage = "rl"
     if arguments.start is not None and arguments.stage != "rl":
-        parser.error("--start is the BC checkpoint RL starts from: it needs --stage rl")
+        parser.error("--start is the checkpoint RL starts from: it needs --stage rl")
     if arguments.settings is not None and arguments.resume is not None:
         parser.error("--settings is for a fresh run: a resumed run keeps its own")
     if arguments.fork is not None:
@@ -1608,7 +1624,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                     f"{', '.join(given)}"
                 )
         if settings["model"] and arguments.start is not None:
-            start_model = load_checkpoint(arguments.start, "cpu")["model_config"]
+            start_model = load_checkpoint(start_source(arguments.start)[0], "cpu")["model_config"]
             kept = {
                 name: value
                 for name, value in settings["model"].items()
@@ -1699,7 +1715,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             # The smoke run stays eager: on the CPU a compile costs more than the run.
             compiled=arguments.compile and not arguments.smoke,
             out=None if arguments.out is None else str(arguments.out),
-            start=None if arguments.start is None else str(arguments.start),
+            start=arguments.start,
             exploit=(
                 None
                 if arguments.exploit is None
@@ -1732,13 +1748,16 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     if resumed is not None:
         stages = stages[stages.index(resumed["stage"]) :]
     elif plan["start"] is not None:
-        checkpoint = load_checkpoint(Path(plan["start"]), device)
+        start_path, start_weights = start_source(plan["start"])
+        checkpoint = load_checkpoint(start_path, device)
         start_config = start_model_config(
             checkpoint["model_config"], arguments, plan["settings"]["model"], config, game_config
         )
         policy = model.Policy(start_config).to(device)
         weights = fresh_optional_modules(
-            policy_weights(checkpoint, config.handoff), checkpoint["model_config"], policy
+            policy_weights(checkpoint, start_weights or config.handoff),
+            checkpoint["model_config"],
+            policy,
         )
         policy.load_state_dict(weights)
     if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:

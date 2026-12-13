@@ -396,6 +396,46 @@ def test_rate_needs_an_arm_and_a_control_together(tmp_path):
         main([str(tmp_path), "--arm", "yardstick"])
 
 
+def test_seeding_opponents_outside_a_roster_full_of_named_agents_still_get_a_place():
+    """Named agents filling the roster must not lock out an unplaced agent's upward seeding
+    opponents (job 044: two agents won 16 of 16 against the anchor at 1v1, the pool's
+    strongest never joined, and they stayed unplaced until the cap)."""
+    pool, ratings = ladder_pool(1700.0, 1500.0, head_to_head=24)
+    for new in ("new", "new_live"):
+        key, flipped = canonical(new, ANCHOR, SIZE, SIZE)
+        pool.counts[key] = (0, 16, 0) if flipped else (16, 0, 0)
+        pool.kinds[new] = "network"
+    named = ["arm", "control", "new", "new_live"]
+    planner = planner_for(pool, Leaderboard(named), roster_limit=4)
+    assert {"new", "new_live"}.isdisjoint(planner.state.placed)
+    upward = [
+        member
+        for member, reason in planner.seeding("new")
+        if reason == "upward" and member not in named
+    ]
+    assert upward
+    roster, _ = planner.roster()
+    assert "new" in roster and set(upward) & set(roster)
+    assert sum(planner.agents.network(member) for member in roster) <= 4
+    plan = planner.plan(512, roster)
+    seeded = {b for (a, b), cell in plan.pairings.items() if cell["purpose"] == "seeding"}
+    assert seeded & set(upward)
+    # Every game is inside the roster (a target left out waits for a later call).
+    assert all({a, b} <= set(roster) for a, b, _ in plan.games)
+    # Many unplaced targets: each joins only with room for an opponent.
+    many = [f"new{number}" for number in range(6)]
+    for new in many:
+        key, flipped = canonical(new, ANCHOR, SIZE, SIZE)
+        pool.counts[key] = (0, 16, 0) if flipped else (16, 0, 0)
+        pool.kinds[new] = "network"
+    planner = planner_for(pool, Leaderboard(many), roster_limit=4)
+    roster, _ = planner.roster()
+    assert set(roster) - set(many) - {ANCHOR}  # an upward opponent has a place
+    plan = planner.plan(512, roster)
+    assert plan.games and all({a, b} <= set(roster) for a, b, _ in plan.games)
+    assert planner.seeding_outside(roster) is False
+
+
 def test_every_member_mode_plans_within_its_roster():
     pool, _ = ladder_pool(1700.0, 1500.0, head_to_head=24)
     planner = planner_for(pool, Leaderboard(target_elo=10.0), roster_limit=4)

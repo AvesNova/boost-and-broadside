@@ -690,19 +690,22 @@ class SizePlanner:
 
     def roster(self) -> tuple[list[str], dict[str, list[Opponent]]]:
         """The agents of the next call and the ranked opponents of the objective's `ranked`
-        agents and of the named agents being seeded. Named agents (those the objective rates
-        by name) and the anchor first, then the seeding opponents of the agents the objective
-        needs placed (in their order of priority), then each ranked agent's best opponents in
-        turn (round robin; opponents that reduce nothing take no place) until `roster_limit`
-        networks; scripted and random opponents take no place. With no agent named (every
-        member is rated), pairings are taken by their gain, both sides joining, until the
-        limit."""
+        agents and of the named agents being seeded. The anchor first, then the agents the
+        objective needs placed that are still being seeded (each only with room for one of its
+        seeding opponents) and their seeding opponents in turn (in their order of priority),
+        then the other named agents (those the objective rates by name),
+        then each ranked agent's best opponents in turn (round robin; opponents that reduce
+        nothing take no place) until `roster_limit` networks; scripted and random opponents
+        take no place. Seeding comes before the other named agents so an unplaced agent's
+        opponents (e.g. the pool's strongest, upward) always get a place: named agents left
+        out wait for a later call. With no agent named (every member is rated), pairings are
+        taken by their gain, both sides joining, until the limit."""
         named = self.objective.named
-        chosen = list(dict.fromkeys([*named, self.anchor]))
-        for member in chosen:
+        for member in dict.fromkeys([*named, self.anchor]):
             if self.agents.agent(member) is None:
                 raise ValueError(f"{member} cannot be played (no readable checkpoint)")
-        networks = sum(self.agents.network(member) for member in chosen)
+        chosen = [self.anchor]
+        networks = self.agents.network(self.anchor)
 
         def join(member: str) -> bool:
             nonlocal networks
@@ -721,14 +724,31 @@ class SizePlanner:
             for target in dict.fromkeys([*self.objective.ranked, *seeding])
         }
         required = set(self.objective.required(self.current()))
-        for target in seeding:
-            if target in required:
-                for opponent in ranking[target]:
-                    join(opponent.agent)
+        seeded = {
+            target: [opponent.agent for opponent in ranking[target]]
+            for target in seeding
+            if target in required
+        }
+        joined = []
+        for target, opponents in seeded.items():
+            # A target joins only with room for an opponent it does not have yet.
+            missing = [member for member in opponents if member not in chosen]
+            cost = self.agents.network(target) + (self.agents.network(missing[0]) if missing else 0)
+            if target in chosen or networks + cost <= self.roster_limit:
+                join(target)
+                joined.append(target)
+        rounds = max((len(opponents) for opponents in seeded.values()), default=0)
+        for position in range(rounds):  # the joined targets' opponents in turn
+            for target in joined:
+                if position < len(seeded[target]):
+                    join(seeded[target][position])
+        for member in named:
+            join(member)
         if named:
             queues = {
                 target: [o for o in ranked if o.gain is None or o.gain > 1e-12]
                 for target, ranked in ranking.items()
+                if target in chosen
             }
             while networks < self.roster_limit and any(queues.values()):
                 for target in queues:
@@ -753,8 +773,9 @@ class SizePlanner:
         return chosen, ranking
 
     def seeding_outside(self, roster: list[str]) -> bool:
-        """Whether a fresh roster would bring in a seeding opponent of an agent the objective
-        needs placed that this roster lacks (its record moved the seeding, e.g. upward)."""
+        """Whether a fresh roster would bring in an agent the objective needs placed, or a
+        seeding opponent of one, that this roster lacks (its record moved the seeding, e.g.
+        upward, or a target waited for room)."""
         required = set(self.objective.required(self.current()))
         targets = [target for target in self.seeding_targets() if target in required]
         if not targets:
@@ -764,7 +785,7 @@ class SizePlanner:
         return any(
             member in fresh and member not in inside
             for target in targets
-            for member, _ in self.seeding(target)
+            for member in [target, *(member for member, _ in self.seeding(target))]
         )
 
     def roster_share(self, roster: list[str]) -> float:
@@ -785,7 +806,7 @@ class SizePlanner:
         best = float(gain.max())
         if best <= 1e-12:
             return 1.0
-        mask = torch.tensor([b in inside for _, b in pairs])
+        mask = torch.tensor([a in inside and b in inside for a, b in pairs])
         return float(gain[mask].max()) / best if bool(mask.any()) else 0.0
 
     # Games.
@@ -818,7 +839,7 @@ class SizePlanner:
             if count > 0:
                 plan.add(a, b, count, expected(a, b), "pair")
         for target in self.seeding_targets():
-            if not size_allowed(self.size, self.size, False):
+            if target not in inside or not size_allowed(self.size, self.size, False):
                 continue
             for member, _ in self.seeding(target):
                 if member not in inside:

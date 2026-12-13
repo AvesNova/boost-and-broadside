@@ -3,6 +3,8 @@
 python -m lean.runcodes resolve --wandb RUN.wandb --out CONFIG.json
 python -m lean.runcodes resolve --checkpoint DIR/checkpoints/rl_N.pt [--wandb RUN.wandb]
 python -m lean.runcodes resolve --settings FILE --stage rl --seed 2 --start BC.pt
+python -m lean.runcodes resolve --settings FILE --stage rl --seed 2 --start RUN/rl.pt:ema \
+    --exploit RUN/rl.pt:ema                               # an exploit run (lean.exploit)
 python -m lean.runcodes lookup CONFIG.json [--bc B7A]     # the codes, nothing written
 python -m lean.runcodes register CONFIG.json [--bc B7A] --directory DIR ...
 python -m lean.runcodes names 'B 7 A, R 8 a'              # canonical code and the name forms
@@ -38,7 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     resolving.add_argument("--settings", type=Path)
     resolving.add_argument("--stage", choices=("bc", "rl", "all"), help="default: the plan's")
     resolving.add_argument("--seed", type=int, default=0)
-    resolving.add_argument("--start", type=Path)
+    resolving.add_argument("--start", help="lean.train's --start: CHECKPOINT[:ema|live|uniform]")
+    resolving.add_argument("--exploit", help="lean.train's --exploit target (a run not started)")
     resolving.add_argument("--commit")
     resolving.add_argument("--bc-updates", type=int)
     resolving.add_argument("--rl-updates", type=int, help="the length of the rated artifact")
@@ -89,6 +92,7 @@ def resolve_command(arguments) -> int:
             stage=arguments.stage or "all",
             seed=arguments.seed,
             start=arguments.start,
+            exploit=arguments.exploit,
             commit=arguments.commit,
             bc_updates=arguments.bc_updates,
             rl_updates=arguments.rl_updates,
