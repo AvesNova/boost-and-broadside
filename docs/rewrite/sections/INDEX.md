@@ -9,6 +9,7 @@ history.
 
 | Entry | What it is | Cited by |
 |---|---|---|
+| bases-mode-spec.md | PROPOSAL 2026-12-13: the bases mode (main base, two satellites, respawn waves, bubble, turrets) | (not cited yet) |
 | bullet-deflector/ | the deflector and egg: progress, sketches, egg-experiments.md, workbench numbers | core-decisions.md, lean/game/NOTES.md, lean/tool/hitbench.py, test_deflector.py |
 | clock-measurement/ | clock.py and report.json behind the 60 s clock | clock-measurement.md |
 | energy-duel/ | energy duel, the 45-degree exchange evidence (exchange45.md) | core-decisions.md "Landed 2026-11-25", lean/game/tuning.py |
