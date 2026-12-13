@@ -12,8 +12,8 @@ log-probabilities, stored values, rewards, next-state targets, the privileged cr
 record and the opponent-win-rate critic's input when the rollout has them) and the
 initial carries are in pinned host memory on a GPU. The masks and labels the update counts
 and indexes on the device (`RESIDENT`: own, observed, done, reset, next_valid, horizon_valid,
-fallen, hit_label, deal_row), the per-view bootstrap values (only the last segment's are read), and
-the update's advantages and value targets stay on the device. The
+event_valid, fallen, hit_label, deal_row), the per-view bootstrap values (only the last
+segment's are read), and the update's advantages and value targets stay on the device. The
 observation fields constant within an episode (`EPISODE_CONSTANT`: the fields, their
 positions) and the position offset are stored once per deal in a table on the
 device (rows per segment: the environments as the segment starts, then the segment's
@@ -86,6 +86,7 @@ RESIDENT = (
     "reset",
     "next_valid",
     "horizon_valid",
+    "event_valid",
     "fallen",
     "hit_label",
     "deal_row",
@@ -393,7 +394,9 @@ class RolloutStore:
     def counts(self) -> Tensor:
         """(V + 1, 4 + longer horizons) float per view: own tokens, next_valid tokens, labelled
         observed tokens and observed tokens (lean.learn.rollout.observed_rows), then each
-        longer next-state horizon's horizon_valid tokens (none without such a record)."""
+        longer next-state horizon's horizon_valid tokens (none without such a record), then
+        each longer horizon's event_valid tokens and its own-ship event_valid tokens (2 x
+        longer horizons more; none without such a record, ModelConfig.horizon_events)."""
         own, observed = self.resident["own"], self.resident["observed"]
         labelled = observed & (self.resident["hit_label"] >= 0)
         counts = torch.stack(
@@ -407,6 +410,8 @@ class RolloutStore:
         )
         if "horizon_valid" in self.resident:
             counts = torch.cat([counts, self.resident["horizon_valid"].sum((0, 2)).float()], 1)
+        if "event_valid" in self.resident:
+            counts = torch.cat([counts, self.resident["event_valid"].sum((0, 2)).float()], 1)
         return counts
 
     def batch_index(

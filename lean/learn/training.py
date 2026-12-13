@@ -11,6 +11,7 @@ from torch import Tensor
 from lean.contract import JOINT, STICKS
 from lean.learn.config import LearnConfig, learning_rate
 from lean.learn.diagnostics import (
+    ENEMY_ACTION_NAMES,
     HIT_NAMES,
     POLICY_NAMES,
     SEEN_NAMES,
@@ -19,9 +20,14 @@ from lean.learn.diagnostics import (
     critic_sums,
     damage_errors,
     diagnose,
+    enemy_action_measures,
     factor_measures,
     group_norms,
     hit_measures,
+    horizon_class_labels,
+    horizon_class_measures,
+    horizon_column_errors,
+    horizon_means,
     incoming_labels,
     incoming_measures,
     masked_mean_vector,
@@ -46,6 +52,7 @@ from lean.learn.returns import (
 from lean.learn.rollout import (
     TEACHER_WIDTH,
     Rollout,
+    horizon_extra_targets,
     next_state_targets,
     observed_rows,
     own_slots,
@@ -54,9 +61,14 @@ from lean.learn.rollout import (
 from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.store import RolloutStore
 from lean.model.agent import precision
-from lean.model.geometry import support_cross_entropy
+from lean.model.geometry import support_cross_entropy, support_targets
 from lean.model.policy import (
+    FATE_CLASSES,
+    FATE_KINDS,
     Packing,
+    enemy_action_targets,
+    horizon_damage_columns,
+    horizon_shield_columns,
     incoming_targets,
     next_state_cross_entropy,
     seen_targets,
@@ -78,6 +90,7 @@ LOSS_NAMES = OBSERVED + (
     "next_valid",
     "hit_label",
     "horizon_valid",
+    "event_valid",
 )
 MEASURES = (
     "loss",
@@ -114,6 +127,20 @@ NAMED_VECTORS = {
     "bc/factors": TEACHER_NAMES,
     "heads/hit": HIT_NAMES,
     "heads/seen": SEEN_NAMES,
+    "heads/enemy_action": ENEMY_ACTION_NAMES,
+}
+# The optional heads' measures (ModelConfig.optional_heads; each head's nats, logged when
+# on), in the heads' order. enemy_action is a term of its own (enemy_action_coefficient);
+# the other four are columns of the longer horizons' next-state term (HORIZON_COLUMNS).
+OPTIONAL_MEASURES = ("enemy_action", "fate", "horizon_incoming", "horizon_damage", "horizon_shield")
+# The longer horizons' columns beyond the motion columns, in the loss's order: each one's
+# name in the parts (`next_state_<name>_<h>`) and its head's measure. A horizon's next-state
+# term is the mean nats over its motion columns and those of these that are on.
+HORIZON_COLUMNS = {
+    "shield": "horizon_shield",
+    "fate": "fate",
+    "incoming": "horizon_incoming",
+    "damage": "horizon_damage",
 }
 
 
@@ -130,6 +157,24 @@ def vector_labels(name: str, config: LearnConfig, policy) -> tuple[str, ...] | N
         return tuple(str(index) for index in range(STICKS))
     if name == "policy/usage/power":
         return POWER_NAMES
+    horizons = policy.config.longer_horizons
+    if name == "heads/fate":
+        return tuple(
+            f"{kind}_{horizon}/{label}"
+            for horizon in horizons
+            for kind in FATE_KINDS
+            for label in horizon_class_labels(FATE_CLASSES)
+        )
+    if name == "heads/horizon_incoming":
+        return tuple(
+            f"{horizon}/{label}"
+            for horizon in horizons
+            for label in horizon_class_labels(policy.config.incoming_classes)
+        )
+    if name in ("heads/horizon_damage", "heads/horizon_shield"):
+        return tuple(
+            f"{horizon}/{label}" for horizon in horizons for label in ("nats", "prior_nats")
+        )
     return None
 
 
@@ -253,6 +298,15 @@ def critic_inputs(batch: dict) -> dict:
     return {name: batch[name] for name in CRITIC_INPUTS + ("packing",) if name in batch}
 
 
+def loss_keywords(batch: dict) -> dict:
+    """minibatch_loss's keywords from a micro-batch of store.batches: critic_inputs and, when
+    the store holds it, "event_valid" (the horizons' event rows, ModelConfig.horizon_events)."""
+    keywords = critic_inputs(batch)
+    if "event_valid" in batch:
+        keywords["event_valid"] = batch["event_valid"]
+    return keywords
+
+
 def masked_sum(values: Tensor, mask: Tensor) -> Tensor:
     """Sum of `values` over the tokens where `mask` (broadcast from the left) is set."""
     weight = mask.reshape(mask.shape + (1,) * (values.dim() - mask.dim())).to(values.dtype)
@@ -334,6 +388,179 @@ def next_state_loss_weights(config: LearnConfig, horizons: tuple[int, ...]) -> l
     ]
 
 
+def support_nats(
+    logits: Tensor, values: Tensor, table, sigma: float, log_prior: Tensor
+) -> tuple[Tensor, Tensor]:
+    """The cross-entropy in nats (..., C) of logits (..., C, bins) against the HL-Gauss
+    targets of `values` (..., C) on the SupportTable `table`
+    (lean.model.geometry.support_cross_entropy), and the same of the constant predictor
+    `log_prior` (C, bins) (the head's initial biases)."""
+    target = support_targets(values, table, sigma)
+    nats = -(target * torch.log_softmax(logits.float(), -1)).sum(-1)
+    return nats, -(target * torch.log_softmax(log_prior, -1)).sum(-1)
+
+
+def optional_head_terms(
+    config: LearnConfig,
+    policy,
+    outputs,
+    record: Tensor,
+    event_valid: Tensor | None,
+    observed: Tensor,
+    own: Tensor,
+    horizon_rows: Tensor,
+    denominators: Tensor,
+    errors: bool,
+) -> tuple[dict[str, Tensor], dict[str, Tensor], dict[str, Tensor]]:
+    """The optional heads' nats for minibatch_loss (ModelConfig.optional_heads): each head's
+    measure (OPTIONAL_MEASURES' names; enemy_action is the loss's term before its
+    coefficient, the others the longer horizons' mean), the measures beyond those, and the
+    longer horizons' extra columns (HORIZON_COLUMNS' names, each (longer horizons,) nats:
+    what the horizons' next-state term averages with its motion columns); all empty with
+    every option off. `outputs` Policy.sequence's, `record` the store's next-state record
+    (T, B, N, record size), `event_valid` its event rows, `horizon_rows` next_state_targets'
+    rows (T, B, N, HORIZONS), `denominators` minibatch_loss's. Each term is a sum over this
+    micro-batch's rows divided by the whole minibatch's count:
+
+    enemy_action: the cross-entropy (nats) of the 42-way head against the action the enemy
+    chose on the tick, over the enemies the seat sees (observed and not own; their count is
+    the observed tokens less the own ones).
+    fate, horizon_incoming, horizon_damage: per longer horizon over its event rows (their
+    count), then the horizons' mean: the fate's cross-entropy, each row on its kind's logits
+    (own or enemy); the incoming class's; the damage's HL-Gauss cross-entropy on the rows
+    with a hit in the window (nats per event row, as the one-tick damage per observed row).
+    horizon_shield: per longer horizon the shield change's HL-Gauss cross-entropy over the
+    horizon's next-state rows (horizon_valid: alive and visible at its end) and their count,
+    then the horizons' mean.
+
+    The measures (vectors, training.vector_labels): `heads/enemy_action`; `heads/fate` and
+    `heads/horizon_incoming` (diagnostics.horizon_class_measures: nats against the base
+    rate's, predicted against realised shares; the fate's per kind over that kind's rows);
+    `heads/horizon_damage` and `heads/horizon_shield` (per horizon the nats and the nats of
+    the head's prior, its initial bias, as a constant predictor). `errors`: the damage's and
+    the shield's decoded errors in shield points (diagnostics.horizon_column_errors)."""
+    model = policy.config
+    terms: dict[str, Tensor] = {}
+    extra: dict[str, Tensor] = {}
+    columns: dict[str, Tensor] = {}
+    if not model.optional_heads:
+        return terms, extra, columns
+    longer = len(model.longer_horizons)
+    if model.enemy_action_head:
+        label = enemy_action_targets(model, record)
+        rows = observed & ~own
+        count = (denominators[3] - denominators[0]).clamp(min=1.0)
+        logits = outputs.enemy_action.float()
+        nats = -torch.log_softmax(logits, -1).gather(-1, label[..., None])[..., 0]
+        terms["enemy_action"] = masked_sum(nats, rows) / count
+        with torch.no_grad():
+            extra.update(enemy_action_measures(logits, label, rows, count))
+    if not model.horizon_extra_columns:
+        return terms, extra, columns
+    if model.horizon_events and event_valid is None:
+        raise ValueError(
+            "the policy has a horizon event head (horizon_fate or horizon_incoming) and the "
+            "rollout holds no event_valid record"
+        )
+    targets = horizon_extra_targets(model, record, event_valid)
+    longer_counts = denominators[4 : 4 + longer].clamp(min=1.0)
+    if model.horizon_events:
+        rows, own_rows = targets["rows"], targets["own"]
+        all_counts = denominators[4 + longer : 4 + 2 * longer]
+        own_counts = denominators[4 + 2 * longer : 4 + 3 * longer]
+        event_counts = all_counts.clamp(min=1.0)
+    if model.horizon_fate:
+        logits = outputs.fate.float()  # (T, B, N, L, kinds, classes): each row its kind's
+        label = targets["fate"]
+        kind_logits = torch.where(own_rows[..., None], logits[..., 0, :], logits[..., 1, :])
+        nats = -torch.log_softmax(kind_logits, -1).gather(-1, label[..., None])[..., 0]
+        columns["fate"] = horizon_means(nats, rows, event_counts)
+        with torch.no_grad():
+            kinds = (
+                (own_rows, own_counts.clamp(min=1.0)),
+                (rows & ~own_rows, (all_counts - own_counts).clamp(min=1.0)),
+            )
+            extra["heads/fate"] = torch.stack(
+                [
+                    horizon_class_measures(
+                        logits[..., kind, :],
+                        label,
+                        kind_rows,
+                        counts,
+                        policy.fate_log_prior[:, kind],
+                    )
+                    for kind, (kind_rows, counts) in enumerate(kinds)
+                ],
+                1,
+            ).flatten()
+    if model.horizon_incoming:
+        logits = outputs.horizon_incoming.float()
+        label = targets["incoming"]
+        nats = -torch.log_softmax(logits, -1).gather(-1, label[..., None])[..., 0]
+        columns["incoming"] = horizon_means(nats, rows, event_counts)
+        struck = rows & (label > 0)
+        damage_logits = outputs.horizon_damage.float()
+        damage_target = torch.where(struck, targets["damage"], 0.0)
+        table = policy.support("horizon_damage")
+        nats, prior_nats = support_nats(
+            damage_logits,
+            damage_target,
+            table,
+            model.next_state_sigma,
+            policy.horizon_damage_log_prior,
+        )
+        damage_nats = horizon_means(nats, struck, event_counts)
+        columns["damage"] = damage_nats
+        with torch.no_grad():
+            extra["heads/horizon_incoming"] = horizon_class_measures(
+                logits, label, rows, event_counts, policy.horizon_incoming_log_prior
+            ).flatten()
+            extra["heads/horizon_damage"] = torch.stack(
+                [damage_nats, horizon_means(prior_nats, struck, event_counts)], -1
+            ).flatten()
+        if errors:
+            horizon_column_errors(
+                extra,
+                "heads/horizon_damage",
+                tuple(column.name for column in horizon_damage_columns(model)),
+                decode_value(damage_logits, table.centres, table.knees),
+                damage_target,
+                struck,
+                "mean",
+            )
+    if model.horizon_shield:
+        shield_rows = horizon_rows[..., horizon_rows.shape[-1] - longer :]
+        logits = outputs.horizon_shield.float()
+        centres, knees = policy.horizon_shield_centres, policy.horizon_shield_knees
+        target = torch.where(shield_rows, targets["shield"].float(), 0.0)
+        distribution = hl_gauss_targets(target, centres, knees, model.next_state_sigma)
+        nats = -(distribution * torch.log_softmax(logits, -1)).sum(-1)
+        prior_nats = -(distribution * torch.log_softmax(policy.horizon_shield_log_prior, -1)).sum(
+            -1
+        )
+        shield_nats = horizon_means(nats, shield_rows, longer_counts)
+        columns["shield"] = shield_nats
+        with torch.no_grad():
+            extra["heads/horizon_shield"] = torch.stack(
+                [shield_nats, horizon_means(prior_nats, shield_rows, longer_counts)], -1
+            ).flatten()
+        if errors:
+            horizon_column_errors(
+                extra,
+                "heads/horizon_shield",
+                tuple(column.name for column in horizon_shield_columns(model)),
+                decode_value(logits, centres, knees),
+                target,
+                shield_rows,
+                "zero",
+            )
+    # In the loss's order, whatever order the heads were computed in.
+    columns = {name: columns[name] for name in HORIZON_COLUMNS if name in columns}
+    terms.update({HORIZON_COLUMNS[name]: nats.mean() for name, nats in columns.items()})
+    terms = {name: terms[name] for name in OPTIONAL_MEASURES if name in terms}
+    return terms, extra, columns
+
+
 def minibatch_loss(
     config: LearnConfig,
     policy,
@@ -358,14 +585,18 @@ def minibatch_loss(
     privileged: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
     packing: Packing | None = None,
+    event_valid: Tensor | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]] | tuple[Tensor, dict[str, Tensor], dict[str, Tensor]]:
     """One micro-batch's share of its minibatch's loss (see `update`) and of its measures,
     all 0-d tensors: every term is a sum over this micro-batch's valid tokens divided by
     the whole minibatch's count, `denominators` = (own tokens, next_valid tokens, labelled
     observed tokens, observed tokens, then each longer next-state horizon's horizon_valid
-    tokens; RolloutStore.counts), so the micro-batches' losses and gradients add up to the
-    minibatch's. next_target, next_valid and horizon_valid (None without a longer horizon)
-    are the store's records of whole segments (lean.learn.rollout.next_state_targets).
+    tokens, then with the horizons' events each longer horizon's event rows and own-ship
+    event rows; RolloutStore.counts), so the micro-batches' losses and gradients add up to the
+    minibatch's. `event_valid` (T, B, N, 2 x longer horizons): the store's record of the
+    horizons' event rows (None without it; the optional heads' terms, optional_head_terms).
+    next_target, next_valid and horizon_valid (None without a longer horizon) are the store's
+    records of whole segments (lean.learn.rollout.next_state_targets).
     teacher (T, B, M, TEACHER_WIDTH) the teacher's record on each view's own rows
     (Rollout.teacher; zeros when its weight is 0 and nothing was copied, `update`).
     weights = (surrogate, entropy bonus, teacher cross-entropy) coefficients. weights and
@@ -374,7 +605,10 @@ def minibatch_loss(
     built here. `parts` (the gradient diagnostic, lean.learn.gradients; never compiled) also
     returns the loss's weighted terms, with their graphs, summing to the loss: surrogate,
     teacher (the teacher cross-entropy: bc in the BC stage), entropy (the bonus, negative),
-    value_<level>, next_state_<column>, hit, incoming, damage and seen. `errors` (the
+    value_<level>, next_state_<column> (every horizon's motion columns, and at each longer
+    horizon h the optional heads' columns that are on, next_state_<name>_<h> for
+    HORIZON_COLUMNS' names), hit, incoming, damage and seen, then enemy_action when its
+    head is on. `errors` (the
     diagnostics pass, lean.learn.diagnostics; never compiled) adds the heads' errors in game
     units to the measures. `privileged` (T, B, N, PRIVILEGED_COLUMNS): the privileged
     critic's record (Policy.sequence; the value term then reads it), or None;
@@ -442,15 +676,32 @@ def minibatch_loss(
         )
     incoming_label, damage_target = incoming_targets(model, next_target)
     seen_label = seen_targets(model, next_target)
+    record = next_target
     next_target, horizon_rows = next_state_targets(model, next_target, next_valid, horizon_valid)
     next_target = next_target.float()
     next_cross_entropy = next_state_cross_entropy(
         model, next_state, next_target, policy.next_state_centres, policy.next_state_knees
     )
+    # The optional heads' nats (none, and nothing computed, with every option off).
+    optional, optional_extra, horizon_columns = optional_head_terms(
+        config,
+        policy,
+        outputs,
+        record,
+        event_valid,
+        observed,
+        own,
+        horizon_rows,
+        denominators,
+        errors,
+    )
+    extra.update(optional_extra)
     # Each horizon: nats per column over its own rows. The term is the one-tick horizon's at
     # the full next-state coefficient plus the longer horizons' mean at
     # next_state_horizon_coefficient (next_state_loss_weights), so one horizon (the default)
-    # is the single-horizon term.
+    # is the single-horizon term. A longer horizon's columns are its motion columns and the
+    # optional heads' that are on (HORIZON_COLUMNS: each already a mean over its own rows),
+    # so a head turned on shares the horizon's weight and the next-state weight is the same.
     size = model.next_state_size
     horizon_weights = next_state_loss_weights(config, model.next_state_horizons)
     longer_counts = list(denominators[4:].clamp(min=1.0).unbind())
@@ -463,8 +714,23 @@ def minibatch_loss(
                 next_count if horizon == 1 else longer_counts.pop(0),
             )
         )
+    # Per horizon: the columns it averages over and its extra columns' nats, by name.
+    horizon_sizes, horizon_extras = [], []
+    position = 0
+    for horizon in model.next_state_horizons:
+        mine = {}
+        if horizon != 1:
+            mine = {name: nats[position] for name, nats in horizon_columns.items()}
+            position += 1
+        horizon_extras.append(mine)
+        horizon_sizes.append(size + len(mine))
     horizon_nats = [
-        masked_sum(cross, rows) / (count * size) for cross, rows, count in horizon_parts
+        (masked_sum(cross, rows) / count + sum(mine.values())) / columns
+        if mine
+        else masked_sum(cross, rows) / (count * size)
+        for (cross, rows, count), mine, columns in zip(
+            horizon_parts, horizon_extras, horizon_sizes, strict=True
+        )
     ]
     next_state_loss = sum(
         weight * nats for weight, nats in zip(horizon_weights, horizon_nats, strict=True)
@@ -531,6 +797,8 @@ def minibatch_loss(
         + config.seen_coefficient * seen
         + teacher_weight * bc
     )
+    if "enemy_action" in optional:
+        loss = loss + config.enemy_action_coefficient * optional["enemy_action"]
     with torch.no_grad():
         measures = {
             "loss": loss,
@@ -547,6 +815,7 @@ def minibatch_loss(
             "approximate_kl": masked_sum(ratio - 1.0 - log_ratio, own) / own_count,
             "clip_fraction": masked_sum(((ratio - 1.0).abs() > config.clip).float(), own)
             / own_count,
+            **optional,
             **extra,
         }
     measures = {name: measure.detach() for name, measure in measures.items()}
@@ -562,15 +831,22 @@ def minibatch_loss(
         terms[f"value_{name}"] = value_scale * masked_sum(cross_entropy[..., level], own)
     names = [column.name for column in model.next_state_head_columns]
     for index, (cross, rows, count) in enumerate(horizon_parts):
-        next_scale = horizon_weights[index] / (count * size)
+        next_scale = horizon_weights[index] / (count * horizon_sizes[index])
         for column in range(size):
             terms[f"next_state_{names[index * size + column]}"] = next_scale * masked_sum(
                 cross[..., column], rows
+            )
+        horizon = model.next_state_horizons[index]
+        for name, nats in horizon_extras[index].items():
+            terms[f"next_state_{name}_{horizon}"] = (
+                horizon_weights[index] / horizon_sizes[index] * nats
             )
     terms["hit"] = config.hit_coefficient * hit
     terms["incoming"] = config.incoming_coefficient * incoming
     terms["damage"] = config.damage_coefficient * damage
     terms["seen"] = config.seen_coefficient * seen
+    if "enemy_action" in optional:
+        terms["enemy_action"] = config.enemy_action_coefficient * optional["enemy_action"]
     return loss, measures, terms
 
 
@@ -940,7 +1216,7 @@ def update(
                 weights,
                 denominators,
                 support,
-                **critic_inputs(batch),
+                **loss_keywords(batch),
             )
             # The gradients summed over the minibatch's micro-batches as backward would, in
             # one multi-tensor add per micro-batch in place of one kernel per parameter.

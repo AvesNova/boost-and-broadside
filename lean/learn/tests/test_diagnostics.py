@@ -120,7 +120,7 @@ def test_next_state_errors_decode_against_known_targets():
     from lean.model.value import symexp
 
     real = symexp(centres, knees[:, None])  # (NEXT_STATE, BINS) target units
-    columns = len(policy.config.next_state_columns)
+    columns = len(policy.config.motion_columns)
     index = torch.full((columns,), centres.shape[-1] // 2 + 3)
     decoded = real.gather(1, index[:, None]).squeeze(1)
     target = decoded + 0.001 * torch.arange(1, columns + 1)
@@ -129,7 +129,7 @@ def test_next_state_errors_decode_against_known_targets():
     logits = torch.stack([logits, logits])
     targets = torch.stack([target, 1000.0 * target])  # the invalid row is ignored
     out = d.next_state_errors(policy, logits, targets, valid, torch.tensor(1.0))
-    for position, column in enumerate(policy.config.next_state_columns):
+    for position, column in enumerate(policy.config.motion_columns):
         unit, scale = d.NEXT_STATE_UNITS[column.name]
         name = f"{column.name}_{unit}"
         assert out[f"heads/next_state/error/{name}"].item() == pytest.approx(

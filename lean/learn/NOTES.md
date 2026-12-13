@@ -747,6 +747,147 @@ equal to per-game, a two-segment collect's static shapes and the micro-batches o
 layouts, the CPU smoke run of both layouts with game_token "full" and "cross"; slow:
 compiled collect and update for both layouts).
 
+## Horizon event heads (branch `feat/horizon-event-heads`, 2026-12-12; off by default)
+
+The learner's side of lean/model/NOTES.md "Horizon event heads": the targets, rows, counts,
+loss terms and measures of the five `ModelConfig` options (`angle_column`,
+`enemy_action_head`, `horizon_fate`, `horizon_incoming`, `horizon_shield`). With every
+option off the rollout's records, the store, the counts, the loss, the metric names and the
+checkpoints are core's. Tested on the CPU only (the quick tier, the smoke run with every
+option on, unpacked and packed): not run on a GPU, compiled, on several GPUs or in a
+training run, and the compile tripwire has not been run on them.
+
+**The record.** `next_state` (float16 in the store) per ship row, L the longer horizons, C
+the motion columns (`ModelConfig.motion_columns`: the `next_state_columns` field, 5, and the
+angle with `angle_column`, 6; the switch does not change the field):
+
+| Columns | Count | When |
+|---|---|---|
+| the one-tick next-state columns | C | always |
+| the step's bullet damage, collision damage, seen label | 3 | always |
+| the joint action the ship chose on the tick | 1 | `enemy_action_head` |
+| each longer horizon's next-state columns | C x L | a longer horizon |
+| per longer horizon: the shield's change | 1 x L | `horizon_shield` |
+| per longer horizon: the fate class, the incoming class, the window's damage | 3 x L | `horizon_fate` or `horizon_incoming` |
+
+`ModelConfig.next_state_step_record_size` is the first three rows' width,
+`horizon_extra_start` where the last two begin (`horizon_extra_columns` names them, horizon
+by horizon), `next_state_record_size` the whole. Every reader goes through
+`lean.model.policy`'s `incoming_targets`, `seen_targets`, `enemy_action_targets` and
+`horizon_extras` and `rollout`'s `next_state_targets` and `horizon_extra_targets`; none
+indexes from the record's end. At horizons (1, 4, 16, 32): 23 columns without the options,
+40 with all of them.
+
+**The targets** (`rollout.HorizonTargets`, per tick on the host as the horizons' columns
+already were; packed runs keep one per part). `advance` also returns, with an event head,
+the ships alive after the step and the seat's own rows. A target of tick t at horizon h is
+recorded on tick t + h - 1 and moved back by the loss (`horizon_extra_targets`, the roll
+`next_state_targets` uses). The events come from running sums per ship (float64, so a
+window's difference is exact): steps with a real bullet's damage, steps with a collision's,
+and the damage of both; the window's class is "collision" with any collision step, else
+"bullet" with any bullet step. The fate reads the ships alive after the window's last step,
+the seat's sight of an enemy after it (the one the motion rows use) and, for an own ship,
+that step's seen label.
+
+**Rows.** The angle column and the shield keep the motion rule (`next_valid`,
+`horizon_valid`: observed at t, alive and visible to the seat at the end, no episode end on
+ticks t to t + h - 1, inside the segment). The events have their own rows, a new resident
+record `event_valid` (T, S, N, 2 L; bool; the first L each horizon's event rows, the last L
+those of them that are the seat's own ships; a slot record under packing): the seat observed
+the ship at t, no episode of the seat ended on ticks t to t + h - 2, and tick t + h - 1 is in
+the segment. So a ship that dies or leaves the view inside the window has an event row and no
+motion row. The window may end on the episode's last tick, and never passes it: the last
+step is a real step (the one-tick incoming-hit and seen heads train on it, and a kill that
+ends the game is a death), while the motion columns still drop it (their target would read
+the state after the redeal). The enemy-action label is one-tick: its rows are the observed rows
+that are not the seat's own (the visible living enemies), no later tick needed. The label
+is the action the enemy chooses ("locks in") on tick t: the same moment and the same thing
+the policy head chooses for the seat's own ships on that tick.
+
+**Counts.** `RolloutStore.counts` appends `event_valid`'s sums after the horizons': columns
+4 to 4 + L the horizons' motion rows, 4 + L to 4 + 2 L the event rows, 4 + 2 L to 4 + 3 L the
+own-ship event rows (the fate's per-kind measures). `parallel` sums the counts over the
+ranks whatever their width. The enemy rows' count is the observed tokens less the own ones.
+
+**The loss.** The rule: everything that predicts future state is inside the next-state
+budget, and only the enemy's action, which is not future state, has a weight of its own.
+With L the number of longer horizons and C the number of motion columns
+(`ModelConfig.motion_columns`):
+
+    next-state term = next_state_coefficient x n(1)
+                      + sum over longer h of (next_state_horizon_coefficient / L) x n(h)
+    n(1) = (1 / C) x sum over motion columns c of nats(c, 1)
+    n(h) = (1 / K) x (sum over motion columns c of nats(c, h)
+                      + shield(h) + fate(h) + incoming(h) + damage(h)),  K = C + the heads on
+    loss = (the terms core has) + next-state term
+           + enemy_action_coefficient x enemy_action
+
+Each summand of n(h) is already a mean over its own rows: nats(c, h) and shield(h) over
+the horizon's motion rows (`horizon_valid`), fate(h) (each row on its kind's logits) and
+incoming(h) over its event rows, damage(h) the HL-Gauss nats summed over the struck rows
+and divided by the event rows (as the one-tick damage is per observed row). A head that is
+off is not in the sum or in K (`training.HORIZON_COLUMNS`: shield, fate, incoming, damage;
+`horizon_incoming` turns on both incoming and damage). So turning a head on moves weight
+inside the horizon's budget, each of its K columns weighing 1 / K of
+`next_state_horizon_coefficient` / L, and the whole next-state weight does not change: what
+the angle column does at every horizon (C 5 to 6). With everything on, K = 10, so a longer
+horizon's five original motion columns weigh 5/10 of what they did. The one-tick horizon
+has no head column; the one-tick hit, incoming, damage and seen terms keep their own
+coefficients as before (core-decisions.md has the open question). With every option off
+the arithmetic is core's, operation for operation (`training.minibatch_loss` takes the old
+expression when a horizon has no extra column), and the loss is bitwise core's.
+
+`enemy_action`: nats per visible enemy row of the 42-way head against the action that
+enemy chose on the tick, times `enemy_action_coefficient` (0.02; PROVISIONAL, unmeasured:
+no run stands behind it; ln 42 = 3.74 nats at the start, a next-state column's scale). It
+is the only provisional weight of the branch, and the only `LearnConfig` field it adds.
+
+**Measures.** Each head's nats by its name on the update line and in the logs
+(`training.OPTIONAL_MEASURES`: `enemy_action`, and `fate`, `horizon_incoming`,
+`horizon_damage`, `horizon_shield`, each the longer horizons' mean of its column, before any
+weight). In the gradient decomposition the enemy action is a top-level term
+(`gradient/share/<scope>/enemy_action`) and the horizon heads are parts of `next_state`,
+one per longer horizon beside its motion columns: `next_state_shield_<h>`,
+`next_state_fate_<h>`, `next_state_incoming_<h>`, `next_state_damage_<h>`, each its
+column's share of the weighted horizon term (the parts sum to the loss). Against a baseline:
+`heads/enemy_action/accuracy` and `uniform_nats` (ln 42); `heads/fate/<kind>_<h>/nats`
+against `base_rate_nats` (the measured 4v4 shares as a constant predictor: the head's
+initial bias), `predicted_<class>` against `realised_<class>` for out_of_sight and dead,
+per kind over that kind's rows; `heads/horizon_incoming/<h>/` the same for bullet and
+collision; `heads/horizon_damage/<h>/nats` and `heads/horizon_shield/<h>/nats` against
+`prior_nats` (the recorded marginal as a constant predictor; uniform where there is none);
+`heads/next_state/angle` and `angle_<h>` with the other columns. The diagnostics pass adds
+`heads/horizon_damage/error/damage_<h>_points` against `baseline/...` (the struck rows' mean)
+and `heads/horizon_shield/error/shield_<h>_points` against a zero change, and the angle's
+error with the next-state columns'. No W&B panel shows them (`wandb_views.py` is unchanged:
+its panels are checked against a default run's series).
+
+**Starting from a checkpoint.** `enemy_action_head`, `horizon_fate`, `horizon_incoming` and
+`horizon_shield` may change from `--start` (lean.train `START_MODEL_FIELDS`: the group is
+fresh whenever its heads change; the horizon heads need a checkpoint that has the longer
+horizons). `angle_column` and `next_state_horizons` are a fresh model's. `--resume` keeps
+its checkpoint's model. An arm with everything on, against a control with the same
+horizons:
+
+    {"model": {"next_state_horizons": [1, 4, 16, 32], "angle_column": true,
+               "enemy_action_head": true, "horizon_fate": true,
+               "horizon_incoming": true, "horizon_shield": true}}
+
+Cost: 0.32M parameters (13%) on the heads, 17 float16 columns more per ship row in the
+store at these horizons (23 to 40) and 6 bool columns of `event_valid` on the device.
+Measured 2026-12-13 on the laptop's RTX 4070 (performance profile; 2048 environments x 512
+ticks, bf16, CUDA graphs, steady updates; agent steps per second): the default model (B16's
+settings) BC 76.1k, RL 73.5k; with horizons (1, 4, 16, 32) alone BC 70.7k (-7%); with them
+and every option on BC 61.3k, RL 59.5k (-19%). Nearly all of it is the learn step (collect
++0.7 to 0.9 s of ~12 to 16 s an update). A profile of the compiled update (64 environments)
+finds no hotspot: the extra time is the heads' own work, spread over their first
+projections, norms and gelus (5 heads x `head_hidden` 256 features per token, ten times the
+trunk's width), their output layers (widths 93, 189, 42, 18 and 9 take unaligned GEMM
+kernels) and the log-softmaxes. A narrower hidden layer for this group would be the lever
+(a model choice, not made). Peak allocated memory in RL 1.74 to 2.89 GiB.
+
+Tests: `test_horizon_events.py`.
+
 ## Gradient decomposition (item 11, 2026-11-28)
 
 `lean.learn.gradients`, ported from v2 (src/bnb/learn/gradients.py), on by default at N = 16:
@@ -850,7 +991,12 @@ the weights inside and outside an update, the skipped step, the state a resume n
 update that learns), `test_horizons.py` (each horizon's targets and rows against the recorded
 game with and without fog, across episode ends and the segment's end; the store's counts; the
 coefficient split evenly; every horizon measured and trained; a horizon longer than the
-segment; streamed equal to unstreamed), `test_recipe.py` also the two decays; `test_train.py`'s
+segment; streamed equal to unstreamed), `test_horizon_events.py` (the optional heads: a
+hand-built run with a death, a ship leaving the view, a bullet then a collision and an
+episode end, by horizon; the events, the enemy-action label under the one-tick delay and
+the counts against the recorded game; each term at its own coefficient and reaching its
+head; a fresh head at its base rate; an update with every option, unpacked and packed;
+nothing recorded or measured with the options off; the heads from `--start`), `test_recipe.py` also the two decays; `test_train.py`'s
 exact resume also with every option on,
 `test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
 stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the

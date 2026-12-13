@@ -744,7 +744,13 @@
   "learn.lopsided_target": 0.5,
   "learn.size_mix": [],
   "learn.packing": "off",
-  "learn.lopsided_spread": 0.0
+  "learn.lopsided_spread": 0.0,
+  "learn.enemy_action_coefficient": 0.02,
+  "model.angle_column": false,
+  "model.enemy_action_head": false,
+  "model.horizon_fate": false,
+  "model.horizon_incoming": false,
+  "model.horizon_shield": false
  },
  "epochs": [
   {
