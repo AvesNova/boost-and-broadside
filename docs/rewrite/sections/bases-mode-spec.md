@@ -4,7 +4,8 @@ A second game mode beside elimination: each team defends a main base and two sat
 bases, ships respawn in waves, and a team wins by destroying the enemy's main base. Written
 against core 5f6ea05. Nothing here is built. Status of every item is one of:
 
-- **Author**: decided by the author in the design conversation of 2026-12-13.
+- **Author**: decided by the author in the design conversation of 2026-12-13 (a first
+  round, then answers to this document's first draft the same day).
 - **Proposed**: this document's suggestion, awaiting the author.
 - **Open**: needs a decision or a measurement (section 11).
 
@@ -31,7 +32,7 @@ per-base auxiliary predictions.
 | Arena | fixed circle, `arena_radius` 4,200 m, `zone_shrink_speed` 0; boundary damage as today | Proposed |
 | Clock | 180 s (5,400 ticks), `clock_ticks` | Proposed, PROVISIONAL |
 | Sides | a random axis per game; the two teams' layouts are point reflections through the centre | Proposed |
-| Fields | drawn for one half and reflected through the centre, none overlapping a base's bubble | Proposed; Open 1 |
+| Fields | drawn for one half and reflected through the centre (Author, to start), none overlapping a base's bubble (Proposed) | Author |
 
 A fixed side with random fields would favour one team in any single game. Reflection makes
 every game fair by construction, so a side's win rate in mirror self-play is a test (50%).
@@ -45,8 +46,9 @@ Each team has one main base and two satellites (Author). Bases never move.
 | Position (along the axis from the centre, across) | 3,000 m, 0 | 2,000 m, +-1,500 m | Proposed, PROVISIONAL |
 | Health per ship of the team's size | 1,920 | 1,440 | Proposed, PROVISIONAL |
 | Health recharge | none | none | Proposed |
-| Hit radius, core radius | 25 m, 21 m | 25 m, 21 m | Proposed, PROVISIONAL |
-| Bubble (section 2.3) | yes | no | Proposed; Open 3 |
+| Hit radius, core radius | 60 m, 50 m (large, Author) | 30 m, 25 m | Proposed, PROVISIONAL |
+| Bubble (section 2.3) | yes, radius 400 m (large, Author) | none (Author) | Author; sizes PROVISIONAL |
+| Turret (section 2.4) | yes | yes, weaker (Author) | Author |
 | Collision | a ship touching the hit circle dies; the base takes no damage | same | Author (death); Proposed (no damage) |
 | Visible | always, to both teams | always | Proposed |
 
@@ -64,9 +66,10 @@ lost (Author). Two facts from the game as built shape this rule.
 
 **A bullet fired from inside the circle is not turned** (lean/game/NOTES.md "Deflector",
 tested in `test_deflector.py`). On a ship the circle is 24 m and this never matters. On a
-base with a 200 m bubble it becomes the mechanic: a ship that flies inside the bubble hits
-freely, for about a second at 150 m/s before it must break off or collide. This is the
-risky main-first attack the author asked for, and it needs no new rule.
+base with a 400 m bubble it becomes the mechanic the author described as diving under the
+bubble: a ship inside it hits freely, for about two seconds at 150 m/s before it must break
+off or collide, and for all of that time it is deep inside the turret's range. This is the
+risky main-first attack, and it needs no new rule.
 
 **The ships' turn profile does not protect a still target.** The profile (`core.hump`) is
 zero for a line through the centre and grows smoothly, so there is always a window of aim
@@ -76,14 +79,16 @@ that hits, and a base cannot dodge. Computed with the game's own `core.hit_width
 | Hit radius | Bubble | Largest turn | Hit width | Share of bullets hitting from 300 / 500 / 697 m |
 |---|---|---|---|---|
 | 12 m (a ship) | 24 m | 45 deg | 4.75 m | (the ships' rule, for reference) |
-| 25 m | 200 m | 0 | 50.0 m | 1.00 / 1.00 / 1.00 |
-| 25 m | 200 m | 22.5 deg | 14.5 m | 1.00 / 1.00 / 0.96 |
+| 60 m | 400 m | 0 | 120.0 m | - / 1.00 / 1.00 |
+| 60 m | 400 m | 22.5 deg | 35.2 m | - / 1.00 / 1.00 |
+| 60 m | 400 m | 45 deg | 20.0 m | - / 1.00 / 1.00 |
+| 60 m | 400 m | 90 deg | 10.7 m | - / 0.97 / 0.87 |
 | 25 m | 200 m | 45 deg | 8.3 m | 0.99 / 0.90 / 0.76 |
 | 25 m | 200 m | 90 deg | 4.5 m | 0.86 / 0.63 / 0.48 |
 | 12 m | 200 m | 90 deg | 2.1 m | 0.51 / 0.32 / 0.23 |
 
-So at the ships' 45 degrees a base-sized target is barely protected, and even 90 degrees on
-a ship-sized core still lets a quarter to a half through. The table assumes perfect aim, so
+(300 m is inside a 400 m bubble.) So under the ships' profile a large base is not protected
+at all, and even 90 degrees on a ship-sized core still lets a quarter to a half through. The table assumes perfect aim, so
 real shares are lower, but the bubble would not make standoff fire a bad plan.
 
 **Proposed rule: a flat profile for bases.** The turn is one angle for every entering
@@ -93,32 +98,34 @@ the centre, so the hit width is
 
     width = 2 R sin(asin(hit radius / R) - turn),   0 once turn >= asin(hit radius / R)
 
-With R 200 m and hit radius 25 m the width is 50 m at no turn, 25 m at 3.6 degrees and 0
-from 7.2 degrees. The window closes smoothly to nothing, so the strength is one number with
+With R 400 m and hit radius 60 m the width is 120 m at no turn, 60 m at 4.3 degrees and 0
+from 8.6 degrees. The window closes smoothly to nothing, so the strength is one number with
 a full range:
 
 | Living satellites | Turn | Hit width from outside | Status |
 |---|---|---|---|
-| 2 | 7.2 deg | 0 (only fire from inside hits) | Proposed, PROVISIONAL |
-| 1 | 3.6 deg | 25 m (half) | Proposed, PROVISIONAL |
-| 0 | 0 | 50 m (open) | Proposed |
+| 2 | 8.6 deg | 0 (only fire from inside hits) | Proposed, PROVISIONAL |
+| 1 | 4.3 deg | 60 m (half) | Proposed, PROVISIONAL |
+| 0 | 0 | 120 m (open) | Proposed |
 
-The alternative keeps the ships' profile and accepts a weak bubble (Open 2).
+The alternative keeps the ships' profile, under which a base this large has no protection
+from outside (Open 1).
 
 ### 2.4 Turrets
 
-The main base has turrets (Author). Each is scripted, aims at where its target is, and with
+Every base has a turret; a satellite's is weaker (Author). Each is scripted, aims at where its target is, and with
 lead when fire control is up (Author); a ship sees a turret's aim and whether it is firing
 (Author).
 
 | Rule | Value | Status |
 |---|---|---|
-| Count | max(1, team size / 4) on the main base; none on satellites | Proposed; Open 4 |
+| Count | main: max(1, team size / 4); satellite: max(1, team size / 8) | Proposed, PROVISIONAL |
+| Weaker (satellite) | never leads, and turns at half the main turret's rate | Proposed, PROVISIONAL |
 | Gun | a ship's gun and bullets (`_fire`, one bullet a tick, hit damage 8); range read from `bullet_reach` at a still launch | Proposed |
 | Target | the nearest living enemy ship its team sees, inside range; turrets of one base take different targets when there are several | Proposed |
 | Aim | the turret's heading turns toward the aim point at no more than 90 deg/s; it fires when within 2 deg | Proposed, PROVISIONAL |
-| Lead | linear lead while at least one of its satellites lives; none after | Proposed; Open 5 |
-| Destroyed | with its base | Proposed |
+| Lead | main only: linear lead while at least one of its satellites lives; none after | Proposed; Open 3 |
+| Destroyed | with its base | Proposed; Open 2 |
 
 What the ships' own rules imply for turret fire (from the rules as written, to be confirmed
 by the stage 4 tests):
@@ -130,8 +137,8 @@ by the stage 4 tests):
 - So a turret without lead hurts only a ship flying straight away from it, and a turret
   with lead also hurts a ship crossing or turning away.
 
-That gives the attack its shape. The run in is safe from the turret, the second inside the
-bubble is the damage, and the escape is the danger: deadly with fire control up, survivable
+That gives the attack its shape. The run in is safe from the turret, the two seconds inside the
+bubble are the damage, and the escape is the danger: deadly with fire control up, survivable
 by turning once the satellites are gone.
 
 ### 2.5 Respawns
@@ -166,15 +173,17 @@ team size.
 
 ### 3.1 Bases as rows
 
-Proposed: bases and turrets are rows of the ship arrays with new card types (`main_base`,
-`satellite`, `turret`), placed after the ship slots. This reuses the bullet ring, the hit
+Proposed: bases are rows of the ship arrays with new card types (`main_base`, `satellite`,
+`turret`), placed after the ship slots. A base's row is also its first turret: its heading
+is the aim and it fires from its own bullet ring. Only a base with more than one turret
+(larger team sizes) has extra `turret` rows, at its position. This reuses the bullet ring, the hit
 test, the deflector, the damage matrix and the rewards' ledger. A separate set of arrays
 would need its own copy of each.
 
 | Stage of `step` | Structure rows |
 |---|---|
-| `_fire` | turrets fire by their rule; bases write ghosts (the ring is the clock) |
-| `_fly` | skipped: position fixed, speed 0; a turret's heading turns by its aim rule |
+| `_fire` | each base and turret row fires by its turret's rule, a ghost when it does not (the ring is the clock) |
+| `_fly` | skipped: position fixed, speed 0; the heading turns by the turret's aim rule |
 | `_hit_test`, `_damage` | as ships: targets, with their own hit and core radius; no nose armour |
 | `_deflect` | the main base's bubble, radius and turn per row, the turn from its satellites |
 | `_boundary_damage` | none |
@@ -182,7 +191,7 @@ would need its own copy of each.
 | `_shields` | health only falls; a structure is destroyed when it reaches 0 |
 | `_end_check` | section 2.6 |
 | new `_respawn` | at a wave tick, dead ship rows take a fresh standard spawn |
-| `perceive` | structures always visible; they see enemies inside turret range (Open 6) |
+| `perceive` | structures always visible; they see enemies inside turret range (Open 4) |
 
 What must change in the constants: `hit_radius` is already a per-type row; the deflector's
 radius and turn are one value for every ship today (`HIT_MODEL`, `with_hit_model`) and
@@ -200,10 +209,10 @@ per type.
 
 ### 3.3 Cost
 
-At 4v4 the rows go from 8 to 15 (8 ships, 6 bases, 1 turret), and the bullet-ship pairs of
-the hit test roughly fourfold; at 64v64 from 128 to 150. The 4v4 tick is 0.735 ms for 4,096
-games today, so this is to be measured in stage 2 before any optimising. If it matters, the
-first saving is to give satellites no bullet ring.
+At 4v4 the rows go from 8 to 14 (8 ships, 6 bases, each its own turret), and the
+bullet-ship pairs of the hit test about threefold; at 64v64 from 128 to 192 (6 bases, 30
+extra main turrets, 28 extra satellite turrets). The 4v4 tick is 0.735 ms for 4,096 games
+today, so this is to be measured in stage 2 before any optimising.
 
 ## 4. The observation
 
@@ -211,8 +220,8 @@ Bases reach the model as map memory rows, like fields and the game token in its 
 "cross" mode: keys and values in every spatial sublayer, never queries, no memory (Author).
 
 - New `Obs.base` (E, B, BASE_FEATURES), `Obs.base_pos`, `Obs.base_heading`, `Obs.base_mask`.
-  A turret's heading is its aim; a base's is 0. The rotary code then shows a ship the
-  turret's aim in the ship's own frame.
+  A row's heading is its turret's aim. The rotary code then shows a ship the aim in the
+  ship's own frame.
 - `BASE_FEATURES` (Proposed): kind (main, satellite, turret, one-hot), own or enemy, health
   fraction, bubble strength (turn over the full turn), lead on, firing on the last tick,
   hit radius and bubble radius over 1,000 m.
@@ -243,7 +252,7 @@ Turn on `LearnConfig.objective_levels`. Every level stays zero-sum between the t
 
 The win rule's order (main base, satellites, base damage) is the order of the three
 team-wide levels (outcome, objective, objective_progress), so the weights between them
-(`reward_weights`) are the one place the priorities are set (Open 7).
+(`reward_weights`) are the one place the priorities are set (Open 5).
 
 ### 5.2 Returns across a death
 
@@ -255,8 +264,8 @@ its own levels (damage, kill_death) is 0 (`returns.fallen_team_values`). Propose
 - **Team-wide levels:** unchanged while a team-mate lives. New case: the whole team is
   waiting. Then no row has a value, and the return passes through those ticks on rewards
   alone, V(t) = r(t) + discount x V(t + 1), up to the first tick after the wave.
-- **Memory:** a ship's recurrent carry is held while it is dead and continues at its
-  respawn; the pilot remembers the game (Open 8). Resets stay per game.
+- **Memory** (Author): a ship keeps its memory across a death. Its recurrent carry is held
+  while it is dead and continues at its respawn. Resets stay per game.
 
 ### 5.3 Other pieces
 
@@ -331,7 +340,7 @@ stage 4 the turret's rate.
   unharmed; no boundary damage; no recharge.
 - Bubble: a bullet fired from inside is not turned; the hit width at 2, 1 and 0 satellites
   equals the formula; the turn changes on the tick a satellite falls.
-- Turrets: nearest seen target; the turn-rate limit; no fire outside the tolerance; lead on
+- Turrets (main and satellite): nearest seen target; the turn-rate limit; no fire outside the tolerance; lead on
   and off with the satellites; no damage inside the nose armour.
 - End: each of the four rules; both main bases on one tick.
 - Rewards: every level sums to zero over the two teams on every tick; the objective levels
@@ -342,16 +351,16 @@ stage 4 the turret's rate.
 
 ## 11. Open questions
 
-1. **Fields:** reflected (fair every game) or random as in elimination (fair on average)?
-2. **Bubble profile:** the flat profile of section 2.3, or the ships' hump with a weak
-   bubble?
-3. **Satellites' own protection:** none (proposed), or a fixed weak bubble?
-4. **Turrets on satellites,** and whether turrets can be destroyed apart from their base.
-5. **Lead:** on while one satellite lives (proposed), or only while both do?
-6. **Base sight:** do bases see for their team (proposed: inside turret range), which a
-   turret needs to choose a target a ship has not seen?
-7. **Reward weights** between objective_progress, objective and outcome.
-8. **Memory at respawn:** kept (proposed) or reset?
-9. **Clock and wave period:** 180 s and 20 s are guesses; both set how long training takes
+1. **Bubble profile:** the flat profile of section 2.3, or the ships' hump, which leaves a
+   large base unprotected from outside?
+2. **Turrets destroyed apart from their base?** Proposed no.
+3. **Lead:** on while one satellite lives (proposed), or only while both do?
+4. **Base sight:** do bases see for their team (proposed: inside turret range), which a
+   turret needs to choose a target no ship has seen?
+5. **Reward weights** between objective_progress, objective and outcome.
+6. **Clock and wave period:** 180 s and 20 s are guesses; both set how long training takes
    to see an outcome.
-10. **Mid-game comeback:** nothing in these rules helps the team that is behind. Wanted?
+7. **Mid-game comeback:** nothing in these rules helps the team that is behind. Wanted?
+
+Answered 2026-12-13 (Author): fields mirrored to start; a respawned ship keeps its memory;
+satellites have a weaker turret and no bubble; the main base and its bubble are large.
