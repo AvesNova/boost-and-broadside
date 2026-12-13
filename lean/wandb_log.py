@@ -3,7 +3,8 @@
 
 One W&B run per stage of a run directory, in v2's project (PROJECT), named
 `<directory>-<stage>` (`<parent>-<stage>` when the directory is named for the stage, as in
-runs/dry-2026-11-28/bc) and grouped by the same base name, so a run's BC and RL sit together.
+runs/dry-2026-11-28/bc) and grouped by the same base name (cut to W&B's 128 characters), so
+a run's BC and RL sit together.
 The W&B run ids are kept in DIR/wandb.json (one per stage), so `--resume DIR` continues the
 same W&B run (resume="allow"). Every series' x-axis is STEP, the stage's environment steps.
 
@@ -37,6 +38,15 @@ def base_name(directory: Path, stage: str) -> str:
     is named for the stage."""
     directory = Path(directory).resolve()
     return directory.parent.name if directory.name == stage else directory.name
+
+
+# W&B's longest group name (a longer one fails the run's start).
+GROUP_LENGTH = 128
+
+
+def group_name(directory: Path, stage: str) -> str:
+    """The run's W&B group: base_name, cut to GROUP_LENGTH characters."""
+    return base_name(directory, stage)[:GROUP_LENGTH]
 
 
 def run_name(directory: Path, stage: str) -> str:
@@ -145,7 +155,7 @@ class WandbLog:
             arguments = dict(
                 project=PROJECT,
                 name=self.name,
-                group=base_name(directory, stage),
+                group=group_name(directory, stage),
                 job_type=stage,
                 id=identifier,
                 resume="allow",
