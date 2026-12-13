@@ -474,8 +474,8 @@ the ones made before the option existed.
 - Data-parallel: `merge` adds each process's handicap steps and per-rung counts.
 - `--fork CKPT --out NEW --updates N [--settings F]` (lean/train.py): a resume of CKPT into a new
   run directory (snapshots copied in), with F's learn fields among `train.FORK_FIELDS` (the
-  lopsided settings, the spread included; the speed-only `collect_cuda_graphs` and
-  `loss_cuda_graphs`) over the checkpoint's; live weights, averages, optimiser, league, teacher
+  `learning_rate`; the lopsided settings, the spread included; the speed-only
+  `collect_cuda_graphs` and `loss_cuda_graphs`) over the checkpoint's; live weights, averages, optimiser, league, teacher
   term, games in progress and generators continue, so a fork without settings repeats the
   source run's next updates (to rounding). The new directory resumes with `--resume NEW`.
   A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
@@ -483,6 +483,12 @@ the ones made before the option existed.
   other change of the rungs is refused. A checkpoint from before `lopsided_spread` loads with
   0.0 (`train.CHECKPOINT_LEARN_ABSENT`), so its resume and its fork without the setting play as
   it did.
+  A forked `learning_rate` takes effect from the fork's first Adam step: the optimiser's
+  restored state holds the source's rate, but every step's rate is set from the LearnConfig
+  before the step (`lean.learn.config.learning_rate`, warm-up and decay counted from the source
+  stage's start). The decay and its floor are not fork fields: a decay's plan is the source stage's
+  (`decay_updates`), so a changed one would not start at the fork. With the schedule-free
+  optimiser the averaging weight keeps the largest rate seen so far, the source's included.
 - Run codes: `learn.lopsided_spread` is in the state only with `lopsided_splits` set
   (`lean.runcodes.settings.GATES`), baseline 0.0: runs without the league keep their numbers
   whatever the default, and B16DR24D / B16CR24C (no value) mean 0.0. The tag is

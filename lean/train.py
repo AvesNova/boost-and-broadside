@@ -41,10 +41,10 @@ that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
 teacher term and league) from a checkpoint's weights, a BC or an RL one: the named weights, or
 without a suffix LearnConfig.handoff's (the EMA by default).
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
-snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the lopsided
-league's, the CUDA-graph switches) over the checkpoint's (any other setting must equal the
-checkpoint's) and `--updates` the stage's new total; without settings it repeats the source
-run's next updates.
+snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the learning
+rate, the lopsided league's, the CUDA-graph switches) over the checkpoint's (any other setting
+must equal the checkpoint's) and `--updates` the stage's new total; without settings it repeats
+the source run's next updates.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -252,8 +252,12 @@ GENERATOR_SEED_OFFSET = 1_000_003
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
 # The LearnConfig fields `--fork` may change from its checkpoint's (none changes a shape the
-# checkpoint holds): the lopsided league's and the speed-only CUDA-graph switches.
+# checkpoint holds): the learning rate, the lopsided league's and the speed-only CUDA-graph
+# switches. The learning rate of every Adam step is set from the LearnConfig before the step
+# (lean.learn.training.update), so a forked learning rate replaces the one the optimiser's
+# restored state holds from the fork's first step.
 FORK_FIELDS = (
+    "learning_rate",
     "collect_cuda_graphs",
     "loss_cuda_graphs",
     "lopsided_splits",

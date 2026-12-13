@@ -462,3 +462,40 @@ def test_an_extended_resume_keeps_the_decay_falling(monkeypatch, tmp_path, capsy
     assert len(rates) == 2 + 4 - resumed_at
     assert all(later <= earlier for earlier, later in zip(rates, rates[1:], strict=False))
     assert load_checkpoint(max((out / "checkpoints").iterdir()))["decay_updates"] == 2
+
+
+def test_a_fork_at_another_learning_rate_steps_at_it(monkeypatch, tmp_path, capsys):
+    """A fork with --settings' learning_rate: every forked update's Adam steps use it (the
+    optimiser's restored state held the source's), and the fork's checkpoint records it."""
+    source, forked = tmp_path / "source", tmp_path / "forked"
+    run(monkeypatch, "--stage", "rl", "--updates", "2", "--out", str(source))
+    settings = tmp_path / "rate.json"
+    rate = SMOKE.learning_rate / 3
+    settings.write_text(json.dumps({"learn": {"learning_rate": rate}}))
+    checkpoint = train.latest_checkpoint(source)
+    assert load_checkpoint(checkpoint)["optimiser"]["param_groups"][0]["lr"] == pytest.approx(
+        SMOKE.learning_rate
+    )
+    capsys.readouterr()
+    run(
+        monkeypatch,
+        "--fork",
+        str(checkpoint),
+        "--out",
+        str(forked),
+        "--updates",
+        "4",
+        "--settings",
+        str(settings),
+    )
+    rates = [
+        float(re.search(r" learning_rate=(\S+)", line).group(1))
+        for line in capsys.readouterr().out.splitlines()
+        if re.match(r"rl update \d+ steps ", line)
+    ]
+    assert len(rates) == 4 - load_checkpoint(checkpoint)["updates"]
+    assert rates == pytest.approx([rate] * len(rates))
+    final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
+    assert final["learn_config"]["learning_rate"] == pytest.approx(rate)
+    assert final["plan"]["settings"]["learn"]["learning_rate"] == pytest.approx(rate)
+    assert final["optimiser"]["param_groups"][0]["lr"] == pytest.approx(rate)
