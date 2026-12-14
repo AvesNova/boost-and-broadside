@@ -61,7 +61,8 @@ def test_scan_withholds_secrets_and_personal_data_only(tmp_path):
     for name, text in lines.items():
         (tmp_path / name).write_text("line one\n" + text)
     (tmp_path / "weights.pt").write_bytes(b"someone@example.org")
-    reasons = hf_backup.withheld(tmp_path, [*lines, "weights.pt"])
-    assert set(reasons) == set(lines) - {"clean.log"}
+    (tmp_path / "wandb.tar").write_bytes(b"")
+    reasons = hf_backup.withheld(tmp_path, [*lines, "weights.pt", "wandb.tar"])
+    assert set(reasons) == set(lines) - {"clean.log"} | {"wandb.tar"}
     assert reasons["address.sh"] == "IPv4 address at line 2"
     assert all("example" not in reason and "hf_" not in reason for reason in reasons.values())

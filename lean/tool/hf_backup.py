@@ -17,9 +17,10 @@ are skipped, so a finished run costs one listing. Never uploaded: W&B folders (t
 W&B), compile caches, bytecode, virtual environments, `.git`, pid, lock and key files, and files
 changed in the last two minutes (picked up by the next backup). The repository is public, so
 every text file about to go up is first scanned for secrets and personal data (API tokens and
-keys, private keys, email addresses, IPv4 addresses, ssh logins to rented machines): a file with
-a match is withheld and named with the kind and line, never the value. A lock keeps two backups
-from overlapping. The token comes from HF_TOKEN only and is never printed. One log line per source;
+keys, private keys, email addresses, IPv4 addresses, ssh logins to rented machines), and
+archives are not uploaded: a flagged file is withheld and named with the kind and line, never
+the value. A lock keeps two backups from overlapping. The token comes from HF_TOKEN only and is
+never printed. One log line per source;
 exit status 1 if any source failed (the others still run).
 """
 
@@ -86,11 +87,15 @@ SENSITIVE_PATTERNS = {
     "IPv4 address": re.compile(r"(?<![\w.=~<>-])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
 }
 HARMLESS_ADDRESSES = ("127.0.0.1", "0.0.0.0", "255.255.255.255")
+# Archives are withheld whole: their contents are not scanned.
+ARCHIVE_SUFFIXES = (".tar", ".tgz", ".gz", ".zip", ".7z", ".xz", ".bz2", ".zst")
 
 
 def sensitive(path: pathlib.Path) -> str | None:
     """'<kind> at line <n>' for the first secret or personal datum in a scanned text file, else
-    None. Files with other suffixes are not read."""
+    None. Archives are flagged unread; files with other suffixes are not read."""
+    if path.suffix.lower() in ARCHIVE_SUFFIXES:
+        return "archive (contents not scanned)"
     if path.suffix.lower() not in SCANNED_SUFFIXES:
         return None
     try:
