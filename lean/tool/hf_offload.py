@@ -28,7 +28,8 @@ Every run writes the plan to `data/cache/offload-plan.tsv` (path, bytes, keep|of
 repository path). `--upload` uploads every file the repository lacks at the same size, one
 commit per chunk of an area (at most UPLOAD_CHUNK bytes and UPLOAD_FILES files: the Hub limits
 commits per hour), recording each commit's files in
-`data/cache/hf-offload/uploaded.tsv` (the repository listing is what a restart trusts).
+`data/cache/hf-offload/uploaded.tsv` (the repository listing is what a restart trusts). A text
+file the backup's scan flags (secrets, email or IP addresses) is withheld, so never deleted.
 `--delete` deletes an offload file only when the repository holds it at the same size with an
 LFS sha256 equal to the local file's, and logs each deletion to `data/cache/offload-deleted.tsv`
 (path, bytes, repository path). Local sha256 values are kept in `data/cache/hf-offload/hashes.tsv`
@@ -419,6 +420,10 @@ def upload(
             if entry.remote.startswith(area.prefix + "/"):
                 held = remote.get(entry.remote)
                 if held is None or held.size != entry.size:
+                    reason = hf_backup.sensitive(entry.path)
+                    if reason is not None:
+                        print(f"hf_offload: withheld {entry.remote}: {reason}", flush=True)
+                        continue
                     missing.append((area, entry))
     total = sum(entry.size for _, entry in missing)
     print(f"hf_offload: {len(missing)} files ({total / 1e9:.2f} GB) to upload", flush=True)

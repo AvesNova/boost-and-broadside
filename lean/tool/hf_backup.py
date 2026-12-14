@@ -15,8 +15,11 @@ Sources, under the data folder (default: the `data` folder next to the repositor
 Each source is one `HfApi.upload_folder` call; files the repository already holds at the same size
 are skipped, so a finished run costs one listing. Never uploaded: W&B folders (the runs are on
 W&B), compile caches, bytecode, virtual environments, `.git`, pid, lock and key files, and files
-changed in the last two minutes (picked up by the next backup). A lock keeps two backups from
-overlapping. The token comes from HF_TOKEN only and is never printed. One log line per source;
+changed in the last two minutes (picked up by the next backup). The repository is public, so
+every text file about to go up is first scanned for secrets and personal data (API tokens and
+keys, private keys, email addresses, IPv4 addresses, ssh logins to rented machines): a file with
+a match is withheld and named with the kind and line, never the value. A lock keeps two backups
+from overlapping. The token comes from HF_TOKEN only and is never printed. One log line per source;
 exit status 1 if any source failed (the others still run).
 """
 
@@ -26,6 +29,7 @@ import dataclasses
 import fcntl
 import os
 import pathlib
+import re
 import sqlite3
 import sys
 import time
@@ -57,6 +61,62 @@ IGNORED_FILES = (
     "*.sqlite-wal",
     "*.sqlite-journal",
 )
+
+# Files with these suffixes are read as text and scanned before upload; others are not scanned.
+SCANNED_SUFFIXES = (
+    ".log", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".md", ".sh",
+    ".py", ".cfg", ".ini", ".out", ".err", ".smi", ".service", ".timer", ".slurm", "",
+)  # fmt: skip
+SENSITIVE_PATTERNS = {
+    "Hugging Face token": re.compile(r"hf_[A-Za-z0-9]{30,}"),
+    "API key (sk-)": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    "GitHub token": re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
+    "private key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
+    "credential assignment": re.compile(
+        r"(?:WANDB_API_KEY|HF_TOKEN|VAST_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|"
+        r"OPENROUTER_API_KEY|api_key|Authorization)[\"']?\s*[=:]\s*[\"']?(?:Bearer\s+)?"
+        r"[A-Za-z0-9_\-]{16,}",
+        re.IGNORECASE,
+    ),
+    "email address": re.compile(
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+    ),
+    "ssh login": re.compile(r"\broot@|\bssh\d*\.vast\.ai\b"),
+    # Four dot-separated numbers not inside a longer dotted or package==version string.
+    "IPv4 address": re.compile(r"(?<![\w.=~<>-])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
+}
+HARMLESS_ADDRESSES = ("127.0.0.1", "0.0.0.0", "255.255.255.255")
+
+
+def sensitive(path: pathlib.Path) -> str | None:
+    """'<kind> at line <n>' for the first secret or personal datum in a scanned text file, else
+    None. Files with other suffixes are not read."""
+    if path.suffix.lower() not in SCANNED_SUFFIXES:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as text:
+            for number, line in enumerate(text, 1):
+                for kind, pattern in SENSITIVE_PATTERNS.items():
+                    for match in pattern.finditer(line):
+                        if kind == "IPv4 address" and (
+                            match.group() in HARMLESS_ADDRESSES
+                            or any(int(part) > 255 for part in match.group().split("."))
+                        ):
+                            continue
+                        return f"{kind} at line {number}"
+    except OSError:
+        return None
+    return None
+
+
+def withheld(folder: pathlib.Path, names: list[str]) -> dict[str, str]:
+    """{name: reason} of the files under `folder` that `sensitive` flags."""
+    reasons = {}
+    for name in names:
+        reason = sensitive(folder / name)
+        if reason is not None:
+            reasons[name] = reason
+    return reasons
 
 
 def ignore_patterns() -> list[str]:
@@ -171,6 +231,10 @@ def upload(api, repository: str, source: Source, now: float) -> tuple[int, int, 
     changed = [
         (name, size) for name, size in files if remote.get(f"{source.prefix}/{name}") != size
     ]
+    flagged = withheld(source.folder, [name for name, _ in changed])
+    for name, reason in flagged.items():
+        print(f"hf_backup: withheld {source.prefix}/{name}: {reason}", flush=True)
+    changed = [(name, size) for name, size in changed if name not in flagged]
     if changed:
         api.upload_folder(
             repo_id=repository,
@@ -195,6 +259,8 @@ def main() -> int:
         total = 0
         for source in sources(args.data):
             files = plan(source, now)
+            for name, reason in withheld(source.folder, [name for name, _ in files]).items():
+                print(f"withheld {source.prefix}/{name}: {reason}", flush=True)
             size = sum(size for _, size in files)
             total += size
             print(f"{source.prefix:70s} {len(files):6d} files {size_text(size):>10s}", flush=True)
@@ -216,7 +282,7 @@ def main() -> int:
 
     api = HfApi()
     if not api.repo_exists(args.repository):
-        api.create_repo(args.repository, private=True)
+        api.create_repo(args.repository, private=False)
     failed = 0
     for source in sources(args.data):
         started = time.monotonic()

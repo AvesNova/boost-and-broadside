@@ -46,3 +46,22 @@ def test_ratings_upload_store_snapshots_not_live_files(tmp_path):
     snapshot = sqlite3.connect(sources["ratings/stores"].folder / "store-sd-elo.sqlite")
     assert snapshot.execute("select count(*) from games").fetchone()[0] == 50
     store.close()
+
+
+def test_scan_withholds_secrets_and_personal_data_only(tmp_path):
+    lines = {
+        "clean.log": "torch==2.15.0 nvidia-cufft==11.3.3.83 driver 595.112.07 at 127.0.0.1\n",
+        "token.log": "HF_TOKEN=hf_" + "a" * 34 + "\n",
+        "email.json": '{"user": "someone@example.org"}\n',
+        "address.sh": "rsync -e 'ssh -p 2222' 203.0.113.7:/workspace .\n",
+        "login.sh": "ssh root@ssh5.vast.ai\n",
+        "key.txt": "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+        "wandb.yaml": "WANDB_API_KEY: " + "0123456789abcdef" * 2 + "\n",
+    }
+    for name, text in lines.items():
+        (tmp_path / name).write_text("line one\n" + text)
+    (tmp_path / "weights.pt").write_bytes(b"someone@example.org")
+    reasons = hf_backup.withheld(tmp_path, [*lines, "weights.pt"])
+    assert set(reasons) == set(lines) - {"clean.log"}
+    assert reasons["address.sh"] == "IPv4 address at line 2"
+    assert all("example" not in reason and "hf_" not in reason for reason in reasons.values())

@@ -172,6 +172,10 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
 consistent snapshots under `ratings/stores`), `data/archive` and `data/remote` to a Hugging Face repository, one
 `upload_folder` call per source, skipping files the repository already holds at the same size.
 W&B folders, caches, pid/lock/key files and files changed in the last two minutes are left out.
+The repository is public: text files about to go up are scanned (`sensitive`) for API tokens and
+keys, private keys, email addresses, IPv4 addresses and ssh logins to rented machines, and a file
+with a match is withheld (logged with the kind and line, never the value). `hf_offload` applies
+the same scan.
 `--dry-run` prints the plan with sizes and needs no token.
 
 The token comes only from `HF_TOKEN`, via `with-secrets huggingface`. The timer runs the backup
