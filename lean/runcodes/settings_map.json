@@ -16,6 +16,8 @@
  "learn.bc_warmup_steps": "bc",
  "learn.learning_rate_decay": "both",
  "learn.learning_rate_floor": "both",
+ "learn.learning_rate_cooldown": "both",
+ "learn.learning_rate_cooldown_floor": "both",
  "learn.adam_epsilon": "both",
  "learn.optimiser": "both",
  "learn.schedule_free_momentum": "both",

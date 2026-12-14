@@ -529,6 +529,33 @@ def test_a_learning_rate_decay_falls_from_the_peak_to_the_floor_over_the_stage(d
         assert quarter == pytest.approx(peak - (peak - floor) / 4)
 
 
+@pytest.mark.parametrize("cooldown", ["linear", "cosine"])
+def test_a_cooldown_scales_the_rate_down_over_its_window_only(cooldown):
+    """The cool-down's factor is 1 before its window, falls to learning_rate_cooldown_floor at
+    the window's last step (half-way at its middle) and stays there; "off", or no window,
+    leaves the schedule as it is."""
+    config = dataclasses.replace(
+        LearnConfig(), learning_rate_cooldown=cooldown, learning_rate_cooldown_floor=0.1
+    )
+    peak = config.learning_rate
+    begin, end = 3 * config.warmup_steps, 3 * config.warmup_steps + 101
+    window = (begin, end)
+    assert learning_rate(config, begin - 1, cooldown=window) == pytest.approx(peak)
+    assert learning_rate(config, begin, cooldown=window) == pytest.approx(peak)
+    assert learning_rate(config, begin + 50, cooldown=window) == pytest.approx(0.55 * peak)
+    assert learning_rate(config, end - 1, cooldown=window) == pytest.approx(0.1 * peak)
+    assert learning_rate(config, 10 * end, cooldown=window) == pytest.approx(0.1 * peak)
+    rates = [learning_rate(config, step, cooldown=window) for step in range(begin, end)]
+    assert all(later <= earlier for earlier, later in zip(rates, rates[1:], strict=False))
+    if cooldown == "linear":
+        assert rates[25] == pytest.approx(peak * (0.1 + 0.9 * 0.75))
+    assert learning_rate(config, end - 1) == pytest.approx(peak)
+    off = dataclasses.replace(config, learning_rate_cooldown="off")
+    assert learning_rate(off, end - 1, cooldown=window) == pytest.approx(peak)
+    with pytest.raises(ValueError):
+        learning_rate(dataclasses.replace(config, learning_rate_cooldown="step"), 0)
+
+
 def test_a_learning_rate_decay_needs_the_stage_length_and_a_known_name():
     with pytest.raises(ValueError):
         learning_rate(dataclasses.replace(LearnConfig(), learning_rate_decay="cosine"), 0)

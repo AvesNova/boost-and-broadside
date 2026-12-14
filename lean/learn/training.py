@@ -981,6 +981,7 @@ def update(
     cloning: bool = False,
     step_index: int = 0,
     total_steps: int | None = None,
+    cooldown: tuple[int, int] | None = None,
     generator=None,
     compiled: bool = False,
     gradients: bool = False,
@@ -1042,8 +1043,9 @@ def update(
     gradient point during it (lean.train collects the rollout at the gradient point, so the
     ratio starts at 1) (the target pass and both diagnostics read that point; the
     update ratios compare the averages). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k, total_steps, cloning) (`total_steps`: the stage's
-    Adam steps, which the cosine and linear decays need); `adam_steps` reports the steps
+    is learning_rate(config, step_index + k, total_steps, cloning, cooldown) (`total_steps`:
+    the stage's Adam steps, which the cosine and linear decays need; `cooldown`: the cool-down's
+    window in Adam steps, lean.learn.config.learning_rate); `adam_steps` reports the steps
     attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
@@ -1133,7 +1135,7 @@ def update(
     epoch_steps = []
     usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index, total_steps, cloning)
+    rate = learning_rate(config, step_index, total_steps, cloning, cooldown)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
@@ -1231,7 +1233,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps, total_steps, cloning)
+                rate = learning_rate(config, step_index + steps, total_steps, cloning, cooldown)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 if parallel is not None:

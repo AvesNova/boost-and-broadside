@@ -41,10 +41,19 @@ that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
 teacher term and league) from a checkpoint's weights, a BC or an RL one: the named weights, or
 without a suffix LearnConfig.handoff's (the EMA by default).
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
-snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the learning
-rate, the lopsided league's, the CUDA-graph switches) over the checkpoint's (any other setting
-must equal the checkpoint's) and `--updates` the stage's new total; without settings it repeats
-the source run's next updates.
+snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the learning rate and
+its cool-down, the lopsided league's, the CUDA-graph switches) over the checkpoint's (any other
+setting must equal the checkpoint's) and `--updates` the stage's new total; without settings it
+repeats the source run's next updates. A cool-down from any checkpoint of a long run:
+
+    python -m lean.train --fork RUN/checkpoints/rl_N.pt --out NEW --updates M --settings F
+    # F: {"learn": {"learning_rate_cooldown": "linear", "learning_rate_cooldown_floor": 0.1}}
+
+falls the rate (the source's, or F's `learning_rate`) linearly (or "cosine") from the fork's
+first Adam step to 0.1 x at the last step of update M; the window is kept in the checkpoints
+(`cooldown_updates`), so `--resume NEW` continues it (an extension past M runs at the floor).
+A fork of a BC stage's last checkpoint (stage all) starts the run's RL stage as the run did
+(the same hand-off and generator states) under the fork's settings.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -252,12 +261,16 @@ GENERATOR_SEED_OFFSET = 1_000_003
 DEAL_SEED_OFFSET = 2_000_003
 SETTINGS_SECTIONS = ("learn", "game", "model")
 # The LearnConfig fields `--fork` may change from its checkpoint's (none changes a shape the
-# checkpoint holds): the learning rate, the lopsided league's and the speed-only CUDA-graph
-# switches. The learning rate of every Adam step is set from the LearnConfig before the step
-# (lean.learn.training.update), so a forked learning rate replaces the one the optimiser's
-# restored state holds from the fork's first step.
+# checkpoint holds): the learning rate and its cool-down, the lopsided league's and the
+# speed-only CUDA-graph switches. The learning rate of every Adam step is set from the
+# LearnConfig before the step (lean.learn.training.update), so a forked learning rate replaces
+# the one the optimiser's restored state holds from the fork's first step. A fork whose settings
+# name learning_rate_cooldown starts the cool-down's window at the checkpoint's update
+# (forked_run).
 FORK_FIELDS = (
     "learning_rate",
+    "learning_rate_cooldown",
+    "learning_rate_cooldown_floor",
     "collect_cuda_graphs",
     "loss_cuda_graphs",
     "lopsided_splits",
@@ -387,6 +400,10 @@ class Stage:
     # The updates the learning rate's decay falls over: the plan at the stage's start, kept
     # when a resume extends `updates`, so the rate never rises again (past it, the floor).
     decay_updates: int
+    # The cool-down's window (LearnConfig.learning_rate_cooldown): its first update and the
+    # update after its last; a fresh stage's whole plan, or from a `--fork` that sets the
+    # cool-down to the fork's planned total; kept by a resume (past it, the floor). None: none.
+    cooldown_updates: tuple[int, int] | None = None
 
 
 def random_states(generator, device, deals=None) -> dict:
@@ -461,6 +478,7 @@ def save_run(
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
         decay_updates=stage.decay_updates,
+        cooldown_updates=stage.cooldown_updates,
         optimiser=stage.optimiser.state_dict(),
         league=stage.league.state(),
         game_state=stage.state,
@@ -522,6 +540,7 @@ def new_stage(
         state,
         carry,
         updates,
+        (0, updates) if config.learning_rate_cooldown != "off" else None,
     )
 
 
@@ -560,6 +579,17 @@ def restored_stage(
             f"({config.learning_rate_floor} x the learning rate)",
             flush=True,
         )
+    cooldown_updates = checkpoint.get("cooldown_updates")
+    if cooldown_updates is not None:
+        cooldown_updates = tuple(cooldown_updates)
+        if updates > cooldown_updates[1] and config.learning_rate_cooldown != "off":
+            print(
+                f"warning: {checkpoint['stage']} extended to {updates} updates; the "
+                f"{config.learning_rate_cooldown} cool-down keeps its window of updates "
+                f"{cooldown_updates[0]}-{cooldown_updates[1]}, so the extra updates run at its "
+                f"floor ({config.learning_rate_cooldown_floor} x the rate)",
+                flush=True,
+            )
     return Stage(
         checkpoint["stage"],
         updates,
@@ -573,6 +603,7 @@ def restored_stage(
         checkpoint["game_state"],
         checkpoint["carry"],
         decay_updates,
+        cooldown_updates,
     )
 
 
@@ -690,6 +721,11 @@ def run_stage(
             store,
             step_index=stage.adam_steps,
             total_steps=stage.decay_updates * config.epochs * config.minibatches,
+            cooldown=None
+            if stage.cooldown_updates is None
+            else tuple(
+                updates * config.epochs * config.minibatches for updates in stage.cooldown_updates
+            ),
             generator=generator,
             compiled=compiled,
             gradients=main and every > 0 and index % every == 0,
@@ -1065,6 +1101,15 @@ def forked_run(arguments, parser, device, rank: int, processes: int):
     }
     plan["fork"] = str(path)
     plan["updates"] = arguments.updates
+    if "learning_rate_cooldown" in settings["learn"]:
+        # The cool-down falls from the checkpoint's update to the forked stage's planned end.
+        planned = arguments.updates if resumed["stage"] == "rl" else plan["bc_updates"]
+        resumed = {
+            **resumed,
+            "cooldown_updates": None
+            if config.learning_rate_cooldown == "off"
+            else (resumed["updates"], planned),
+        }
     if plan.get("processes", 1) != processes:
         parser.error(
             f"{path} is from a run of {plan.get('processes', 1)} processes: fork it with as many"
@@ -1578,6 +1623,14 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 f"{resumed['steps']} steps) into {arguments.out}",
                 flush=True,
             )
+            window = resumed.get("cooldown_updates")
+            if window is not None and config.learning_rate_cooldown != "off":
+                print(
+                    f"fork: {config.learning_rate_cooldown} learning-rate cool-down over "
+                    f"{resumed['stage']} updates {window[0]}-{window[1]} to "
+                    f"{config.learning_rate_cooldown_floor} x the rate",
+                    flush=True,
+                )
     elif arguments.resume is not None:
         path = latest_checkpoint(arguments.resume)
         resumed = load_checkpoint(path, device)

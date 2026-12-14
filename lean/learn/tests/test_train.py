@@ -499,3 +499,116 @@ def test_a_fork_at_another_learning_rate_steps_at_it(monkeypatch, tmp_path, caps
     assert final["learn_config"]["learning_rate"] == pytest.approx(rate)
     assert final["plan"]["settings"]["learn"]["learning_rate"] == pytest.approx(rate)
     assert final["optimiser"]["param_groups"][0]["lr"] == pytest.approx(rate)
+
+
+def printed_rates(lines: list[str]) -> dict[int, float]:
+    """The printed learning rate of each RL update line, by update index."""
+    rates = {}
+    for line in lines:
+        found = re.match(r"rl update (\d+) steps .* learning_rate=(\S+)", line)
+        if found:
+            rates[int(found.group(1))] = float(found.group(2))
+    return rates
+
+
+def test_a_fork_cools_the_learning_rate_down_to_its_end_and_a_resume_keeps_the_window(
+    monkeypatch, tmp_path, capsys
+):
+    """A fork with a linear cool-down (floor 0.1) from RL update 2 to 6: every forked update's
+    rate (its last Adam step's) follows the fall from the source's rate to the floor at the
+    window's last step; the checkpoints keep the window and the settings, and a resume of the
+    fork's middle checkpoint, extended to 8 updates, repeats updates 4 and 5 and runs the
+    extension at the floor."""
+    source, forked, resumed = tmp_path / "source", tmp_path / "forked", tmp_path / "resumed"
+    run(monkeypatch, "--stage", "rl", "--updates", "2", "--out", str(source))
+    checkpoint = train.latest_checkpoint(source)
+    assert load_checkpoint(checkpoint)["updates"] == 2
+    settings = tmp_path / "cooldown.json"
+    settings.write_text(
+        json.dumps(
+            {"learn": {"learning_rate_cooldown": "linear", "learning_rate_cooldown_floor": 0.1}}
+        )
+    )
+    capsys.readouterr()
+    run(
+        monkeypatch,
+        "--fork",
+        str(checkpoint),
+        "--out",
+        str(forked),
+        "--updates",
+        "6",
+        "--settings",
+        str(settings),
+    )
+    first = capsys.readouterr().out.splitlines()
+    assert any("linear learning-rate cool-down over rl updates 2-6" in line for line in first)
+    steps_per_update = SMOKE.epochs * SMOKE.minibatches
+    begin, end = 2 * steps_per_update, 6 * steps_per_update
+    peak = SMOKE.learning_rate
+
+    def expected(update: int) -> float:
+        last_step = (update + 1) * steps_per_update - 1
+        progress = min(1.0, (last_step - begin) / (end - 1 - begin))
+        return peak * (0.1 + 0.9 * (1.0 - progress))
+
+    rates = printed_rates(first)
+    assert sorted(rates) == [2, 3, 4, 5]
+    for update, rate in rates.items():
+        assert rate == pytest.approx(expected(update), rel=1e-3), update
+    assert rates[5] == pytest.approx(0.1 * peak, rel=1e-3)
+    final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
+    assert tuple(final["cooldown_updates"]) == (2, 6)
+    assert final["learn_config"]["learning_rate_cooldown"] == "linear"
+    assert final["plan"]["settings"]["learn"]["learning_rate_cooldown"] == "linear"
+
+    middle = forked / "checkpoints" / f"rl_{4 * PER_UPDATE:012d}.pt"
+    assert tuple(load_checkpoint(middle, "cpu")["cooldown_updates"]) == (2, 6)
+    (resumed / "checkpoints").mkdir(parents=True)
+    shutil.copy(middle, resumed / "checkpoints" / middle.name)
+    shutil.copytree(forked / "snapshots", resumed / "snapshots")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "lean.train",
+            "--device",
+            "cpu",
+            "--wandb",
+            "off",
+            "--resume",
+            str(resumed),
+            "--updates",
+            "8",
+        ],
+    )
+    train.main()
+    second = capsys.readouterr().out.splitlines()
+    assert any(
+        line.startswith("warning: rl extended to 8 updates; the linear cool-down")
+        for line in second
+    )
+    again = printed_rates(second)
+    assert sorted(again) == [4, 5, 6, 7]
+    assert without_timing(first, (4, 5)) == without_timing(second, (4, 5))
+    assert again[6] == again[7] == pytest.approx(0.1 * peak, rel=1e-3)
+    assert tuple(load_checkpoint(train.latest_checkpoint(resumed), "cpu")["cooldown_updates"]) == (
+        2,
+        6,
+    )
+
+
+def test_a_fork_of_the_last_bc_checkpoint_repeats_the_runs_rl_stage(monkeypatch, tmp_path, capsys):
+    """A stage-all run's last BC checkpoint forked without settings: the BC stage is done, its
+    hand-off starts RL with the BC's generator states, so the RL updates are the straight
+    run's (`--stage rl --start bc.pt` reseeds and deals other games)."""
+    straight, forked = tmp_path / "straight", tmp_path / "forked"
+    run(monkeypatch, "--out", str(straight))
+    first = capsys.readouterr().out.splitlines()
+    last_bc = straight / "checkpoints" / f"bc_{SMOKE.bc_updates * PER_UPDATE:012d}.pt"
+    assert load_checkpoint(last_bc, "cpu")["updates"] == SMOKE.bc_updates
+    run(monkeypatch, "--fork", str(last_bc), "--out", str(forked), "--updates", "2")
+    second = capsys.readouterr().out.splitlines()
+    after = (0, 1)
+    assert len(without_timing(second, after)) == 4
+    assert without_timing(first, after) == without_timing(second, after)

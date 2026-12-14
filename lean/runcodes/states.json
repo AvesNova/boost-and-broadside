@@ -750,7 +750,9 @@
   "model.enemy_action_head": false,
   "model.horizon_fate": false,
   "model.horizon_incoming": false,
-  "model.horizon_shield": false
+  "model.horizon_shield": false,
+  "learn.learning_rate_cooldown": "off",
+  "learn.learning_rate_cooldown_floor": 0.1
  },
  "epochs": [
   {

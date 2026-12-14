@@ -489,6 +489,24 @@ the ones made before the option existed.
   stage's start). The decay and its floor are not fork fields: a decay's plan is the source stage's
   (`decay_updates`), so a changed one would not start at the fork. With the schedule-free
   optimiser the averaging weight keeps the largest rate seen so far, the source's included.
+- Cool-down from a checkpoint (`learning_rate_cooldown` "off" | "linear" | "cosine",
+  `learning_rate_cooldown_floor`, default 0.1; both fork fields): a factor on top of the
+  warm-up and decay, 1 before its window, falling to the floor at the window's last Adam step and
+  staying there. The window (`Stage.cooldown_updates`, saved in every checkpoint as
+  `cooldown_updates`) is a fresh stage's whole plan, or, for a `--fork` whose `--settings` name
+  `learning_rate_cooldown`, from the checkpoint's update to the fork's `--updates` (naming it
+  again in a later fork restarts the window there; "off" removes it). A resume keeps the window;
+  an extension past it runs at the floor (with a warning, as the decay's). The start value is
+  the rate the schedule gives at the fork: the source's, or the fork's `learning_rate` when the
+  settings also give one. So a cool-down can branch off any checkpoint of a long constant run:
+  `--fork RUN/checkpoints/rl_N.pt --out NEW --updates M --settings F` with F
+  `{"learn": {"learning_rate_cooldown": "linear", "learning_rate_cooldown_floor": 0.1}}`.
+  The decay stays a non-fork field: its plan is the source stage's.
+- A fork of a stage-all run's last BC checkpoint (`checkpoints/bc_<steps>.pt` at the BC plan's
+  end) finds the BC stage done, hands its EMA to RL and starts RL with the BC's generator
+  states, exactly as the run's own RL stage began (test_train.py); with `--settings` it starts
+  that RL stage under the forked fields (the 2026-12-14 learning-rate sweep). `--stage rl
+  --start bc.pt` gives the same hand-off weights but reseeds the generators (other deals).
 - Run codes: `learn.lopsided_spread` is in the state only with `lopsided_splits` set
   (`lean.runcodes.settings.GATES`), baseline 0.0: runs without the league keep their numbers
   whatever the default, and B16DR24D / B16CR24C (no value) mean 0.0. The tag is

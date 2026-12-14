@@ -119,9 +119,10 @@ class LearnConfig:
     stream_rollout: bool = True
     # Optimiser (docs/rewrite/literature-recipe-2.md section 4): Adam without weight decay,
     # fused, global gradient clip; a step whose gradient norm is not finite is skipped. The
-    # learning rate rises linearly over the stage's warm-up, then stays constant (no cooldown
-    # yet): `warmup_steps` Adam steps in RL (2 / (1 - beta2) at beta2 0.999: about 16 updates
-    # at 128 steps each), `bc_warmup_steps` in the BC stage (4 updates at 128 steps each).
+    # learning rate rises linearly over the stage's warm-up, then stays constant (or decays, or
+    # cools down, below): `warmup_steps` Adam steps in RL (2 / (1 - beta2) at beta2 0.999: about
+    # 16 updates at 128 steps each), `bc_warmup_steps` in the BC stage (4 updates at 128 steps
+    # each).
     learning_rate: float = 3e-4
     warmup_steps: int = 2000
     bc_warmup_steps: int = 512
@@ -130,6 +131,13 @@ class LearnConfig:
     # the stage's last Adam step (the stage's planned updates x epochs x minibatches).
     learning_rate_decay: str = "constant"
     learning_rate_floor: float = 0.0
+    # A cool-down on top of the schedule above: "off" (the default), or "linear" or "cosine": a
+    # fall of the rate by the factor 1 -> learning_rate_cooldown_floor over a window of updates
+    # (lean.train: a fresh stage's whole plan; a `--fork` that sets it, from the checkpoint's
+    # update to the fork's planned total), kept in the checkpoint (`cooldown_updates`) so a
+    # resume continues the same window. Both are `--fork` fields (lean.train.FORK_FIELDS).
+    learning_rate_cooldown: str = "off"
+    learning_rate_cooldown_floor: float = 0.1
     adam_epsilon: float = 1e-5
     # The optimiser: "adam" (the default: the fused Adam above) or "schedule_free_adamw"
     # (lean.learn.schedule_free; Defazio et al. 2024): AdamW whose gradient is taken at an
@@ -419,6 +427,7 @@ class LearnConfig:
 
 
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
+LEARNING_RATE_COOLDOWNS = ("off", "linear", "cosine")
 PACKING_LAYOUTS = ("off", "fixed_row", "row_per_size")
 
 
@@ -469,18 +478,50 @@ def stage_warmup_steps(config: LearnConfig, cloning: bool) -> int:
 
 
 def learning_rate(
-    config: LearnConfig, step: int, total_steps: int | None = None, cloning: bool = False
+    config: LearnConfig,
+    step: int,
+    total_steps: int | None = None,
+    cloning: bool = False,
+    cooldown: tuple[int, int] | None = None,
 ) -> float:
     """Learning rate of Adam step `step` (from 0, counted from the stage's start): linear
     warm-up over the stage's warm-up steps (stage_warmup_steps; `cloning` the BC stage), then
     config.learning_rate_decay: constant, or a cosine or linear fall to
     config.learning_rate_floor x config.learning_rate at step `total_steps` - 1 (the stage's
-    Adam steps; needed by the two decays) and beyond."""
+    Adam steps; needed by the two decays) and beyond. With config.learning_rate_cooldown and a
+    `cooldown` window (its first Adam step and the step after its last), that rate times a
+    factor falling (linear or cosine) from 1 at the window's first step to
+    config.learning_rate_cooldown_floor at its last and beyond (1 before the window)."""
     if config.learning_rate_decay not in LEARNING_RATE_DECAYS:
         raise ValueError(
             f"learning_rate_decay is {config.learning_rate_decay!r}, not one of "
             f"{LEARNING_RATE_DECAYS}"
         )
+    if config.learning_rate_cooldown not in LEARNING_RATE_COOLDOWNS:
+        raise ValueError(
+            f"learning_rate_cooldown is {config.learning_rate_cooldown!r}, not one of "
+            f"{LEARNING_RATE_COOLDOWNS}"
+        )
+    factor = 1.0
+    if config.learning_rate_cooldown != "off" and cooldown is not None:
+        begin, end = cooldown
+        progress = min(1.0, max(0.0, (step - begin) / max(1, end - 1 - begin)))
+        floor = config.learning_rate_cooldown_floor
+        factor = falling(config.learning_rate_cooldown, progress, floor)
+    return factor * scheduled_rate(config, step, total_steps, cloning)
+
+
+def falling(shape: str, progress: float, floor: float) -> float:
+    """A factor falling from 1 at `progress` 0 to `floor` at 1: "linear" or "cosine"."""
+    if shape == "cosine":
+        remaining = 0.5 * (1.0 + math.cos(math.pi * progress))
+    else:
+        remaining = 1.0 - progress
+    return floor + (1.0 - floor) * remaining
+
+
+def scheduled_rate(config: LearnConfig, step: int, total_steps: int | None, cloning: bool) -> float:
+    """learning_rate's warm-up and decay, without the cool-down."""
     warmup = stage_warmup_steps(config, cloning)
     rate = config.learning_rate * min(1.0, (step + 1) / max(1, warmup))
     if config.learning_rate_decay == "constant":
@@ -489,9 +530,4 @@ def learning_rate(
         raise ValueError(f"the {config.learning_rate_decay} decay needs the stage's Adam steps")
     decay_steps = max(1, total_steps - 1 - warmup)
     progress = min(1.0, max(0.0, (step - warmup) / decay_steps))
-    if config.learning_rate_decay == "cosine":
-        remaining = 0.5 * (1.0 + math.cos(math.pi * progress))
-    else:
-        remaining = 1.0 - progress
-    floor = config.learning_rate_floor
-    return rate * (floor + (1.0 - floor) * remaining)
+    return rate * falling(config.learning_rate_decay, progress, config.learning_rate_floor)
