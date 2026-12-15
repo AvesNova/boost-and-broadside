@@ -3,7 +3,7 @@
   "stage": "rl",
   "seed": 2,
   "commit": "core@e15b56c8",
-  "start": "/home/vizia/avesnova/boost-and-broadside/data/runs/B16CR36C_ns010-learning_rate0.0001-game_tokencross/checkpoints/rl_000201326592.pt",
+  "start": "/home/vizia/avesnova/boost-and-broadside/data/runs/B16CR36C_ns010-learning_rate0.0001-game_tokencross/checkpoints/rl_000200278016.pt",
   "exploit": null,
   "source": "settings:/tmp/claude-1000/s/504041325713/scratchpad/codes/s-C-cooldown.json"
  },
