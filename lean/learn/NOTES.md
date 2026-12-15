@@ -13,6 +13,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
     python -m lean.train --resume DIR [--updates N]        # DIR's latest checkpoint (or a file)
     python -m lean.train --fork CKPT --out NEW --updates N [--settings F]  # CKPT continued in NEW
     python -m lean.train --smoke --device cpu [--stage bc|rl]     # tiny, eager
+    python -m lean.train ... --live-snapshots                # the live weights after every RL update
     python -m lean.train ... --wandb online|offline|off    # W&B (default online; off without --out)
     TORCH_ELASTIC_SHUTDOWN_TIMEOUT=600 torchrun --standalone --nproc_per_node N -m lean.train ...
                                                            # data-parallel on N GPUs (lean/train.py: stopping)
@@ -988,6 +989,23 @@ lean/train.py), a `diagnostics_json` line on the cadence, and a WARNING when a l
 explained variance is below 0 from update 8 of a stage. The compiled loss and advance gain
 reductions only (same graphs, static); the training's results are the same
 (test_diagnostics.py).
+
+## Live snapshots for post-hoc averaging (2026-12-16; off by default)
+
+`LearnConfig.live_snapshots` writes the live state dict after every RL update to
+`RUN/snapshots/live_<steps>.pt` (with `steps` and the update's index; ~8.9 MB each, ~0.85 GB
+per 96 updates), so other averages than the trainer's EMA (0.95 per update) can be built
+after the run and rated beside it. Training is unchanged: the write comes after the averages'
+update, one blocking copy to the CPU per update, nothing in the compiled graphs; rank 0 only.
+The league's snapshots are named by steps alone, so the files never enter the league, and a
+fork does not copy them.
+
+Switching it on: `--live-snapshots` on a fresh run, a `--fork` or a `--resume` (the
+checkpoints' LearnConfig keeps it, so later resumes go on writing; `--no-live-snapshots`
+stops it; the plan records the flag). It is also a `--settings` learn field and a
+`FORK_FIELDS` one. The averages are built with `python -m lean.tool.average_snapshots`
+(`lean/tool/NOTES.md`). `lean.tool.hf_offload` keeps every `snapshots` file locally, these
+included: delete them by hand once the averages are built and rated.
 
 ## Tests
 

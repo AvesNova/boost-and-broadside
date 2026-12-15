@@ -237,6 +237,11 @@ class LearnConfig:
     # update's weights, both started from the live weights at the end of the stage's
     # learning-rate warm-up.
     ema_decay: float = 0.95
+    # A diagnostic, off by default: after every RL update the live weights are written to
+    # RUN/snapshots/live_<steps>.pt (lean.learn.weights.save_live_snapshot), for averages
+    # rebuilt after the run (python -m lean.tool.average_snapshots). Training is unchanged.
+    # A `--fork` field (lean.train.FORK_FIELDS); `--live-snapshots` sets it on any start.
+    live_snapshots: bool = False
     # The policy's forward passes (rollout, update, and evaluation of its checkpoints) under
     # bf16 autocast on a GPU (lean.model.agent.precision); the model keeps its position phases
     # and recurrence in float32. Ignored on the CPU.

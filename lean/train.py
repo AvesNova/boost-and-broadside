@@ -55,6 +55,12 @@ first Adam step to 0.1 x at the last step of update M; the window is kept in the
 A fork of a BC stage's last checkpoint (stage all) starts the run's RL stage as the run did
 (the same hand-off and generator states) under the fork's settings.
 
+`--live-snapshots` (LearnConfig.live_snapshots, off by default; also a `--settings` and a
+FORK_FIELDS field) writes the live weights after every RL update to
+DIR/snapshots/live_<steps>.pt, one copy to the CPU per update; training is unchanged. It may be
+switched on or off on a fresh run, `--fork` or `--resume`, and later resumes keep it.
+`python -m lean.tool.average_snapshots DIR --out AVERAGES` builds averaged checkpoints from them.
+
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
 <stage>_<steps>.pt, the same contents, so `--resume DIR` continues it exactly; test_train.py),
@@ -195,6 +201,7 @@ from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
 from lean.learn.schedule_free import ScheduleFreeAdamW
 from lean.learn.training import OPTIMISERS, OPTIONAL_MEASURES
+from lean.learn.weights import save_live_snapshot
 from lean.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -266,7 +273,7 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 # LearnConfig before the step (lean.learn.training.update), so a forked learning rate replaces
 # the one the optimiser's restored state holds from the fork's first step. A fork whose settings
 # name learning_rate_cooldown starts the cool-down's window at the checkpoint's update
-# (forked_run).
+# (forked_run). live_snapshots only writes the live weights after each RL update.
 FORK_FIELDS = (
     "learning_rate",
     "learning_rate_cooldown",
@@ -279,6 +286,7 @@ FORK_FIELDS = (
     "lopsided_step",
     "lopsided_elo_per_doubling",
     "lopsided_spread",
+    "live_snapshots",
 )
 # LearnConfig fields a checkpoint may predate, with the value its run played under (the
 # lopsided league's games were dealt at their member's handicap itself, without a spread).
@@ -739,6 +747,8 @@ def run_stage(
         metrics.update(game_metrics(game_sums.tolist(), game_config.tick_length))
         stage.adam_steps += metrics["adam_steps"]
         stage.averages.update(policy, stage.adam_steps)
+        if config.live_snapshots and stage.name == "rl" and out is not None and main:
+            save_live_snapshot(out / SNAPSHOTS, policy, stage.steps, index)
         if stage.name == "rl":
             member = league.after_update(
                 policy, stage.averages, before, stage.steps, stage.carry.member, stage.carry.slot
@@ -1418,6 +1428,16 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--live-snapshots",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "write the live weights after every RL update to OUT/snapshots/live_<steps>.pt "
+            "(LearnConfig.live_snapshots, off by default; on a fresh run, --fork or --resume, "
+            "kept by later resumes)"
+        ),
+    )
+    parser.add_argument(
         "--gradient-diagnostics-every",
         type=int,
         default=None,
@@ -1781,6 +1801,17 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             processes=processes,
             settings=settings,
         )
+    if arguments.live_snapshots is not None:
+        # A diagnostic that leaves training unchanged, so it may change on any start; the
+        # checkpoints' LearnConfig keeps it for later resumes, the plan records it.
+        config = dataclasses.replace(config, live_snapshots=arguments.live_snapshots)
+        plan["settings"] = {
+            **plan["settings"],
+            "learn": {
+                **plan["settings"].get("learn", {}),
+                "live_snapshots": arguments.live_snapshots,
+            },
+        }
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]
     game_config = with_settings(game_config, plan["settings"]["game"])

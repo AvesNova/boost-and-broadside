@@ -187,6 +187,28 @@ until `pass` is used interactively again, and the next one catches up. Install:
     ln -sf $PWD/lean/tool/systemd/bnb-hf-backup.* ~/.config/systemd/user/
     systemctl --user daemon-reload && systemctl --user enable --now bnb-hf-backup.timer
 
+## Averages rebuilt from live snapshots (`average_snapshots.py`)
+
+From a run trained with `--live-snapshots` (`lean/learn/NOTES.md`), checkpoints of other
+averages than the trainer's, each loadable by `lean.eval` as `net:FILE`:
+
+    uv run --no-sync python -m lean.tool.average_snapshots RUN --out DIR \
+        [--start CHECKPOINT[:ema]] [--decays 0.8 0.9 0.95 0.98] [--windows 10 25 50] \
+        [--from-steps N] [--to-steps N]
+
+writes `ema0.80.pt`, `ema0.90.pt`, `ema0.95.pt`, `ema0.98.pt` (EMA per update over the
+snapshots), `uniform10.pt`, `uniform25.pt`, `uniform50.pt` (the mean of the last N; a window
+longer than the snapshots is skipped) and `live.pt` (the last live weights), plus
+`averages.json`. The EMAs start at the first snapshot, or with `--start` at a checkpoint's
+weights (its EMA by default). For a resumed extension or a fork, `--start` at the checkpoint the
+run continued from makes `ema0.95.pt` the trainer's own EMA (a check: it equals RUN/rl.pt's
+`:ema` within rounding), and the other decays the same history at another horizon; without it
+the EMAs start fresh at the first snapshot, which a short horizon forgets after a few dozen
+updates but 0.98 (a half-life of ~34 updates) does not. Each file holds the averaged weights as
+the live weights and both averages (`:ema`, `:live`, `:uniform` give the same network), the
+model and learn configs of RUN/rl.pt (or `--template`), and an `averaged` entry. Only the
+parameters are averaged; the buffers are the last snapshot's.
+
 ## Offload to Hugging Face (`hf_offload.py`)
 
 `python -m lean.tool.hf_offload` applies the author's disk policy (2026-12-09): every file goes to

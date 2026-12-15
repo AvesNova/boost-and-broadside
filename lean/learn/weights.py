@@ -99,6 +99,29 @@ def save_checkpoint(
     temporary.replace(path)
 
 
+LIVE_SNAPSHOT_PREFIX = "live_"
+
+
+def live_snapshot_path(directory, steps: int) -> Path:
+    """Where the live weights after the RL update that ends at `steps` are written."""
+    return Path(directory) / f"{LIVE_SNAPSHOT_PREFIX}{steps:012d}.pt"
+
+
+def save_live_snapshot(directory, policy: nn.Module, steps: int, update: int) -> Path:
+    """The policy's live state dict, copied to the CPU, with the stage's environment `steps`
+    and the `update`'s index after it, written to live_snapshot_path through a temporary file.
+    The copy to the CPU is the only device synchronisation."""
+    path = live_snapshot_path(directory, steps)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    live = {
+        name: value.detach().to("cpu", copy=True) for name, value in policy.state_dict().items()
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    torch.save({"live": live, "steps": steps, "update": update}, temporary)
+    temporary.replace(path)
+    return path
+
+
 def load_checkpoint(path, device=None) -> dict:
     """A checkpoint written by save_checkpoint (this project's own files: full unpickling)."""
     return torch.load(path, map_location=device, weights_only=False)
