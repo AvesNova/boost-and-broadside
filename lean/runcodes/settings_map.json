@@ -85,6 +85,7 @@
  "learn.lopsided_elo_per_doubling": "rl",
  "learn.lopsided_spread": "rl",
  "learn.checkpoint_every": "none",
+ "learn.live_snapshots": "none",
  "model.width": "both",
  "model.blocks": "both",
  "model.spatial_per_block": "both",
