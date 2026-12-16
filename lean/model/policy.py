@@ -601,9 +601,9 @@ class ModelConfig:
     horizon_incoming: bool = False
     horizon_shield: bool = False
     kind: str = "attention"
-    slot_enemies: int = 8
-    slot_friends: int = 7
-    slot_fields: int = 4
+    slot_enemies: int = 4
+    slot_friends: int = 3
+    slot_fields: int = 5
 
     def __post_init__(self) -> None:
         """Refuses angle_column with a next_state_columns that already has a column of

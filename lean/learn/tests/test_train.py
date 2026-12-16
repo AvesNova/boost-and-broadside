@@ -115,6 +115,39 @@ def test_a_single_critic_run_trains_bc_and_rl_with_one_value_level(monkeypatch, 
         )
 
 
+@pytest.mark.parametrize(
+    "model_settings",
+    [{"kind": "ffn", "width": 256, "blocks": 2}, {"kind": "simba", "width": 296, "blocks": 2}],
+    ids=["ffn", "simba"],
+)
+def test_a_feedforward_baseline_trains_bc_and_rl(monkeypatch, tmp_path, capsys, model_settings):
+    """--settings {"model": {"kind": ...}}: BC, then RL from the BC checkpoint (league,
+    rollout and update with the feed-forward trunk); the checkpoints load into a Policy from
+    their own model config, as the evaluator loads them."""
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"model": model_settings}))
+    run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(tmp_path))
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--settings",
+        str(settings),
+        "--start",
+        str(tmp_path / "bc.pt"),
+        "--out",
+        str(tmp_path),
+    )
+    for name in ("bc.pt", "rl.pt"):
+        checkpoint = load_checkpoint(tmp_path / name, "cpu")
+        assert checkpoint["model_config"].kind == model_settings["kind"]
+        policy = model.Policy(checkpoint["model_config"])
+        policy.load_state_dict(policy_weights(checkpoint, "ema"))
+        assert policy.config.carry_blocks == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("rl update") for line in lines)
+
+
 def without_timing(lines: list[str], numbers) -> list[str]:
     """The update lines (and their detail lines) of RL updates `numbers`, without the
     wall-clock rate and times and the process's peak memory."""

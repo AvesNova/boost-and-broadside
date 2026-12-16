@@ -34,8 +34,20 @@ from lean.learn.tests.setting import add_snapshots, place
 
 pytestmark = pytest.mark.slow
 
+# The model kinds the compiled path is checked with: the attention trunk (the default) and
+# the feed-forward baselines (lean.model.feedforward).
+MODEL_SETTINGS = pytest.mark.parametrize(
+    "model_settings",
+    [{}, {"kind": "ffn", "width": 256}, {"kind": "simba", "width": 296}],
+    ids=["attention", "ffn", "simba"],
+)
 
-def test_compiled_collect_and_update_run_with_the_real_packages():
+
+@MODEL_SETTINGS
+def test_compiled_collect_and_update_run_with_the_real_packages(model_settings):
+    # Each model kind is its own run: fresh static graphs (a run compiles once for its sizes).
+    graphs.cache_clear()
+    torch._dynamo.reset()
     torch.manual_seed(0)
     generator = torch.Generator().manual_seed(0)
     config = LearnConfig(
@@ -46,11 +58,12 @@ def test_compiled_collect_and_update_run_with_the_real_packages():
         league_capacity_factor=18.0,  # C = L (S = 18 slots): members placed by hand below
     )
     game_config = game.GameConfig()
-    policy = model.Policy(model.ModelConfig())
+    policy = model.Policy(model.ModelConfig(**model_settings))
     league = League(config)
     opponent = Opponent(scripted.ScriptedConfig(), league)
     state, carry = start(config, game_config, policy, opponent, 8, generator)
-    add_snapshots(league, [policy, model.Policy(model.ModelConfig())], carry.member, carry.slot)
+    snapshot = model.Policy(model.ModelConfig(**model_settings))
+    add_snapshots(league, [policy, snapshot], carry.member, carry.slot)
     # A persona and networks (the EMA, snapshots): the routing and the per-row scripted call.
     carry = place(league, carry, [EMA, FIRST_SNAPSHOT, league.first_persona, FIRST_SNAPSHOT])
     for _ in range(2):  # the second rollout reuses the graphs
@@ -139,7 +152,8 @@ def test_compiled_loss_matches_eager():
         assert torch.allclose(eager.grad, compiled_parameter.grad, rtol=1e-3, atol=1e-5), name
 
 
-def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
+@MODEL_SETTINGS
+def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host(model_settings):
     """The routing (league_networks, every network slot in one batched call) and the tick's
     halves (act with the per-row scripted parameters; advance with the tallies and level 2's
     slot draws at re-deal) trace as single graphs: no graph break, so no host read in the
@@ -153,11 +167,12 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host():
         compile_shapes="dynamic",  # compiled with dynamic=True below
     )
     game_config = game.GameConfig(training_spawn=True, clock_ticks=3)
-    policy = model.Policy(model.ModelConfig())
+    policy = model.Policy(model.ModelConfig(**model_settings))
     league = League(config)
     opponent = Opponent(scripted.ScriptedConfig(), league)
     state, carry = start(config, game_config, policy, opponent, 8, None)
-    add_snapshots(league, [policy, model.Policy(model.ModelConfig())], carry.member, carry.slot)
+    snapshot = model.Policy(model.ModelConfig(**model_settings))
+    add_snapshots(league, [policy, snapshot], carry.member, carry.slot)
     carry = place(league, carry, [league.first_persona, EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1])
     league.prepare(4, carry.slot)
     assert league.width == 3  # ceil(11.25 * 4 / 18)

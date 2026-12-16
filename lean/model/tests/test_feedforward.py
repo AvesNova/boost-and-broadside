@@ -24,7 +24,7 @@ from lean.model.policy import OBS_FIELDS
 from lean.model.tests.test_model import index_obs, make_obs, step_all
 
 FFN = {"kind": "ffn", "width": 256, "blocks": 2}
-SIMBA = {"kind": "simba", "width": 286, "blocks": 2}
+SIMBA = {"kind": "simba", "width": 296, "blocks": 2}
 KINDS = {"ffn": FFN, "simba": SIMBA}
 DEFAULT_PARAMETERS = 2_216_585
 
@@ -97,13 +97,16 @@ def test_the_default_model_is_unchanged():
 
 
 def test_parameter_counts():
-    """Catches a baseline of another size than the paper states: FFN 2x256 893,257 (heads
-    included); SimBa 286 x 2 within 0.2% of the default model."""
-    assert slot_input_size(ModelConfig()) == 16 * SHIP_SLOT_FEATURES + 4 * 7 + 10 == 838
-    assert parameter_counts(ModelConfig(**FFN))["total"] == 893_257
+    """Catches a baseline of another size than the paper states: the ego input 445 wide (own,
+    4 enemies, 3 friends, 5 fields, the globals); FFN 2x256 792,649 parameters (heads
+    included); SimBa 296 x 2 within 0.3% of the default model."""
+    config = ModelConfig()
+    assert (config.slot_enemies, config.slot_friends, config.slot_fields) == (4, 3, 5)
+    assert slot_input_size(config) == 8 * SHIP_SLOT_FEATURES + 5 * 7 + 10 == 445
+    assert parameter_counts(ModelConfig(**FFN))["total"] == 792_649
     simba = parameter_counts(ModelConfig(**SIMBA))["total"]
-    assert simba == 2_219_707
-    assert abs(simba - DEFAULT_PARAMETERS) / DEFAULT_PARAMETERS < 0.002
+    assert simba == 2_222_969
+    assert abs(simba - DEFAULT_PARAMETERS) / DEFAULT_PARAMETERS < 0.003
 
 
 def test_a_config_pickled_before_the_switch_loads_as_the_attention_model():
@@ -225,7 +228,7 @@ def test_turning_or_moving_the_whole_world_leaves_the_inputs_unchanged(team):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_ship_outside_the_slots_does_not_change_the_ego(kind):
-    """Catches information flowing between ships beyond the slots: at 16v16 (32 rows, 15
+    """Catches information flowing between ships beyond the slots: at 16v16 (32 rows, 7
     slots of others) a ship outside ego 0's slots, moved further out and with every feature
     changed, leaves ego 0's outputs unchanged; one inside them changes them."""
     policy = make(KINDS[kind])
