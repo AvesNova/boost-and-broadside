@@ -89,6 +89,43 @@ before it goes in the paper.
 26. **Equal steps and equal compute** for any capacity arm (ideas 70).
 27. **Matched random streams across arms** (ideas 72), so arms differ only by their change.
 
+## D. Feed-forward baselines (2026-12-16)
+
+Two baselines without attention, recurrence or communication between ships, trained with the
+exact recipe of the main arms (BC 96 + RL 96 updates, 100.7M environment steps each, learning
+rate 3e-4, the B16 settings: rewards, critic levels, league, next-state coefficient 0.1).
+Only the trunk changes (`ModelConfig.kind`, `lean/model/feedforward.py`):
+
+- **FFN 2x256** (`kind` "ffn", `width` 256, `blocks` 2): RLlib's default fully connected
+  network (`fcnet_hiddens` [256, 256], `fcnet_activation` tanh, normc initialisation).
+  792,649 parameters with the heads.
+- **SimBa** (`kind` "simba", `width` 296, `blocks` 2), after Lee et al. (ICLR 2025): an input
+  projection, two pre-LayerNorm residual feed-forward blocks (hidden 4 x width, ReLU) and a
+  final LayerNorm; sized to the default model's parameter count (2,222,969 against
+  2,216,585, heads included). Without SimBa's running observation normalisation: the
+  observation is already fixed-scaled to about unit size (lean/game/NOTES.md "Feature
+  scales") and the ego frame keeps those scales.
+
+Each ship's network sees only its own ego-centric input, built from the same observation the
+main model gets, in the ship's heading frame and relative to its position: its own row, the
+nearest 4 enemies and the nearest 3 friends (living ones by distance, then dead ones; each
+slot the per-ship features plus present and dead flags; empty slots zero), the nearest 5
+fields by edge distance, and the game's globals with the zone centres made relative. **4 / 3 /
+5 (author 2026-12-16):** training is mainly 4v4, so at the training size every ship is in a
+slot; the counts are the same at every size, so the ladder compares one fixed architecture,
+and at larger sizes the input is truncated to the nearest ships, which is the point of the
+baseline. The policy, critic and auxiliary heads are the main model's, on each row's own
+embedding (enemy rows too, from the enemy's ego input as the team observes it).
+
+Runs: FFN 2x256 B46CR46C / B46DR46D / B46BR46B and SimBa B47CR47C / B47DR47D / B47BR47B,
+each rated against the same-seed B16 control at 4, 1, 16 and 64 (64: the 4v4 -> 64v64
+transfer). The FFN 2x256 ladder (seed 2), trained at 1v1 (B48CR48C), 2v2 (B49CR49C), 8v8
+(B50CR50C), 16v16 (B51CR51C), 32v32 (B52CR52C) and 64v64 (B53CR53C), rated against FFN 2x256
+4v4 at its own size and at 4, and against B16CR16C at its own size. 32v32 and 64v64 hold
+1,024 and 512 environments (half and a quarter of the environment steps an update and in
+all; the same ship steps an update as 16v16): at 2,048 the rollout store would need ~16 and
+~33 GiB of host memory.
+
 ## Cost
 
 An RL-only arm from a shared BC checkpoint is ~3 h on the laptop (100M ticks); a BC + RL arm

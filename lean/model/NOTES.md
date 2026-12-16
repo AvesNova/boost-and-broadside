@@ -114,6 +114,16 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   incoming hit (the target's: none, a bullet, a collision on the step), damage (of a step
   with a hit) and seen (in an enemy's sight after the step).
 
+## Feed-forward baselines (`ModelConfig.kind`, 2026-12-16; "attention" by default)
+
+`kind` "ffn" (RLlib's default net: `blocks` tanh layers of `width`) or "simba" (input
+projection, `blocks` pre-LayerNorm residual blocks of hidden `mlp_ratio` x `width`, final
+LayerNorm): one network per ship row on its ego-centric input (`lean/model/feedforward.py`:
+own row, nearest `slot_enemies` 4 enemies and `slot_friends` 3 friends, nearest `slot_fields` 5
+fields, the globals; 445 wide), no carry blocks, the same heads. The attention trunk's
+settings are not read. Parameters: FFN 2x256 792,649; SimBa 296 x 2 2,222,969. Paper notes:
+`docs/rewrite/paper-experiments.md` section D; progress: `docs/rewrite/ffn-baseline-progress.md`.
+
 ## Next-state head
 
 63 bins per column, HL-Gauss cross-entropy (sigma 0.75 bin widths in bin space), nats per
