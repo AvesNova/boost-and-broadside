@@ -44,7 +44,7 @@ import itertools
 import torch
 from torch import Tensor
 
-TRUNK_MODULES = ("encoder", "blocks")
+TRUNK_MODULES = ("encoder", "blocks", "trunk")
 
 
 def trunk_first(policy: torch.nn.Module) -> tuple[list[torch.nn.Parameter], int]:

@@ -19,6 +19,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lean import contract
+from lean.model.feedforward import MODEL_KINDS, SlotTrunk
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.opponent import OpponentWinRateEncoder
 from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
@@ -521,6 +522,15 @@ class ModelConfig:
     horizon (they need one): the ship's fate after the horizon (FATE_CLASSES, per FATE_KINDS);
     what hit it within the horizon (incoming_classes) and that damage (damage_column's bins
     over horizon_damage_columns); its shield's change (horizon_shield_columns).
+    kind: the trunk (lean.model.feedforward.MODEL_KINDS). "attention" (the default): the
+    trunk above. "ffn" and "simba": the feed-forward baselines (lean.model.feedforward), one
+    network per ship on its own ego-centric input of its nearest slot_enemies enemies,
+    slot_friends friends and slot_fields fields; no attention, no recurrent state (no carry
+    blocks), no exchange between ships. "ffn" is `blocks` tanh layers of `width`; "simba"
+    an input projection to `width`, `blocks` residual blocks of hidden mlp_ratio x width and
+    a final LayerNorm. The heads read its per-ship output as they read the ship tokens; the
+    attention trunk's settings (heads, map_width, position and rotary codes, game_token,
+    recurrence, temporal, spatial_per_block) are not read.
     """
 
     width: int = 128
@@ -590,6 +600,10 @@ class ModelConfig:
     horizon_fate: bool = False
     horizon_incoming: bool = False
     horizon_shield: bool = False
+    kind: str = "attention"
+    slot_enemies: int = 8
+    slot_friends: int = 7
+    slot_fields: int = 4
 
     def __post_init__(self) -> None:
         """Refuses angle_column with a next_state_columns that already has a column of
@@ -609,8 +623,8 @@ class ModelConfig:
     @property
     def carry_blocks(self) -> int:
         """The carry's leading size: one per temporal sublayer (`blocks`, or 0 without
-        temporal sublayers)."""
-        return self.blocks if self.temporal else 0
+        temporal sublayers or with a feed-forward kind)."""
+        return self.blocks if self.temporal and self.kind == "attention" else 0
 
     @property
     def sublayers_per_block(self) -> int:
@@ -1224,9 +1238,12 @@ class Policy(nn.Module):
 
     def __init__(self, config: ModelConfig):
         super().__init__()
-        if config.width % config.heads != 0:
+        if config.kind not in MODEL_KINDS:
+            raise ValueError(f"kind {config.kind!r} is not one of {MODEL_KINDS}")
+        attention = config.kind == "attention"
+        if attention and config.width % config.heads != 0:
             raise ValueError("width must be a multiple of heads")
-        if 2 * config.rotary_pairs > config.width // config.heads:
+        if attention and 2 * config.rotary_pairs > config.width // config.heads:
             raise ValueError("the rotary pairs do not fit in one attention head")
         horizons = config.next_state_horizons
         if not horizons or horizons[0] < 1 or list(horizons) != sorted(set(horizons)):
@@ -1237,7 +1254,7 @@ class Policy(nn.Module):
             raise ValueError("opponent_win_rate_critic and state_critic are alternatives")
         if config.state_critic_trunk_features and not config.state_critic:
             raise ValueError("state_critic_trunk_features needs state_critic")
-        if config.blocks < 1 or config.sublayers_per_block < 1:
+        if config.blocks < 1 or (attention and config.sublayers_per_block < 1):
             raise ValueError("the trunk needs at least one block of at least one sublayer")
         horizon_heads = [
             name
@@ -1250,21 +1267,30 @@ class Policy(nn.Module):
                 f"{horizons}"
             )
         self.config = config
-        if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
-            raise ValueError("ring_directions must be even")
-        self.position_code = make_position_code(config)
-        self.rotary = BodyFrame(config) if config.body_frame else Rotary(config)
-        if config.game_token not in GAME_TOKEN_MODES:
-            raise ValueError(f"game_token {config.game_token!r} is not one of {GAME_TOKEN_MODES}")
-        code = self.position_code.features
-        ship_globals = contract.GLOBAL_FEATURES if config.globals_in_ships else 0
-        self.encoder = Encoder(
-            contract.SHIP_FEATURES + FOG_FEATURES + code + ship_globals,
-            contract.GLOBAL_FEATURES + code,
-            contract.FIELD_FEATURES + code,
-            config,
-        )
-        self.blocks = nn.ModuleList(Block(config) for _ in range(config.blocks))
+        if attention:
+            if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
+                raise ValueError("ring_directions must be even")
+            self.position_code = make_position_code(config)
+            self.rotary = BodyFrame(config) if config.body_frame else Rotary(config)
+            if config.game_token not in GAME_TOKEN_MODES:
+                raise ValueError(
+                    f"game_token {config.game_token!r} is not one of {GAME_TOKEN_MODES}"
+                )
+            code = self.position_code.features
+            ship_globals = contract.GLOBAL_FEATURES if config.globals_in_ships else 0
+            self.encoder = Encoder(
+                contract.SHIP_FEATURES + FOG_FEATURES + code + ship_globals,
+                contract.GLOBAL_FEATURES + code,
+                contract.FIELD_FEATURES + code,
+                config,
+            )
+            self.blocks = nn.ModuleList(Block(config) for _ in range(config.blocks))
+        else:
+            # A feed-forward baseline (lean.model.feedforward): one network per ship on its
+            # ego-centric input; no attention blocks (an empty list, so readers of the blocks
+            # find none).
+            self.trunk = SlotTrunk(config)
+            self.blocks = nn.ModuleList()
         self.heads = HeadGroup(
             config.width,
             config.head_hidden,
@@ -1599,6 +1625,92 @@ class Policy(nn.Module):
             )
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
+        if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
+            raise ValueError(
+                "packed games need the field mask per game, (..., G, F) as the globals are "
+                f"(..., G, features), not {tuple(obs['field_mask'].shape)}"
+            )
+        if self.config.kind == "attention":
+            ships, new_carry = self._attention_trunk(obs, carry, reset, position_offset, packing)
+        else:
+            slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
+            ships, new_carry = self.trunk(obs, slot_game), []
+        # The critic's own terms, added to the tokens the value head reads and nothing else.
+        critic_terms = []
+        if privileged is not None and self.state_critic is None:
+            if self.privileged_encoder is None:
+                raise ValueError("privileged inputs given to a policy without a privileged critic")
+            critic_terms.append(self.privileged_encoder(pos, obs["heading"], privileged))
+        if opponent_win_rate is not None:
+            if self.opponent_win_rate_encoder is None:
+                raise ValueError(
+                    "opponent_win_rate given to a policy without an opponent-win-rate critic"
+                )
+            critic_terms.append(self.opponent_win_rate_encoder(opponent_win_rate))
+        if self.state_critic is not None and privileged is not None:
+            # The policy head reads the tokens; the value logits are the state critic's, which
+            # reads the trunk only detached.
+            logits = self.heads.head(0, ships)
+            value_logits = self.state_critic(
+                privileged,
+                obs["globals"],
+                obs["field"],
+                field_pos,
+                obs["field_mask"],
+                ships.detach() if self.config.state_critic_trunk_features else None,
+            )
+        elif not critic_terms:
+            logits, value_logits = self.heads(ships)
+        else:
+            # The value head reads the tokens (detached under privileged_stop_gradient) plus
+            # the critic's terms; the policy head reads the tokens alone.
+            valued = ships.detach() if self.config.privileged_stop_gradient else ships
+            extra = sum(term.to(valued.dtype) for term in critic_terms)
+            logits = self.heads.head(0, ships)
+            value_logits = self.heads.head(1, valued + extra)
+        value_logits = value_logits.view(
+            ticks, envs, slots, self.config.value_levels, self.config.value_bins
+        )
+        next_state = hit_logits = incoming_logits = damage_logits = seen_logits = None
+        if with_auxiliary:
+            next_state, hit_logits, incoming_logits, damage_logits, seen_logits = (
+                self.auxiliary_heads(ships)
+            )
+            next_state = next_state.view(
+                ticks,
+                envs,
+                slots,
+                len(self.config.next_state_head_columns),
+                self.config.next_state_bins,
+            )
+        optional = {}
+        if with_auxiliary and self.optional_heads is not None:
+            longer = len(self.config.longer_horizons)
+            names = [name for name, _ in self.config.optional_heads]
+            for name, output in zip(names, self.optional_heads(ships), strict=True):
+                if name != "enemy_action":  # one group of outputs per longer horizon
+                    output = output.unflatten(-1, (longer, -1))
+                if name == "fate":
+                    output = output.unflatten(-1, (len(FATE_KINDS), len(FATE_CLASSES)))
+                optional[name] = output
+        return Sequence(
+            logits,
+            value_logits,
+            next_state,
+            hit_logits,
+            # Without temporal sublayers the carry has no blocks: the incoming one is not read.
+            torch.stack(new_carry) if new_carry else carry.new_zeros((0, *carry.shape[1:])),
+            incoming_logits,
+            damage_logits,
+            seen_logits,
+            **optional,
+        )
+
+    def _attention_trunk(self, obs: dict, carry, reset, position_offset, packing):
+        """The attention trunk on the observation's fields: the ship tokens (T, E, N, width)
+        and the new carry's blocks (a list, empty without temporal sublayers)."""
+        ticks, envs, slots = obs["key_mask"].shape
+        pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (
             pos.new_zeros(ticks, envs, 2)
             if position_offset is None
@@ -1608,11 +1720,6 @@ class Policy(nn.Module):
         # Packed games: one globals row per game (G of them), the ship slots' games.
         games = 1 if packing is None else obs["globals"].shape[-2]
         slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
-        if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
-            raise ValueError(
-                "packed games need the field mask per game, (..., G, F) as the globals are "
-                f"(..., G, features), not {tuple(obs['field_mask'].shape)}"
-            )
 
         # Token inputs: the features and the position code of the offset positions; the game
         # token reads the arena centre's code (the origin, offset like any token; v2's inputs.py).
@@ -1747,77 +1854,7 @@ class Policy(nn.Module):
                 tokens = spatial(tokens, memory, attention_mask, rotary, log_keys)
             tokens = tokens.view(ticks, envs, lead + slots, -1)
 
-        ships = tokens[:, :, lead:]
-        # The critic's own terms, added to the tokens the value head reads and nothing else.
-        critic_terms = []
-        if privileged is not None and self.state_critic is None:
-            if self.privileged_encoder is None:
-                raise ValueError("privileged inputs given to a policy without a privileged critic")
-            critic_terms.append(self.privileged_encoder(pos, obs["heading"], privileged))
-        if opponent_win_rate is not None:
-            if self.opponent_win_rate_encoder is None:
-                raise ValueError(
-                    "opponent_win_rate given to a policy without an opponent-win-rate critic"
-                )
-            critic_terms.append(self.opponent_win_rate_encoder(opponent_win_rate))
-        if self.state_critic is not None and privileged is not None:
-            # The policy head reads the tokens; the value logits are the state critic's, which
-            # reads the trunk only detached.
-            logits = self.heads.head(0, ships)
-            value_logits = self.state_critic(
-                privileged,
-                obs["globals"],
-                obs["field"],
-                field_pos,
-                obs["field_mask"],
-                ships.detach() if self.config.state_critic_trunk_features else None,
-            )
-        elif not critic_terms:
-            logits, value_logits = self.heads(ships)
-        else:
-            # The value head reads the tokens (detached under privileged_stop_gradient) plus
-            # the critic's terms; the policy head reads the tokens alone.
-            valued = ships.detach() if self.config.privileged_stop_gradient else ships
-            extra = sum(term.to(valued.dtype) for term in critic_terms)
-            logits = self.heads.head(0, ships)
-            value_logits = self.heads.head(1, valued + extra)
-        value_logits = value_logits.view(
-            ticks, envs, slots, self.config.value_levels, self.config.value_bins
-        )
-        next_state = hit_logits = incoming_logits = damage_logits = seen_logits = None
-        if with_auxiliary:
-            next_state, hit_logits, incoming_logits, damage_logits, seen_logits = (
-                self.auxiliary_heads(ships)
-            )
-            next_state = next_state.view(
-                ticks,
-                envs,
-                slots,
-                len(self.config.next_state_head_columns),
-                self.config.next_state_bins,
-            )
-        optional = {}
-        if with_auxiliary and self.optional_heads is not None:
-            longer = len(self.config.longer_horizons)
-            names = [name for name, _ in self.config.optional_heads]
-            for name, output in zip(names, self.optional_heads(ships), strict=True):
-                if name != "enemy_action":  # one group of outputs per longer horizon
-                    output = output.unflatten(-1, (longer, -1))
-                if name == "fate":
-                    output = output.unflatten(-1, (len(FATE_KINDS), len(FATE_CLASSES)))
-                optional[name] = output
-        return Sequence(
-            logits,
-            value_logits,
-            next_state,
-            hit_logits,
-            # Without temporal sublayers the carry has no blocks: the incoming one is not read.
-            torch.stack(new_carry) if new_carry else carry.new_zeros((0, *carry.shape[1:])),
-            incoming_logits,
-            damage_logits,
-            seen_logits,
-            **optional,
-        )
+        return tokens[:, :, lead:], new_carry
 
 
 def parameter_counts(config: ModelConfig) -> dict[str, int]:
