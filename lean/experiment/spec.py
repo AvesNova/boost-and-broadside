@@ -38,9 +38,9 @@ seed bookkeeping between the screen and confirm stages.
 
 An arm's settings are the base's with its own sections' fields on top. A shared-BC arm's BC
 stage is the base's; its RL stage runs the arm's settings from that BC. An arm with model,
-game, BC (BC_FIELDS) or objective_levels changes needs its own BC (`bc = "own"`): a shared BC
-would silently keep the base's. An RL job's settings file has no model fields: it takes the
-model of the BC checkpoint it starts from.
+game, BC (BC_FIELDS) or critic-level (CRITIC_LEVEL_FIELDS) changes needs its own BC
+(`bc = "own"`): a shared BC would silently keep the base's. An RL job's settings file has no
+model fields: it takes the model of the BC checkpoint it starts from.
 
 The rating sizes must include REQUIRED_SIZES (4, 16 and 64 a side); the rating's games are the
 spec's game (the base's game section) with the standard spawn. The primary comparison is
@@ -91,6 +91,9 @@ MEASURES = ("rating_difference",)
 PRIMARY_KEYS = {"arm", "size", "measure"}
 # The LearnConfig fields the BC stage reads: an arm changing one needs its own BC.
 BC_FIELDS = ("bc_warmup_steps", "bc_updates", "bc_coefficient")
+# Learn fields that set the critic's levels (the value head's shape): a BC checkpoint's critic
+# has the base's.
+CRITIC_LEVEL_FIELDS = ("objective_levels", "single_critic")
 
 
 class SpecError(ValueError):
@@ -255,7 +258,9 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
     base = check_sections("base", base_table)
     from lean.learn import LearnConfig
 
-    base_objective_levels = base["learn"].get("objective_levels", LearnConfig.objective_levels)
+    base_critic_levels = {
+        name: base["learn"].get(name, getattr(LearnConfig, name)) for name in CRITIC_LEVEL_FIELDS
+    }
 
     arms = []
     for index, table in enumerate(data["arms"]):
@@ -272,15 +277,12 @@ def parse(path: Path, text: str | None = None, check_seeds: bool = True) -> Spec
                 f'arm {arm_name}: model changes need the arm\'s own BC (bc = "own"): RL starts '
                 "from the BC checkpoint's model"
             )
-        if (
-            bc == "shared"
-            and "objective_levels" in changes["learn"]
-            and changes["learn"]["objective_levels"] != base_objective_levels
-        ):
-            raise SpecError(
-                f'arm {arm_name}: objective_levels changes need the arm\'s own BC (bc = "own"): '
-                "the BC checkpoint's critic has the base's levels"
-            )
+        for name, base_value in base_critic_levels.items():
+            if bc == "shared" and changes["learn"].get(name, base_value) != base_value:
+                raise SpecError(
+                    f'arm {arm_name}: {name} changes need the arm\'s own BC (bc = "own"): '
+                    "the BC checkpoint's critic has the base's levels"
+                )
         if bc == "shared" and changes["game"]:
             raise SpecError(
                 f'arm {arm_name}: game changes need the arm\'s own BC (bc = "own"): a shared BC '

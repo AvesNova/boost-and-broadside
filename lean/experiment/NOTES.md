@@ -28,7 +28,8 @@ resumes it. Examples: `experiments/example-screen.toml`, `experiments/example-co
   changes over the base, with a shared or own BC), rating sizes and budgets, and the primary
   comparison (`[primary]` arm, size, measure: required). Every field is checked against its
   config. Rating sizes must include 4, 16 and 64. A shared-BC arm may not change model, game,
-  BC (`BC_FIELDS`) or objective_levels settings: the shared BC would silently keep the base's.
+  BC (`BC_FIELDS`) or critic-level (`CRITIC_LEVEL_FIELDS`: objective_levels, single_critic)
+  settings: the shared BC would silently keep the base's.
   A confirm spec must name its screen specs (`screened`) and refuses seeds that the screen specs it names
   (`screened`) or the seed ledger's screen entries used; the runner adds every spec's seeds to
   the ledger (`<root>/../seed-ledger.json` by default) when it starts.

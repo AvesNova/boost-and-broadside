@@ -209,9 +209,10 @@ def damage_reward(
 def reward_step(
     config: LearnConfig, ledger: Ledger, events: TickEvents, team: Tensor
 ) -> tuple[Tensor, Ledger]:
-    """Rewards of one tick, (E, N, LEVELS) float32 for every ship of both teams on the levels
-    that train (LearnConfig.level_names), weighted
-    (damage per `damage_unit` points), and the ledger after the tick (v2's reward_step).
+    """Rewards of one tick, (E, N, LEVELS) float32 for every ship of both teams on the critic's
+    levels (LearnConfig.level_names), weighted (damage per `damage_unit` points): the rewarded
+    levels, or under LearnConfig.single_critic their weighted sum as the one level; and the
+    ledger after the tick (v2's reward_step).
     A slot out of the match is rewarded nothing."""
     raw, present = events.raw, events.present
     hit = _column_total(raw)[..., 0, :]
@@ -255,9 +256,14 @@ def reward_step(
     }
     weights = config.per_level(config.reward_weights)
     reward = torch.stack(
-        [weight * levels[name] for weight, name in zip(weights, config.level_names, strict=True)],
+        [
+            weight * levels[name]
+            for weight, name in zip(weights, config.reward_level_names, strict=True)
+        ],
         -1,
     )
+    if config.single_critic:
+        reward = reward.sum(-1, keepdim=True)
     reward = torch.where(present[..., None], reward, 0.0)
     # A death makes the damage done to the ship stick; a finished match starts afresh. A
     # ship's row (its claims on others) survives its own death.

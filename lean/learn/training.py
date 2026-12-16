@@ -899,7 +899,11 @@ def target_pass(
             value, centres = batch["value"], store.centres
         packing = batch.get("packing")
         value = fallen_team_values(
-            value, batch["own"], batch["fallen"], None if packing is None else packing.slot_game
+            value,
+            batch["own"],
+            batch["fallen"],
+            None if packing is None else packing.slot_game,
+            own_levels=config.own_levels,
         )
         segments = store.segments
         last = views[views.numel() - views.numel() // segments :]  # each seat's last segment

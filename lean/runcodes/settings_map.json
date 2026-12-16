@@ -1,5 +1,8 @@
 {
  "learn.objective_levels": "both",
+ "learn.single_critic": "both",
+ "learn.single_critic_bound": "both",
+ "learn.single_critic_knee": "both",
  "learn.discount": "both",
  "learn.gae_lambda": "both",
  "learn.clip": "rl",

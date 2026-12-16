@@ -1508,7 +1508,10 @@ def collect(
     # its samples are discarded).
     final = act_part(config, game_config, policy, opponent, state, carry, generator, support)
     bootstrap_value = fallen_team_values(
-        final.value, final.observation.own, fallen(state, seat_environment, seat_team)
+        final.value,
+        final.observation.own,
+        fallen(state, seat_environment, seat_team),
+        own_levels=config.own_levels,
     )
     centres = final.value_centres
     # After a reset the final observation belongs to a new episode; GAE never reads the

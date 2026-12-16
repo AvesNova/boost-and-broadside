@@ -17,6 +17,7 @@ from lean.learn import (
     update,
 )
 from lean.learn import rollout as rollout_module
+from lean.learn.returns import value_support
 from lean.learn.tests.setting import SMALL, add_snapshots, small
 
 CONFIG = LearnConfig()
@@ -129,6 +130,29 @@ def test_fallen_team_values_fill_only_the_team_levels_of_fallen_rows(objective_l
     for name in ("damage", "kill_death"):
         assert (filled[fallen][:, config.level(name)] == 0).all()
     assert fallen.any() and (mean[fallen][:, config.level("damage")] != 0).any()
+
+
+def test_the_single_critic_fills_a_fallen_row_with_its_team_mates_mean_and_has_its_own_support():
+    """LearnConfig.single_critic: the summed level is handled as team-wide (a fallen row takes
+    its living team-mates' mean), and its support is +-single_critic_bound with its knee."""
+    config = LearnConfig(single_critic=True)
+    assert config.own_levels == 0 and LearnConfig().own_levels == 2
+    generator = torch.Generator().manual_seed(1)
+    ticks, envs, slots = 5, 3, 4
+    own = torch.rand(ticks, envs, slots, generator=generator) < 0.5
+    fallen = ~own & (torch.rand(ticks, envs, slots, generator=generator) < 0.5)
+    value = torch.randn(ticks, envs, slots, 1, generator=generator) * own[..., None]
+    filled = fallen_team_values(value, own, fallen, own_levels=config.own_levels)
+    count = own.sum(-1, keepdim=True).clamp(min=1)[..., None]
+    mean = (value.sum(-2, keepdim=True) / count).expand_as(value)
+    assert torch.equal(filled[~fallen], value[~fallen])
+    assert torch.allclose(filled[fallen], mean[fallen]) and (mean[fallen] != 0).any()
+    support = value_support(config, 63)
+    assert support.centres.shape == (1, 63) and support.knees.tolist() == [0.0]
+    width = float(support.centres[0, 1] - support.centres[0, 0])
+    bound = config.single_critic_bound
+    assert math.isclose(float(support.centres[0, -1]), bound + 3 * width, rel_tol=1e-5)
+    assert math.isclose(float(support.centres[0, 0]), -bound - 3 * width, rel_tol=1e-5)
 
 
 def test_normalised_advantages_keep_their_mean_and_have_unit_standard_deviation():

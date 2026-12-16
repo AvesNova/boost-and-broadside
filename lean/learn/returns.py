@@ -15,17 +15,18 @@ from lean.model.value import buffered_centres, symlog
 
 def value_knees(config: LearnConfig, device=None) -> Tensor:
     """The critic levels' symlog knees, (LEVELS,) float32 in return units (0 linear), on the
-    levels that train (LearnConfig.level_names; LEVELS their count, here and below)."""
-    return torch.tensor(config.per_level(config.value_knee), dtype=torch.float32, device=device)
+    critic's levels (LearnConfig.level_names; LEVELS their count, here and below)."""
+    return torch.tensor(config.value_range()[2], dtype=torch.float32, device=device)
 
 
 def value_centres(config: LearnConfig, bins: int, device=None) -> Tensor:
     """Bin centres of the categorical critic, (LEVELS, bins), in each level's bin space
     (value_knees): config.value_low to config.value_high of each level (the measured range)
-    plus the buffer columns (lean.model.value.buffered_centres)."""
+    plus the buffer columns (lean.model.value.buffered_centres); LearnConfig.value_range."""
+    low, high, _ = config.value_range()
     return buffered_centres(
-        torch.tensor(config.per_level(config.value_low)),
-        torch.tensor(config.per_level(config.value_high)),
+        torch.tensor(low),
+        torch.tensor(high),
         value_knees(config),
         bins,
     ).to(device)
@@ -47,9 +48,7 @@ def value_support(config: LearnConfig, bins: int, device=None) -> ValueSupport:
     collect or an update makes no pageable copy for it. Read-only: callers never write into
     it."""
     return _support(
-        config.per_level(config.value_low),
-        config.per_level(config.value_high),
-        config.per_level(config.value_knee),
+        *config.value_range(),
         bins,
         torch.device("cpu" if device is None else device),
     )
@@ -97,7 +96,11 @@ def generalised_advantages(
 
 
 def fallen_team_values(
-    value: Tensor, own: Tensor, fallen: Tensor, slot_game: Tensor | None = None
+    value: Tensor,
+    own: Tensor,
+    fallen: Tensor,
+    slot_game: Tensor | None = None,
+    own_levels: int = len(OWN_LEVEL_NAMES),
 ) -> Tensor:
     """A fallen ship's value for the returns (option C on the team-wide levels, author
     2026-11-28 ~04:05 and ~13:30): on the team-wide levels (the outcome, and the objective
@@ -115,8 +118,9 @@ def fallen_team_values(
     (gamma lambda)^k as through zero values. Its death penalty is paid as before.
 
     `slot_game` (..., N) long, broadcast against `own` without its tick axis (a packed row's
-    slots' games, lean.model.Packing): the mean is over the own rows of the same game."""
-    own_levels = len(OWN_LEVEL_NAMES)
+    slots' games, lean.model.Packing): the mean is over the own rows of the same game.
+    `own_levels`: how many leading levels are each ship's own (LearnConfig.own_levels; 0 under
+    the single critic, whose summed level is handled as team-wide)."""
     team = value[..., own_levels:]
     weight = own.to(value.dtype)[..., None]
     if slot_game is None:

@@ -4,7 +4,7 @@ levels, the hit head, team-size draws, self-play and the league."""
 import math
 from dataclasses import dataclass
 
-from lean.contract import LEVEL_NAMES, level_names
+from lean.contract import LEVEL_NAMES, OWN_LEVEL_NAMES, SINGLE_CRITIC_LEVEL, level_names
 
 # Placeholder league personas (LearnConfig.league_personas): round 1's spread-1 personas by
 # label, every sampled row (skill.json's values to 4 significant figures).
@@ -65,6 +65,25 @@ class LearnConfig:
     # all five levels in LEVEL_NAMES order; `per_level` picks the levels that train
     # (`level_names`), and the model's value head has that many (ModelConfig.value_levels).
     objective_levels: bool = False
+    # One critic on the summed reward (an ablation of the per-level heads; lean/learn/NOTES.md
+    # "Single critic"): each tick's reward is the weighted sum of the rewarded levels' rewards
+    # (reward_weights), with one return, one advantage and one value head, the level
+    # SINGLE_CRITIC_LEVEL ("total"). Its support is +-single_critic_bound in return units with
+    # the knee single_critic_knee (0 linear) in place of value_low / value_high / value_knee;
+    # a fallen ship's value is its living team-mates' mean (the summed level is handled as a
+    # team-wide one, returns.fallen_team_values). The discount, lambda, value coefficient and
+    # advantage scaling are unchanged. Off: one head per rewarded level.
+    single_critic: bool = False
+    # The summed return's support: the per-row Monte Carlo returns of the per-level ranges'
+    # measurement (docs/rewrite/sections/returns-28.md section 1, data/returns-28) summed at
+    # the weights below: 0.1% / 99.9% 4v4 -14.50 / 19.49, 1v1 +-14.89, 16v16 -13.94 / 20.07,
+    # so +-21 by the same rule (the largest, rounded out to two significant figures); clamped
+    # at most 0.02%. Linear: the sum is the outcome's bimodal shape widened by the damage and
+    # kills, so a linear support spreads it best (perplexity at 4v4 / 1v1 / 16v16 30.6 / 24.0 /
+    # 31.8 of 63 bins against 20.2 / 14.3 / 23.6 at the kill's knee 0.82 and 12.9 / 9.2 / 15.3
+    # at the hit's 0.067).
+    single_critic_bound: float = 21.0
+    single_critic_knee: float = 0.0
 
     # Returns: one discount and one GAE lambda for every level (queue item 28, author
     # 2026-11-29; docs/rewrite/sections/returns-28.md). The discount defines the objective:
@@ -417,17 +436,43 @@ class LearnConfig:
     checkpoint_every: int = 10_000_000
 
     @property
-    def level_names(self) -> tuple[str, ...]:
-        """The levels that train, in LEVEL_NAMES order (lean.contract.level_names)."""
+    def reward_level_names(self) -> tuple[str, ...]:
+        """The rewarded levels, in LEVEL_NAMES order (lean.contract.level_names)."""
         return level_names(self.objective_levels)
 
+    @property
+    def level_names(self) -> tuple[str, ...]:
+        """The critic's levels (the value head's and the returns' last axis): the rewarded
+        levels, or SINGLE_CRITIC_LEVEL alone under single_critic."""
+        if self.single_critic:
+            return (SINGLE_CRITIC_LEVEL,)
+        return self.reward_level_names
+
+    @property
+    def own_levels(self) -> int:
+        """How many of the critic's levels lead as each ship's own (OWN_LEVEL_NAMES); the rest
+        are team-wide (returns.fallen_team_values); 0 under single_critic."""
+        return 0 if self.single_critic else len(OWN_LEVEL_NAMES)
+
     def per_level(self, values: tuple) -> tuple:
-        """A per-level setting (all five levels, LEVEL_NAMES order) on the levels that train."""
-        return tuple(values[LEVEL_NAMES.index(name)] for name in self.level_names)
+        """A per-level setting (all five levels, LEVEL_NAMES order) on the rewarded levels."""
+        return tuple(values[LEVEL_NAMES.index(name)] for name in self.reward_level_names)
+
+    def value_range(self) -> tuple[tuple, tuple, tuple]:
+        """The critic levels' supports: (low, high, knee) per level of `level_names`, in
+        return units (knee 0 linear)."""
+        if self.single_critic:
+            bound = self.single_critic_bound
+            return (-bound,), (bound,), (self.single_critic_knee,)
+        return (
+            self.per_level(self.value_low),
+            self.per_level(self.value_high),
+            self.per_level(self.value_knee),
+        )
 
     def level(self, name: str) -> int:
-        """A level's index on the levels that train (the value head's and the returns' last
-        axis)."""
+        """A level's index on the critic's levels (`level_names`: the value head's and the
+        returns' last axis)."""
         return self.level_names.index(name)
 
 

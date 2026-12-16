@@ -903,6 +903,7 @@ def collect(
                     decision.value,
                     decision.observation.own,
                     fallen(states[index], seat_environment, seat_team),
+                    own_levels=config.own_levels,
                 ),
                 part,
             )

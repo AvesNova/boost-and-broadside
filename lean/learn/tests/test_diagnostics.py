@@ -367,3 +367,33 @@ def test_the_seen_measures_against_the_base_rate():
     )
     expected = [0.6, 2.0 / 3.0, -(2.0 * math.log(0.6) + math.log(0.4)) / 3.0]
     assert torch.allclose(out, torch.tensor(expected), atol=1e-6)
+
+
+def test_a_single_critic_update_reports_its_one_level():
+    """LearnConfig.single_critic: an RL update on a collected rollout logs the critic's,
+    the advantage shares' and the range monitoring's measures under the one level "total"
+    (finite), and no per-level ones."""
+    from lean.model import ModelConfig
+
+    config, game_config, policy, opponent, state, carry, generator = small(
+        single_critic=True, model_config=ModelConfig(value_level_names=("total",))
+    )
+    rollout = collect(config, game_config, policy, opponent, state, carry, 16, generator)
+    assert rollout.reward.shape[-1] == 1 and rollout.value.shape[-1] == 1
+    metrics = update(
+        config,
+        policy,
+        make_optimiser(config, policy),
+        rollout,
+        teacher_weight=0.5,
+        generator=torch.Generator().manual_seed(5),
+    )
+    for name in (
+        "critic/explained_variance/total",
+        "critic/value_loss/total",
+        "advantage_share_total",
+        "range_clamped_total",
+    ):
+        assert name in metrics and math.isfinite(metrics[name]), name
+    assert metrics["advantage_share_total"] == pytest.approx(1.0)
+    assert not any(name.endswith(("/outcome", "_outcome")) for name in metrics)

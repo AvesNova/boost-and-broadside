@@ -61,6 +61,8 @@ OWN_LEVEL_NAMES = ("damage", "kill_death")
 # The objective levels: no mode pays them yet (zones later), so off by default
 # (LearnConfig.objective_levels).
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
+# The critic's one level under LearnConfig.single_critic: the rewarded levels' weighted sum.
+SINGLE_CRITIC_LEVEL = "total"
 
 
 def level_names(objective_levels: bool) -> tuple[str, ...]:

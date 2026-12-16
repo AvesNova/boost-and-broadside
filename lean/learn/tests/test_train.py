@@ -76,6 +76,45 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     assert torch.allclose(rl["averages"]["ema"][name], parameter, atol=0.1)
 
 
+def test_a_single_critic_run_trains_bc_and_rl_with_one_value_level(monkeypatch, tmp_path, capsys):
+    """--settings {"learn": {"single_critic": true}}: BC, then RL from the BC checkpoint, with
+    one value level ("total") in the policy, the loss terms and the critic's metrics; the
+    checkpoints load into a Policy as the evaluator loads them."""
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"learn": {"single_critic": True}}))
+    run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(tmp_path))
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--settings",
+        str(settings),
+        "--start",
+        str(tmp_path / "bc.pt"),
+        "--out",
+        str(tmp_path),
+    )
+    for name in ("bc.pt", "rl.pt"):
+        checkpoint = load_checkpoint(tmp_path / name, "cpu")
+        assert checkpoint["learn_config"]["single_critic"] is True
+        assert checkpoint["model_config"].value_level_names == ("total",)
+        policy = model.Policy(checkpoint["model_config"])
+        policy.load_state_dict(policy_weights(checkpoint, "ema"))
+        assert policy.config.value_levels == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("rl update") for line in lines)
+    with pytest.raises(ValueError, match="single critic has 1"):
+        run(
+            monkeypatch,
+            "--stage",
+            "rl",
+            "--start",
+            str(tmp_path / "bc.pt"),
+            "--out",
+            str(tmp_path / "default"),
+        )
+
+
 def without_timing(lines: list[str], numbers) -> list[str]:
     """The update lines (and their detail lines) of RL updates `numbers`, without the
     wall-clock rate and times and the process's peak memory."""

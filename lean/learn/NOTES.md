@@ -1007,6 +1007,44 @@ stops it; the plan records the flag). It is also a `--settings` learn field and 
 (`lean/tool/NOTES.md`). `lean.tool.hf_offload` keeps every `snapshots` file locally, these
 included: delete them by hand once the averages are built and rated.
 
+## Single critic (2026-12-16; off by default)
+
+`LearnConfig.single_critic` replaces the per-level critic (one categorical value head per
+rewarded level: damage, kill_death, outcome) with one value head on the summed reward. It
+ablates the reward decomposition of van Seijen et al. 2017's Hybrid Reward Architecture
+(separate heads that share one discount, their advantages summed) against the usual single
+critic on the weighted sum of the same rewards. Each tick's reward is the sum of the rewarded
+levels' weighted rewards (`reward_weights`, the same as per level), so the objective, the
+discount, lambda, the value coefficient and the advantage scaling are unchanged; the critic's
+one level is `"total"` (`lean.contract.SINGLE_CRITIC_LEVEL`): one return, one advantage, one
+head of `value_bins`. With linear rewards and one discount the summed per-level returns equal
+the summed return, so the two differ in what the critic must fit (one head against three
+simpler ones) and in how its errors reach the advantage.
+
+- Support: +-`single_critic_bound` (21) in return units, linear (`single_critic_knee` 0), in
+  place of `value_low` / `value_high` / `value_knee` (`LearnConfig.value_range`). Measured as
+  the per-level ranges were: returns-28's per-row Monte Carlo returns (data/returns-28,
+  docs/rewrite/sections/returns-28.md section 1) summed at the weights: 0.1% / 99.9% 4v4
+  -14.50 / 19.49, 1v1 +-14.89, 16v16 -13.94 / 20.07, rounded out to +-21 (clamped at most
+  0.02%; the per-level bounds' sum would be +-25.1). Linear spreads the sum best (perplexity
+  30.6 / 24.0 / 31.8 of 63 bins at 4v4 / 1v1 / 16v16; 20.2 / 14.3 / 23.6 at the kill's knee
+  0.82; 12.9 / 9.2 / 15.3 at the hit's 0.067): the sum is the outcome's bimodal shape widened
+  by the damage and kills. One bin is 0.75 return units.
+- Fallen ships: the summed level is handled as team-wide (`LearnConfig.own_levels` 0), so a
+  fallen row's value is its living team-mates' mean (`returns.fallen_team_values`). The per-
+  level critic zeroes a fallen ship's own levels and fills only the outcome; one head cannot
+  split them, and zero would drop the outcome from a dying ship's last target, so the fill
+  over-counts the team-mates' own future damage and kills instead.
+- The BC stage trains the critic too, so the switch changes BC: a run code class "both", and
+  an arm needs its own BC (`lean.experiment.spec.CRITIC_LEVEL_FIELDS`). A per-level BC
+  checkpoint cannot start a single-critic RL stage (the head's shape differs; `lean.train`
+  refuses it). The policy head and every other output are unchanged, so rating and the league
+  load such a checkpoint as any other.
+- Metrics: the critic's, range monitoring's and advantage share's measures under `total`
+  (`critic/explained_variance/total`, `range_clamped_total`, `advantage_share_total` = 1).
+  `lean.wandb_views` lays out the default levels' panels.
+- Turn it on for a fresh run: `--settings F` with `{"learn": {"single_critic": true}}`.
+
 ## Tests
 
 `test_autosize.py`: the layout from probes of known cost (a layout that fits is kept; less
@@ -1040,7 +1078,7 @@ the counts against the recorded game; each term at its own coefficient and reach
 head; a fresh head at its base rate; an update with every option, unpacked and packed;
 nothing recorded or measured with the options off; the heads from `--start`), `test_recipe.py` also the two decays; `test_train.py`'s
 exact resume also with every option on,
-`test_rewards.py`, `test_store.py`, `test_privileged_critic.py` (off: no record built or
+`test_rewards.py` (also the single critic's reward is the levels' weighted sum), `test_store.py`, `test_privileged_critic.py` (off: no record built or
 stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
 update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
 does; slow: the compiled path), `test_state_critic.py` (the stored record gives back the

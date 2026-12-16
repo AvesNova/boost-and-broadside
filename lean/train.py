@@ -1861,8 +1861,8 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     if policy.config.value_levels != len(config.level_names):
         raise ValueError(
             f"the policy's critic has {policy.config.value_levels} levels, the learner trains "
-            f"{config.level_names} (LearnConfig.objective_levels): a checkpoint from before "
-            "the objective levels were optional has 5"
+            f"{config.level_names} (LearnConfig.objective_levels, single_critic): a checkpoint "
+            "from before the objective levels were optional has 5; a single critic has 1"
         )
     target_network = None
     score = None

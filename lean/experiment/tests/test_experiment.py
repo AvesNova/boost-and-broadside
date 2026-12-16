@@ -90,6 +90,7 @@ def test_a_spec_merges_the_base_and_each_arm(tmp_path):
         (("entropy_coefficient = 0.01 }", "no_such_field = 1 }"), "no fields"),
         (('bc = "own"\nmodel', "model"), "own BC"),
         (("entropy_coefficient = 0.01 }", "objective_levels = true }"), "own BC"),
+        (("entropy_coefficient = 0.01 }", "single_critic = true }"), "own BC"),
         (('stage = "{stage}"', 'stage = "final"'), "stage"),
         (("seeds = {seeds}", "seeds = [1, 1]"), "repeated"),
         (("rl_updates = 3", "rl_updates = 0"), "positive"),

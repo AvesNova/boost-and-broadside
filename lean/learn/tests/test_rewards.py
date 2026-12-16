@@ -264,3 +264,17 @@ def test_range_monitoring_flags_clamped_and_narrow_targets():
     assert usage["range_warning_narrow_damage"] == 0.0
     assert usage["range_warning_narrow_outcome"] == 1.0
     assert usage["range_warning_narrow_objective"] == 0.0
+
+
+def test_the_single_critic_reward_is_the_weighted_sum_of_the_rewarded_levels():
+    """LearnConfig.single_critic: one level ("total"), each tick's reward the sum of the
+    default run's weighted damage, kill_death and outcome rewards."""
+    config = LearnConfig(single_critic=True)
+    assert config.level_names == ("total",) and config.reward_level_names == CONFIG.level_names
+    happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
+    reward, ledger = reward_step(config, blank_ledger(1, 4), happened, TEAM)
+    default, default_ledger = reward_step(CONFIG, blank_ledger(1, 4), happened, TEAM)
+    assert reward.shape == default.shape[:-1] + (1,)
+    assert (default != 0).any(-1).all()  # every level paid something on some ship
+    assert torch.allclose(reward[..., 0], default.sum(-1))
+    assert torch.equal(ledger.ships, default_ledger.ships)

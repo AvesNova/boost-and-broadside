@@ -752,7 +752,10 @@
   "model.horizon_incoming": false,
   "model.horizon_shield": false,
   "learn.learning_rate_cooldown": "off",
-  "learn.learning_rate_cooldown_floor": 0.1
+  "learn.learning_rate_cooldown_floor": 0.1,
+  "learn.single_critic": false,
+  "learn.single_critic_bound": 21.0,
+  "learn.single_critic_knee": 0.0
  },
  "epochs": [
   {
