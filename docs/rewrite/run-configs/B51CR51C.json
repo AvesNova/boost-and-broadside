@@ -2,13 +2,13 @@
  "meta": {
   "stage": "all",
   "seed": 2,
-  "commit": null,
+  "commit": "core@c021901a",
   "start": null,
   "exploit": null,
-  "source": "settings:/tmp/claude-1000/s/504041325713/scratchpad/reg/ffn16.json"
+  "source": "settings:/tmp/claude-1000/s/504041325713/scratchpad/ladder/B51.json"
  },
  "run": {
-  "environments": 2048,
+  "environments": 512,
   "bc_updates": 96,
   "rl_updates": 96
  },
@@ -22,7 +22,7 @@
   "clip": 0.2,
   "epochs": 4,
   "targets_every_epoch": false,
-  "environments": 2048,
+  "environments": 512,
   "segments_per_update": 1,
   "segment_ticks": 512,
   "minibatches": 32,

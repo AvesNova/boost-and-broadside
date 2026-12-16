@@ -121,10 +121,15 @@ Runs: FFN 2x256 B46CR46C / B46DR46D / B46BR46B and SimBa B47CR47C / B47DR47D / B
 each rated against the same-seed B16 control at 4, 1, 16 and 64 (64: the 4v4 -> 64v64
 transfer). The FFN 2x256 ladder (seed 2), trained at 1v1 (B48CR48C), 2v2 (B49CR49C), 8v8
 (B50CR50C), 16v16 (B51CR51C), 32v32 (B52CR52C) and 64v64 (B53CR53C), rated against FFN 2x256
-4v4 at its own size and at 4, and against B16CR16C at its own size. 32v32 and 64v64 hold
-1,024 and 512 environments (half and a quarter of the environment steps an update and in
-all; the same ship steps an update as 16v16): at 2,048 the rollout store would need ~16 and
-~33 GiB of host memory.
+4v4 at its own size and at 4, and against B16CR16C at its own size. **The ladder holds the
+number of ship slots per update constant, not the number of environments (author 2026-12-16;
+the rule of the 16v16 specialist B8AR8A, 512 environments):** environments = 2,048 x 4 / team
+size, so every rung has 16,384 ship slots an update, like 4v4 at 2,048, and every rung keeps
+BC 96 + RL 96 updates at 3e-4, so it sees the same agent steps as the 4v4 run. Environments per
+rung: 1v1 8,192, 2v2 4,096, 8v8 1,024, 16v16 512, 32v32 256, 64v64 128 (environment steps a
+stage 402.7M, 201.3M, 50.3M, 25.2M, 12.6M, 6.3M). This also keeps the rollout store (per ship
+slot) and the micro-batch the same size at every rung, which at 2,048 environments would need
+~16 GiB (32v32) and ~33 GiB (64v64) of host memory.
 
 ## Cost
 

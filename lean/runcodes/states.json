@@ -34747,7 +34747,7 @@
    "run.code_epoch": 0
   },
   "48": {
-   "run.environments": 2048,
+   "run.environments": 8192,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
@@ -35508,7 +35508,7 @@
    "run.code_epoch": 0
   },
   "49": {
-   "run.environments": 2048,
+   "run.environments": 4096,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
@@ -36269,7 +36269,7 @@
    "run.code_epoch": 0
   },
   "50": {
-   "run.environments": 2048,
+   "run.environments": 1024,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
@@ -37030,7 +37030,7 @@
    "run.code_epoch": 0
   },
   "51": {
-   "run.environments": 2048,
+   "run.environments": 512,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
@@ -37791,7 +37791,7 @@
    "run.code_epoch": 0
   },
   "52": {
-   "run.environments": 1024,
+   "run.environments": 256,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
@@ -38552,7 +38552,7 @@
    "run.code_epoch": 0
   },
   "53": {
-   "run.environments": 512,
+   "run.environments": 128,
    "run.bc_updates": 96,
    "run.rl_updates": 96,
    "learn.objective_levels": false,
