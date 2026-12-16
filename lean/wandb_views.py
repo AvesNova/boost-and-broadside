@@ -18,6 +18,7 @@ import argparse
 import dataclasses
 import re
 
+from lean.contract import SINGLE_CRITIC_LEVEL
 from lean.learn.config import LearnConfig
 from lean.model.policy import NEXT_STATE_COLUMNS
 from lean.wandb_log import PROJECT, STEP
@@ -61,6 +62,9 @@ def bc(title: str, *series: str) -> Panel:
 
 
 LEVELS = tuple(LearnConfig().level_names)
+# The levels a single-critic run (LearnConfig.single_critic) logs in place of LEVELS: panels
+# that stay empty on a per-level run.
+SINGLE = SINGLE_CRITIC_LEVEL
 NEXT_STATE = tuple(column.name for column in NEXT_STATE_COLUMNS)
 
 SECTIONS = (
@@ -85,6 +89,7 @@ SECTIONS = (
             rl("surrogate", "surrogate"),
             panel("teacher cross-entropy (bc) and teacher weight", "bc", "teacher_weight"),
             panel("value (nats per level)", *(f"critic/value_loss/{level}" for level in LEVELS)),
+            panel(f"single critic: value ({SINGLE}, nats)", f"critic/value_loss/{SINGLE}"),
             panel("entropy", "entropy"),
             panel(
                 "next-state (nats per column)", *(f"heads/next_state/{name}" for name in NEXT_STATE)
@@ -126,6 +131,16 @@ SECTIONS = (
         + tuple(
             panel(f"{level}: rows per bin", f"critic/calibration/{level}/share_*")
             for level in LEVELS
+        )
+        + (
+            panel(
+                f"single critic ({SINGLE}): predicted and realised per bin",
+                f"critic/calibration/{SINGLE}/predicted_*",
+                f"critic/calibration/{SINGLE}/realised_*",
+            ),
+            panel(
+                f"single critic ({SINGLE}): rows per bin", f"critic/calibration/{SINGLE}/share_*"
+            ),
         ),
         open=False,
     ),

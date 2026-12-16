@@ -28,10 +28,9 @@ class Recorder:
         pass
 
 
-@pytest.fixture(scope="module")
-def logged(tmp_path_factory):
+def smoke_keys(out, *extra):
     """The keys a smoke BC then RL run logs, with both diagnostics on every update."""
-    out = tmp_path_factory.mktemp("views")
+    Recorder.keys = {}
     patch = pytest.MonkeyPatch()
     patch.setattr(train.wandb_log, "WandbLog", Recorder)
     patch.setattr(
@@ -48,6 +47,7 @@ def logged(tmp_path_factory):
             "1",
             "--diagnostics-every",
             "1",
+            *extra,
         ],
     )
     try:
@@ -55,6 +55,42 @@ def logged(tmp_path_factory):
     finally:
         patch.undo()
     return Recorder.keys
+
+
+@pytest.fixture(scope="module")
+def logged(tmp_path_factory):
+    return smoke_keys(tmp_path_factory.mktemp("views"))
+
+
+@pytest.fixture(scope="module")
+def logged_single(tmp_path_factory):
+    out = tmp_path_factory.mktemp("views-single")
+    settings = out / "single.json"
+    settings.write_text('{"learn": {"single_critic": true}}')
+    return smoke_keys(out / "run", "--settings", str(settings))
+
+
+@pytest.mark.parametrize("stage", wandb_views.STAGES)
+def test_the_single_critic_panels_plot_logged_series(logged_single, stage):
+    """The panels naming the single critic's one level match what a single-critic run logs."""
+    expression = re.compile(
+        wandb_views.regex(
+            tuple(
+                pattern
+                for section in wandb_views.sections_for(stage)
+                for item in section.panels
+                for pattern in item.series
+                if wandb_views.SINGLE in pattern
+            )
+        )
+    )
+    assert any(expression.match(key) for key in logged_single[stage])
+    for pattern in (
+        f"critic/value_loss/{wandb_views.SINGLE}",
+        f"critic/calibration/{wandb_views.SINGLE}/share_*",
+    ):
+        single = re.compile(wandb_views.regex((pattern,)))
+        assert any(single.match(key) for key in logged_single[stage]), pattern
 
 
 @pytest.mark.parametrize("stage", wandb_views.STAGES)
@@ -76,8 +112,8 @@ def test_every_panel_plots_a_logged_series(logged, stage):
     for section in wandb_views.sections_for(stage):
         for item in section.panels:
             for pattern in item.series:
-                if pattern.startswith(GPU_ONLY):
-                    continue
+                if pattern.startswith(GPU_ONLY) or wandb_views.SINGLE in pattern:
+                    continue  # the single critic's series: test_the_single_critic_panels...
                 expression = re.compile(wandb_views.regex((pattern,)))
                 if not any(expression.match(key) for key in keys):
                     missing.append(f"{section.name} / {item.title}: {pattern}")
