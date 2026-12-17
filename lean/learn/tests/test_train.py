@@ -729,3 +729,56 @@ def test_speed_only_settings_change_on_a_fork_and_on_a_resume_and_are_recorded(
     assert final["learn_config"]["policy_step_chunks"] == 2
     assert final["learn_config"]["stream_rollout"] is False
     assert final["plan"]["settings"]["learn"]["policy_step_chunks"] == 2
+
+
+def speed_start(monkeypatch, tmp_path, learn_settings: dict, enabled: bool = True):
+    """applied_speed_profile on a (pretended) RTX 5080 whose profile chooses 16 / 1 / no
+    streaming, for a run whose plan names `learn_settings`."""
+    import argparse
+
+    from lean.game.core import GameConfig
+    from lean.learn import speed_profile
+
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
+    monkeypatch.setattr(train, "gpu_description", lambda device: ("NVIDIA GeForce RTX 5080", ""))
+    game_config = GameConfig()
+    model_config = model.ModelConfig.for_arena(game_config.arena_radius)
+    config = train.with_settings(train.LearnConfig(), learn_settings)
+    key = speed_profile.shape_key(config, model_config, game_config, 2048)
+    path = speed_profile.profile_path("NVIDIA GeForce RTX 5080", key)
+    chosen = dict(micro_batch_views=16, policy_step_chunks=1, stream_rollout=False)
+    speed_profile.write_profile(path, {"chosen": chosen})
+    plan = {"settings": {"learn": dict(learn_settings), "game": {}, "model": {}}}
+    arguments = argparse.Namespace(speed_profile=enabled)
+    applied, entry = train.applied_speed_profile(
+        arguments, config, model_config, game_config, plan, 2048, torch.device("cuda")
+    )
+    return applied, entry, path
+
+
+def test_a_speed_profile_sets_the_speed_settings_the_run_does_not_name(monkeypatch, tmp_path):
+    applied, entry, path = speed_start(monkeypatch, tmp_path, {"micro_batch_views": 4})
+    assert applied.micro_batch_views == 4  # named in the settings: explicit wins
+    assert applied.policy_step_chunks == 1 and applied.stream_rollout is False
+    assert entry["profile"] == str(path)
+    assert entry["sources"]["micro_batch_views"] == "settings"
+    assert entry["sources"]["policy_step_chunks"] == "profile"
+    assert "profile" in train.speed_line(entry) and str(path) in train.speed_line(entry)
+
+
+def test_no_speed_profile_keeps_the_config(monkeypatch, tmp_path):
+    applied, entry, _ = speed_start(monkeypatch, tmp_path, {}, enabled=False)
+    defaults = train.LearnConfig()
+    assert (applied.micro_batch_views, applied.policy_step_chunks, applied.stream_rollout) == (
+        defaults.micro_batch_views,
+        defaults.policy_step_chunks,
+        defaults.stream_rollout,
+    )
+    assert entry["profile"] is None and set(entry["sources"].values()) == {"config"}
+    assert "--no-speed-profile" in train.speed_line(entry)
+
+
+def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_path):
+    run(monkeypatch, "--stage", "bc", "--out", str(tmp_path / "run"))
+    starts = json.loads((tmp_path / "run" / "machine.json").read_text())["starts"]
+    assert starts and all("speed" not in start for start in starts)

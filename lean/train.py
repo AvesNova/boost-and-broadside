@@ -59,6 +59,7 @@ A fork of a BC stage's last checkpoint (stage all) starts the run's RL stage as 
 FORK_FIELDS field) writes the live weights after every RL update to
 DIR/snapshots/live_<steps>.pt, one copy to the CPU per update; training is unchanged. It may be
 switched on or off on a fresh run, `--fork` or `--resume`, and later resumes keep it.
+`python -m lean.tool.average_snapshots DIR --out AVERAGES` builds averaged checkpoints from them.
 
 `--micro-batch-views N`, `--policy-step-chunks N` and `--stream-rollout / --no-stream-rollout`
 (LearnConfig fields, also `--settings` and FORK_FIELDS fields) change only speed and memory,
@@ -70,7 +71,12 @@ micro-batch:
     python -m lean.train --fork CKPT --out NEW --updates M --micro-batch-views 8
 
 The checkpoints of the continued run keep the new values, so later resumes use them.
-`python -m lean.tool.average_snapshots DIR --out AVERAGES` builds averaged checkpoints from them.
+
+On a GPU every start applies the speed profile of the GPU model and the run's shape, when one
+exists (`python -m lean.tool.speedtune` measures it; lean.learn.speed_profile), to the three
+settings the run's settings do not name (the settings file, a fork's settings and the flags
+above win; `--auto-size`'s micro-batch too); it prints a `speed:` line and machine.json records
+the values, their sources and the profile. `--no-speed-profile` turns it off; the CPU has none.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
 (its collect and learn), writes a checkpoint as the periodic ones (DIR/checkpoints/
@@ -200,13 +206,14 @@ from lean.learn import (
     make_optimiser,
     policy_weights,
     save_checkpoint,
+    speed_profile,
     start,
     update,
 )
 from lean.learn import parallel as data_parallel
 from lean.learn.config import LEARNING_RATE_DECAYS, check_size_mix
 from lean.learn.diagnostics import game_metrics
-from lean.learn.machine import MachineRecord
+from lean.learn.machine import MachineRecord, gpu_description
 from lean.learn.packing import PackedGames, packed_layout, ships_per_environment
 from lean.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from lean.learn.pool import SNAPSHOTS, SnapshotSchedule
@@ -1447,6 +1454,16 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--speed-profile",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "on a GPU, apply the speed profile of its model and the run's shape (python -m "
+            "lean.tool.speedtune) to the speed-only settings the run's settings do not name "
+            "(lean.learn.speed_profile; on by default, on every start)"
+        ),
+    )
+    parser.add_argument(
         "--live-snapshots",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -1851,14 +1868,15 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             },
         }
     # Speed-only settings change on any start; the checkpoints' LearnConfig keeps them for
-    # later resumes, the plan records them. A fresh run's --micro-batch-views is applied above
-    # (--auto-size may have chosen another).
+    # later resumes, the plan records them (so a speed profile never overrides them). A fresh
+    # run's --micro-batch-views is applied above; --auto-size's choice is recorded as explicit.
     speed = {
         "policy_step_chunks": arguments.policy_step_chunks,
         "stream_rollout": arguments.stream_rollout,
+        "micro_batch_views": (
+            config.micro_batch_views if arguments.auto_size else arguments.micro_batch_views
+        ),
     }
-    if arguments.resume is not None or arguments.fork is not None:
-        speed["micro_batch_views"] = arguments.micro_batch_views
     speed = {name: value for name, value in speed.items() if value is not None}
     for name in ("micro_batch_views", "policy_step_chunks"):
         if name in speed and speed[name] < 1:
@@ -1909,6 +1927,11 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         parser.error(
             "privileged_stop_gradient (--privileged-stop-gradient) needs the privileged critic"
         )
+    config, speed_entry = applied_speed_profile(
+        arguments, config, policy.config, game_config, plan, plan["envs"] // processes, device
+    )
+    if main and speed_entry is not None:
+        print(speed_line(speed_entry), flush=True)
     if parallel is not None:
         # Every process starts from rank 0's weights; the other ranks' default generators (the
         # compiled rollout's draws) then take their own seeds.
@@ -1979,7 +2002,9 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 run_config(name, config, policy, game_config, plan, out),
             )
             # The machine, power profile and (at the end) peak memory of this start.
-            machine = MachineRecord(out if main else None, device, name, stage.steps)
+            machine = MachineRecord(
+                out if main else None, device, name, stage.steps, speed=speed_entry
+            )
             try:
                 averages = run_stage(
                     stage,
@@ -2006,6 +2031,43 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 policy.load_state_dict(averages.weights(config.handoff, policy))
     finally:
         stop.restore()
+
+
+def applied_speed_profile(
+    arguments, config: LearnConfig, model_config, game_config, plan: dict, environments: int, device
+) -> tuple[LearnConfig, dict | None]:
+    """(config with this GPU's speed profile applied, the machine record's `speed` entry;
+    lean.learn.speed_profile). On a GPU the profile of its model and the run's shape key, when
+    one exists and --speed-profile is on, sets the speed-only fields the run's settings do not
+    name (plan["settings"]["learn"]: the settings file, a fork's settings and the speed flags of
+    any start). On the CPU: the config unchanged and no entry."""
+    if torch.device(device).type != "cuda":
+        return config, None
+    key = speed_profile.shape_key(config, model_config, game_config, environments)
+    explicit = set(plan["settings"].get("learn", {})) & set(speed_profile.SPEED_FIELDS)
+    path, profile = None, None
+    if arguments.speed_profile:
+        candidate = speed_profile.profile_path(gpu_description(torch.device(device))[0], key)
+        profile = speed_profile.read_profile(candidate)
+        path = candidate if profile is not None else None
+    config, sources = speed_profile.resolve(config, explicit, profile)
+    entry = speed_profile.speed_entry(config, key, path, sources)
+    entry["enabled"] = bool(arguments.speed_profile)
+    return config, entry
+
+
+def speed_line(entry: dict) -> str:
+    """The one line a start prints about its speed-only settings and their profile."""
+    values = " ".join(
+        f"{name} {entry[name]} ({entry['sources'][name]})" for name in speed_profile.SPEED_FIELDS
+    )
+    if entry["profile"] is not None:
+        where = f"profile {entry['profile']}"
+    elif not entry["enabled"]:
+        where = "profile off (--no-speed-profile)"
+    else:
+        where = f"no profile for shape key {entry['shape_key']}"
+    return f"speed: {values}; {where}"
 
 
 def run_config(stage: str, config: LearnConfig, policy, game_config, plan: dict, out) -> dict:

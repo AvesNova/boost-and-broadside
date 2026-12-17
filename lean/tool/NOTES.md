@@ -166,6 +166,42 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
   (exit 0, nothing redone). Not run anywhere yet: `uv sync` against the PyTorch index (that
   box cannot reach it), the GPU steps, the systemd unit and the Slurm file.
 
+## Speed sweep for a GPU (`speedtune.py`)
+
+```bash
+uv run --no-sync python -m lean.tool.speedtune --settings RUN_SETTINGS.json --out DIR \
+    [--updates 4] [--warmup 2] [--micro-batch-views 2,4,8,16,32] [--policy-step-chunks 1,6] \
+    [--stream-rollout true,false] [--envs N] [--memory-margin 0.85] [--tie-tolerance 0.03] \
+    [--time-limit 60] [-- MORE LEAN.TRAIN ARGUMENTS]
+```
+
+- What it changes: only the speed-only LearnConfig settings `micro_batch_views`,
+  `policy_step_chunks` and `stream_rollout` (the same training to rounding; run codes map them
+  to "none"). Their best values depend on the GPU (the laptop's 4070 wants small micro-batches).
+- How: each candidate is a short BC run of the real trainer in a fresh process (`--stage bc
+  --bc-updates 4 --wandb off --no-speed-profile` and the candidate's flags, into a temporary
+  directory deleted afterwards), timed from its own update lines (perf/collect_seconds +
+  perf/learn_seconds after 2 warm-up updates) with its peak GPU memory; an out-of-memory trial
+  is a failed candidate. Staged: the micro-batch sizes first (sizes that do not divide the
+  minibatch's views are skipped, and sizes above one that ran out of memory or past the
+  margin), then chunks x streaming at the best size (8 trials by default). The choice is the
+  fastest trial within 85% of the card's memory; within 3% of it, the run's own values win,
+  then the lower peak.
+- Output: `DIR/trials.jsonl` (a line per trial as it ends), `DIR/trial-<name>.log`,
+  `DIR/profile.json`, and the same profile at
+  `$TORCHINDUCTOR_CACHE_DIR/../speed-profiles/<gpu>-<shape key>.json`
+  (lean.learn.speed_profile; the shape key is read from the trials' machine.json). Progress
+  lines carry a clock-time ETA; `--time-limit` (minutes) bounds the sweep.
+- Use: lean.train applies a matching profile (this GPU model, this run shape) on every start
+  (fresh, `--resume`, `--fork`) to the speed settings the run's settings do not name, prints a
+  `speed:` line and records the values, their sources and the profile in machine.json
+  (`--no-speed-profile` turns it off; nothing on the CPU). The profile is kept per shape, not
+  per commit: the commit it was measured on is in the file.
+- With `--auto-size`: the probe's memory layout wins (its micro-batch counts as explicit); the
+  profile still sets the chunks and streaming when one matches the auto-sized shape.
+- Cost: about 20-40 minutes per new GPU model and run shape (8 trials of a compile and 4
+  updates); a later run of the same shape on the same GPU model pays nothing.
+
 ## Hugging Face backup (`hf_backup.py`, `systemd/bnb-hf-backup.*`)
 
 `python -m lean.tool.hf_backup` uploads `data/runs/*`, `data/ratings` (SQLite stores as

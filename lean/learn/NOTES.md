@@ -484,6 +484,9 @@ the ones made before the option existed.
   `--stream-rollout / --no-stream-rollout`) also change on `--resume`; the checkpoints'
   LearnConfig keeps them. No divisibility is needed (the last micro-batch is padded, the last
   policy chunk shorter), and a resume is a new process: it compiles and captures its graphs anew.
+  On a GPU, a start with no explicit value takes the speed profile of the GPU model and run shape
+  (lean.learn.speed_profile, measured by `python -m lean.tool.speedtune`; lean/tool/NOTES.md
+  "Speed sweep"), recorded in machine.json's `speed`; `--no-speed-profile` turns it off.
   A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
   handicaps and the first rungs' tallies carry over, the new rungs' tallies start at 0; any
   other change of the rungs is refused. A checkpoint from before `lopsided_spread` loads with

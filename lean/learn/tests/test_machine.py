@@ -33,3 +33,12 @@ def test_no_directory_writes_nothing_and_a_missing_tool_is_unknown(monkeypatch, 
     monkeypatch.setattr(machine, "command_output", lambda arguments: None)
     assert machine.power_profile() == "unknown"
     assert read_starts(tmp_path) == []
+
+
+def test_a_speed_entry_is_recorded_with_the_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(machine, "power_profile", lambda: "balanced")
+    speed = dict(micro_batch_views=8, shape_key="abc", profile="/cache/p.json")
+    MachineRecord(tmp_path, torch.device("cpu"), "bc", 0, speed=speed).finish(64)
+    MachineRecord(tmp_path, torch.device("cpu"), "rl", 64).finish(128)
+    starts = read_starts(tmp_path)
+    assert starts[0]["speed"] == speed and "speed" not in starts[1]

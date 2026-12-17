@@ -6,7 +6,9 @@ resume), appended in order:
     stage, steps (the stage's environment steps at the start), started (local time with its
     UTC offset), ended and end_steps (when the stage returned), hostname, device, gpu, driver,
     power_profile (`powerprofilesctl get`, else "unknown"), torch, cuda, cuda_visible_devices,
-    peak_allocated_gib (the stage's peak GPU memory since this start, at its end; None on CPU).
+    peak_allocated_gib (the stage's peak GPU memory since this start, at its end; None on CPU),
+    speed (on a GPU: the speed-only settings in effect, each one's source, the run's shape key
+    and the speed profile applied, lean.learn.speed_profile.speed_entry; absent on the CPU).
 
 The GPU queries run once per start, outside the update loop; the peak memory is the one the
 update line already reads at the update boundary (lean.train.run_stage).
@@ -102,11 +104,20 @@ class MachineRecord:
     """One stage start's entry in OUT/machine.json: written when made, completed by `finish`.
     With `out` None (no run directory) nothing is written."""
 
-    def __init__(self, out: Path | None, device: torch.device, stage: str, steps: int) -> None:
+    def __init__(
+        self,
+        out: Path | None,
+        device: torch.device,
+        stage: str,
+        steps: int,
+        speed: dict | None = None,
+    ) -> None:
         self.out = None if out is None else Path(out)
         self.device = device
         self.peak_gib: float | None = None
         self.entry = dict(stage=stage, steps=int(steps), **describe(device))
+        if speed is not None:
+            self.entry["speed"] = dict(speed)
         if self.out is not None:
             starts = read_starts(self.out)
             self.index = len(starts)
