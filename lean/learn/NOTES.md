@@ -476,9 +476,14 @@ the ones made before the option existed.
 - `--fork CKPT --out NEW --updates N [--settings F]` (lean/train.py): a resume of CKPT into a new
   run directory (snapshots copied in), with F's learn fields among `train.FORK_FIELDS` (the
   `learning_rate`; the lopsided settings, the spread included; the speed-only
-  `collect_cuda_graphs` and `loss_cuda_graphs`) over the checkpoint's; live weights, averages, optimiser, league, teacher
+  `collect_cuda_graphs`, `loss_cuda_graphs`, `micro_batch_views`, `policy_step_chunks` and
+  `stream_rollout`) over the checkpoint's; live weights, averages, optimiser, league, teacher
   term, games in progress and generators continue, so a fork without settings repeats the
   source run's next updates (to rounding). The new directory resumes with `--resume NEW`.
+  The three speed-only fields (per-GPU best: `--micro-batch-views`, `--policy-step-chunks`,
+  `--stream-rollout / --no-stream-rollout`) also change on `--resume`; the checkpoints'
+  LearnConfig keeps them. No divisibility is needed (the last micro-batch is padded, the last
+  policy chunk shorter), and a resume is a new process: it compiles and captures its graphs anew.
   A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
   handicaps and the first rungs' tallies carry over, the new rungs' tallies start at 0; any
   other change of the rungs is refused. A checkpoint from before `lopsided_spread` loads with

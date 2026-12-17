@@ -59,6 +59,17 @@ A fork of a BC stage's last checkpoint (stage all) starts the run's RL stage as 
 FORK_FIELDS field) writes the live weights after every RL update to
 DIR/snapshots/live_<steps>.pt, one copy to the CPU per update; training is unchanged. It may be
 switched on or off on a fresh run, `--fork` or `--resume`, and later resumes keep it.
+
+`--micro-batch-views N`, `--policy-step-chunks N` and `--stream-rollout / --no-stream-rollout`
+(LearnConfig fields, also `--settings` and FORK_FIELDS fields) change only speed and memory,
+not the training (to rounding), so they may differ per GPU: a run started on one GPU may be
+continued on another with its own best, e.g. a laptop run on a rented GPU with a larger
+micro-batch:
+
+    python -m lean.train --resume RUN --micro-batch-views 8 --policy-step-chunks 2
+    python -m lean.train --fork CKPT --out NEW --updates M --micro-batch-views 8
+
+The checkpoints of the continued run keep the new values, so later resumes use them.
 `python -m lean.tool.average_snapshots DIR --out AVERAGES` builds averaged checkpoints from them.
 
 Stopping: SIGTERM or SIGINT (Ctrl-C) asks the run to stop; it finishes the update in progress
@@ -274,6 +285,8 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 # the one the optimiser's restored state holds from the fork's first step. A fork whose settings
 # name learning_rate_cooldown starts the cool-down's window at the checkpoint's update
 # (forked_run). live_snapshots only writes the live weights after each RL update.
+# micro_batch_views, policy_step_chunks and stream_rollout are speed and memory only (the same
+# training to rounding): each GPU has its own best, so a run may change them on another one.
 FORK_FIELDS = (
     "learning_rate",
     "learning_rate_cooldown",
@@ -287,6 +300,9 @@ FORK_FIELDS = (
     "lopsided_elo_per_doubling",
     "lopsided_spread",
     "live_snapshots",
+    "micro_batch_views",
+    "policy_step_chunks",
+    "stream_rollout",
 )
 # LearnConfig fields a checkpoint may predate, with the value its run played under (the
 # lopsided league's games were dealt at their member's handicap itself, without a spread).
@@ -1366,7 +1382,10 @@ def main() -> None:
         "--micro-batch-views",
         type=int,
         default=None,
-        help="views a micro-batch (LearnConfig.micro_batch_views; with --auto-size the largest)",
+        help=(
+            "views a micro-batch (LearnConfig.micro_batch_views; with --auto-size the largest; "
+            "speed and memory only: also on --fork or --resume, kept by later resumes)"
+        ),
     )
     parser.add_argument(
         "--auto-size",
@@ -1435,6 +1454,25 @@ def main() -> None:
             "write the live weights after every RL update to OUT/snapshots/live_<steps>.pt "
             "(LearnConfig.live_snapshots, off by default; on a fresh run, --fork or --resume, "
             "kept by later resumes)"
+        ),
+    )
+    parser.add_argument(
+        "--policy-step-chunks",
+        type=int,
+        default=None,
+        help=(
+            "equal chunks the rollout's live-policy step runs in (LearnConfig.policy_step_chunks; "
+            "speed only; on a fresh run, --fork or --resume, kept by later resumes)"
+        ),
+    )
+    parser.add_argument(
+        "--stream-rollout",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "stream the rollout's large records through pinned host memory "
+            "(LearnConfig.stream_rollout; speed and memory only; on a fresh run, --fork or "
+            "--resume, kept by later resumes)"
         ),
     )
     parser.add_argument(
@@ -1811,6 +1849,25 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 **plan["settings"].get("learn", {}),
                 "live_snapshots": arguments.live_snapshots,
             },
+        }
+    # Speed-only settings change on any start; the checkpoints' LearnConfig keeps them for
+    # later resumes, the plan records them. A fresh run's --micro-batch-views is applied above
+    # (--auto-size may have chosen another).
+    speed = {
+        "policy_step_chunks": arguments.policy_step_chunks,
+        "stream_rollout": arguments.stream_rollout,
+    }
+    if arguments.resume is not None or arguments.fork is not None:
+        speed["micro_batch_views"] = arguments.micro_batch_views
+    speed = {name: value for name, value in speed.items() if value is not None}
+    for name in ("micro_batch_views", "policy_step_chunks"):
+        if name in speed and speed[name] < 1:
+            parser.error(f"--{name.replace('_', '-')} is at least 1")
+    if speed:
+        config = dataclasses.replace(config, **speed)
+        plan["settings"] = {
+            **plan["settings"],
+            "learn": {**plan["settings"].get("learn", {}), **speed},
         }
     out = None if plan["out"] is None else Path(plan["out"])
     compiled = plan["compiled"]

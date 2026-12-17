@@ -684,3 +684,48 @@ def test_a_fork_of_the_last_bc_checkpoint_repeats_the_runs_rl_stage(monkeypatch,
     after = (0, 1)
     assert len(without_timing(second, after)) == 4
     assert without_timing(first, after) == without_timing(second, after)
+
+
+def test_speed_only_settings_change_on_a_fork_and_on_a_resume_and_are_recorded(
+    monkeypatch, tmp_path
+):
+    """A fork with --settings' micro_batch_views and a resume with the speed flags run on and
+    record the new values in their checkpoints' LearnConfig and plan."""
+    source, forked = tmp_path / "source", tmp_path / "forked"
+    run(monkeypatch, "--stage", "rl", "--updates", "2", "--out", str(source))
+    assert SMOKE.micro_batch_views != 1 or SMOKE.policy_step_chunks != 1
+    settings = tmp_path / "speed.json"
+    settings.write_text(json.dumps({"learn": {"micro_batch_views": 1}}))
+    run(
+        monkeypatch,
+        "--fork",
+        str(train.latest_checkpoint(source)),
+        "--out",
+        str(forked),
+        "--updates",
+        "4",
+        "--settings",
+        str(settings),
+    )
+    final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
+    assert final["updates"] == 4
+    assert final["learn_config"]["micro_batch_views"] == 1
+    assert final["plan"]["settings"]["learn"]["micro_batch_views"] == 1
+    run(
+        monkeypatch,
+        "--resume",
+        str(forked),
+        "--updates",
+        "6",
+        "--micro-batch-views",
+        "3",
+        "--policy-step-chunks",
+        "2",
+        "--no-stream-rollout",
+    )
+    final = load_checkpoint(train.latest_checkpoint(forked), "cpu")
+    assert final["updates"] == 6
+    assert final["learn_config"]["micro_batch_views"] == 3
+    assert final["learn_config"]["policy_step_chunks"] == 2
+    assert final["learn_config"]["stream_rollout"] is False
+    assert final["plan"]["settings"]["learn"]["policy_step_chunks"] == 2
