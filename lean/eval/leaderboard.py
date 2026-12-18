@@ -44,7 +44,13 @@ from lean.eval.sd_elo import (
     Pairing,
     Pool,
 )
-from lean.eval.store import NetworkAgent, RandomAgent, ScriptedAgent, short_hash
+from lean.eval.store import (
+    NetworkAgent,
+    RandomAgent,
+    ScriptedAgent,
+    network_agents,
+    short_hash,
+)
 from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 
 SIZES = (1, 4, 16, 64)
@@ -159,7 +165,7 @@ def agent_name(pool: Pool, identity: str) -> str:
     if kind == "network":
         specs = pool.agents.get(identity, [])
         paths = sorted({spec["checkpoint"] for spec in specs})
-        weights = sorted({spec["weights"] for spec in specs})
+        weights = sorted({NetworkAgent.of(spec).label for spec in specs})
         return f"{' ; '.join(paths)} ({','.join(weights)})"
     if kind == "scripted":
         return "scripted (yardstick)" if identity == YARDSTICK else "scripted"
@@ -293,14 +299,14 @@ def write_tables(
 
 
 def agent_id(text: str) -> str:
-    """`net:CHECKPOINT[:live|ema|uniform]` (ema by default), `yardstick`, `random` or an id."""
+    """`net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]` (ema by default;
+    lean.eval.store.network_agents), `yardstick`, `random` or an id."""
     if text == "yardstick":
         return YARDSTICK
     if text == "random":
         return RandomAgent().id
     if text.startswith("net:"):
-        path, _, weights = text.removeprefix("net:").partition(":")
-        return NetworkAgent(path, weights or "ema").id
+        return network_agents(text)[0].id
     return text
 
 

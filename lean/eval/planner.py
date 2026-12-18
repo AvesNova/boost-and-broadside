@@ -155,7 +155,7 @@ class Agents:
         elif kind == "network":
             for spec in self.pool.agents.get(identity, []):
                 if Path(spec["checkpoint"]).is_file():
-                    candidate = NetworkAgent(spec["checkpoint"], spec["weights"])
+                    candidate = NetworkAgent.of(spec)
                     if candidate.id == identity:
                         agent = candidate
                         break

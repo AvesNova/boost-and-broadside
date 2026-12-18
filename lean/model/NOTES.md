@@ -644,6 +644,37 @@ enemy's action; the one-tick own in-sight share came out 0.709 here against `SEE
 0.588 of 2026-11-29 (the same test and method on a 3,000-tick run; not looked into, and
 `SEEN_RATE` is unchanged). Tests: `tests/test_optional_heads.py`.
 
+## Nearest-ship attention (`ModelConfig.ship_attention_nearest`, off by default)
+
+`ship_attention_nearest = (allies, enemies)`: in every spatial sublayer a ship token's keys
+among the ship tokens are itself, its `allies` nearest living team-mates and its `enemies`
+nearest living ships of the other team (fewer when fewer live); with packed games only its own
+game's. Every ship row is a query under the rule, the viewer's ships and the enemy rows alike
+(team-mates by the observation's same-team flag, `feedforward.SAME_TEAM`).
+
+- **Distance:** between `Obs.pos`, the position each token's code is built from (the code adds
+  the episode's offset, which cancels in a distance), so an enemy under fog is at its
+  last-seen position, as the model sees it. Ties are broken by `torch.topk`.
+- **Unchanged:** the game token stays a key of every ship (a trunk token or the "cross" map
+  memory row) and, as a trunk token, a query over every living ship; the fields stay keys of
+  every token. The field slots do not depend on team size (`lean.game.field_slots`: the game's
+  `field_count` only). Dead and padded rows are not keys, as without the setting, and their
+  own rows' outputs are as meaningless; a dead query keeps the nearest living ships.
+- **Mask:** `nearest_ship_keys` gives (T, E, N, N) bool per tick from the positions (a topk
+  per group over the distances with `count` infinite columns appended, so no branch on N);
+  the attention mask becomes per query, (T E, 1, Q, K), as packed games' is. One compiled
+  graph for every team size (fullgraph, dynamic sizes: one frame for 4v4, 16v16, 64v64 on
+  the CPU). With `attention_scales_with_keys` each query's ln(n) counts its own keys.
+- **No parameters:** any checkpoint runs with or without it. At 4v4 a ship has at most 3
+  allies and 4 enemies, so (3, 4) keeps every key; the outputs at 4v4 are bitwise equal to
+  the unmasked network's on the CPU (step and sequence, every game_token mode, with dead
+  ships). An evaluation agent sets it per checkpoint (lean/eval/NOTES.md "Entry points").
+
+Tests: `tests/test_nearest_attention.py` (no change at 4v4, step and sequence, with dead
+ships; at 8v8 the outputs differ and every head's attention weight on a ship outside the
+nearest set is zero, on the game token and fields positive; the mask against a sorting
+reference, packed games kept apart).
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the
@@ -692,5 +723,5 @@ starts at its base rate and reads its own record column.
 - The priors were measured on the scripted agent's 4v4 games; a run that changes a
   support or the lineup re-measures (`docs/rewrite/sections/heads-25/review.py`,
   `collect_damage.py`, `make_priors.py`; test_priors.py fails on a support without one).
-- Not here: zones, nearest-k attention, an enemy-action head, a game-token outcome head (an
+- Not here: zones, an enemy-action head, a game-token outcome head (an
   ablation arm only).

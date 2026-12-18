@@ -182,7 +182,7 @@ def checkpoints(pool, extra, exclude=()) -> dict[str, NetworkAgent]:
         for spec in specs:
             if not Path(spec["checkpoint"]).is_file():
                 continue
-            agent = NetworkAgent(spec["checkpoint"], spec["weights"])
+            agent = NetworkAgent.of(spec)
             if agent.id == identity:
                 agents[identity] = agent
                 break
