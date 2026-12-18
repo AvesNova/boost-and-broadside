@@ -31,7 +31,7 @@ GHOST, REAL, CONTACTED = 0, 1, 2  # State.bullet_state
 
 Also here: `symlog`, `map_fields`, `whole_state`, `compile_graph` (shapes "static": a training
 run's graphs, specialised to its sizes, a recompile an error; "dynamic": `compile_dynamic`, the one
-place duck sizing is turned off, for evaluation across sizes), `random_keywords` (a factory's generator keywords; compiled graphs draw from torch's
+place duck sizing is turned off and Python floats are folded as constants, for evaluation across sizes), `random_keywords` (a factory's generator keywords; compiled graphs draw from torch's
 default generator).
 
 Stick: 0 straight, then (1, 2) Sustain, (3, 4) Max, (5, 6) Snap (`lean.game.card.LEVEL_NAMES`),

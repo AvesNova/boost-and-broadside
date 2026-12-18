@@ -162,13 +162,21 @@ def compile_dynamic(function):
     process (the one place it is set): with it on, two sizes equal at the first call (ship
     slots and field slots at 5v5) are tied and a new team size recompiles; off, each graph
     compiles once for every team size, environment count and batch size
-    (docs/rewrite/scoreboard.md). For evaluation across sizes (crossover); a training run
-    compiles static (compile_graph). The inductor and triton caches default to
-    ~/.cache/bnb-inductor when TORCHINDUCTOR_CACHE_DIR is not set."""
+    (docs/rewrite/scoreboard.md). Python floats are folded into the graph as constants, as
+    a static graph folds them (Dynamo's specialize_float, set here for the process): left
+    dynamic, every float the game reads (its config, the ship card's uniform constants,
+    module constants: about 120 in the network tick's game half) is a graph input, and
+    Dynamo traces the frame twice (its float pass restarts the analysis), which doubles the
+    trace and the AOT work of the first call. A float that changes between calls compiles a
+    new graph. For evaluation across sizes (crossover); a training run compiles static
+    (compile_graph). The inductor and triton caches default to ~/.cache/bnb-inductor when
+    TORCHINDUCTOR_CACHE_DIR is not set."""
+    import torch._dynamo.config as dynamo_config
     import torch.fx.experimental._config as fx_config
 
     _default_compile_cache()
     fx_config.use_duck_shape = False
+    dynamo_config.specialize_float = True
     return torch.compile(function, dynamic=True)
 
 
