@@ -1575,7 +1575,10 @@ def main() -> None:
     )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
-        "--threads", type=int, default=0, help="CPU threads for torch; 0 keeps the default"
+        "--threads",
+        type=int,
+        default=0,
+        help="CPU threads for torch; 0: torch's default, lowered to the allowed CPUs per process",
     )
     parser.add_argument(
         "--compile",
@@ -1681,13 +1684,29 @@ def main() -> None:
             parallel.finish()
 
 
+def allowed_cpus() -> int:
+    """The CPUs this process may use: its affinity, capped by the cgroup's CPU quota (cpu.max)
+    when one is set. A rented container can see many more cores than its quota; torch's default
+    thread count follows the cores, and the oversubscribed threads are throttled while the GPU
+    waits."""
+    cpus = len(os.sched_getaffinity(0))
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            cpus = min(cpus, max(1, int(quota) // int(period)))
+    except OSError, ValueError:
+        pass
+    return cpus
+
+
 def train(arguments, parser, parallel: DataParallel | None, device) -> None:
     """main's run, in this process (one of a data-parallel run's when `parallel`)."""
     rank = 0 if parallel is None else parallel.rank
     processes = 1 if parallel is None else parallel.processes
     main = rank == 0
-    if arguments.threads > 0:
-        torch.set_num_threads(arguments.threads)
+    threads = arguments.threads or min(torch.get_num_threads(), max(1, allowed_cpus() // processes))
+    if threads != torch.get_num_threads():
+        torch.set_num_threads(threads)
     # Training deals use the training spawn; evaluation (lean.eval) plays the standard one.
     game_config = game.GameConfig(training_spawn=True)
 
