@@ -34,7 +34,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from lean.eval.rating import ELO_PER_NAT
-from lean.eval.sd_elo import ANCHOR, ANCHOR_ELO, Z95, Counts, Fit, Pairing, Pool
+from lean.eval.sd_elo import (
+    ANCHOR,
+    ANCHOR_ELO,
+    Z95,
+    AnchorWithoutGames,
+    Counts,
+    Fit,
+    Pairing,
+    Pool,
+)
 from lean.eval.store import NetworkAgent, RandomAgent, ScriptedAgent, short_hash
 from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 
@@ -105,7 +114,10 @@ class SizeFit:
 
 
 def fit_size(pool: Pool, size: int, anchor: str = ANCHOR) -> SizeFit:
-    """The plain fit of the pool's `size`-vs-`size` games, anchored at `anchor`."""
+    """The plain fit of the pool's `size`-vs-`size` games, anchored at `anchor`. Without a
+    fit (the anchor has no games, or only games against members whose results are separated,
+    such as a new size's first won or lost games) the fit is None and every member is
+    unratable."""
     started = time.monotonic()
     counts = size_counts(pool, size)
     identity = short_hash(
@@ -113,14 +125,22 @@ def fit_size(pool: Pool, size: int, anchor: str = ANCHOR) -> SizeFit:
     )
     games = sum(map(sum, counts.values()))
     unratable: dict[str, int] = {}
-    if anchor not in {member for key in counts for member in key[:2]}:
+
+    def without_fit() -> SizeFit:
+        unratable.clear()
         for (a, b, _, _), value in counts.items():
             for member in {a, b}:
                 unratable[member] = unratable.get(member, 0) + sum(value)
         return SizeFit(size, None, games, unratable, identity, time.monotonic() - started)
+
+    if anchor not in {member for key in counts for member in key[:2]}:
+        return without_fit()
     remaining = counts
     while True:
-        fit = Fit.solve(remaining, anchor, slopes=False)
+        try:
+            fit = Fit.solve(remaining, anchor, slopes=False)
+        except AnchorWithoutGames:
+            return without_fit()
         unratable.update(fit.unratable)
         loose = set(fit.unidentified) - {anchor}
         if fit.status != "rank_deficient" or not loose:
