@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lean import contract
-from lean.model.feedforward import MODEL_KINDS, SlotTrunk
+from lean.model.feedforward import MODEL_KINDS, SAME_TEAM, SlotTrunk
 from lean.model.geometry import GeometryColumn, SupportTable, support_table
 from lean.model.opponent import OpponentWinRateEncoder
 from lean.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
@@ -531,6 +531,13 @@ class ModelConfig:
     a final LayerNorm. The heads read its per-ship output as they read the ship tokens; the
     attention trunk's settings (heads, map_width, position and rotary codes, game_token,
     recurrence, temporal, spatial_per_block) are not read.
+    ship_attention_nearest: (allies, enemies) or None (the default: every living ship is a
+    key). Set, a ship token's keys among the ship tokens are itself and its `allies` nearest
+    living team-mates and `enemies` nearest living ships of the other team, by the distance
+    between the observation's positions (Obs.pos: the position the token is encoded at, an
+    enemy's last-seen one under fog); with packed games, of its own game. The game token and
+    the fields stay keys of every ship, the game token a query of every ship. No parameters,
+    so a checkpoint runs with or without it (`nearest_ship_keys`).
     """
 
     width: int = 128
@@ -604,10 +611,19 @@ class ModelConfig:
     slot_enemies: int = 4
     slot_friends: int = 3
     slot_fields: int = 5
+    ship_attention_nearest: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         """Refuses angle_column with a next_state_columns that already has a column of
-        ANGLE_COLUMN's name (the switch adds it: motion_columns)."""
+        ANGLE_COLUMN's name (the switch adds it: motion_columns), and a negative
+        ship_attention_nearest count; ship_attention_nearest is held as a tuple of ints."""
+        if self.ship_attention_nearest is not None:
+            allies, enemies = (int(count) for count in self.ship_attention_nearest)
+            if allies < 0 or enemies < 0:
+                raise ValueError(
+                    f"ship_attention_nearest counts must be >= 0, not {self.ship_attention_nearest}"
+                )
+            self.ship_attention_nearest = (allies, enemies)
         names = [column.name for column in self.next_state_columns]
         if self.angle_column and ANGLE_COLUMN.name in names:
             raise ValueError(
@@ -1114,11 +1130,13 @@ class Spatial(nn.Module):
         log_keys: Tensor | None = None,
     ) -> Tensor:
         """tokens (B, M, width); memory (B, F, map_width); key_mask (B, 1, 1, M + F) float,
+        or (B, 1, M, M + F) per query (packed games, ship_attention_nearest),
         0 where a key may be attended and -inf elsewhere; rotary: cos and sin of the tokens (B, M,
         1, 1,
         pairs) and of the memory (B, F, 1, 1, pairs); with body_frame the tokens' Frame and
         the memory's; log_keys (B, 1, 1, 1): ln of the keys that may be attended (read with
-        attention_scales_with_keys). Returns (B, M, width)."""
+        attention_scales_with_keys; (B, 1, M, 1) with a per-query key_mask). Returns (B, M,
+        width)."""
         batch, count, width = tokens.shape
         head_width = width // self.heads
         # (B, M, [query, key, value, gate], heads, head_width): one rotation for every part
@@ -1796,9 +1814,32 @@ class Policy(nn.Module):
             always = always.expand(ticks, envs, games)
         live = torch.cat([always, obs["key_mask"]], -1) if in_trunk else obs["key_mask"]
         trunk_keys = torch.cat([always, ship_keys], -1) if in_trunk else ship_keys
-        if packing is None:
+        # Nearest-ship attention: each ship query's ship keys limited to itself and its
+        # nearest living allies and enemies; every other query-key pair as without it.
+        nearest_counts = self.config.ship_attention_nearest
+        restriction = None
+        if nearest_counts is not None:
+            chosen = nearest_ship_keys(
+                pos, obs["ship"][..., SAME_TEAM] > 0.5, obs["key_mask"], *nearest_counts, slot_game
+            )
+            if in_trunk:
+                lead_count = always.shape[-1]
+                to_games = chosen.new_ones((ticks, envs, slots, lead_count))
+                from_games = chosen.new_ones((ticks, envs, lead_count, lead_count + slots))
+                chosen = torch.cat([from_games, torch.cat([to_games, chosen], -1)], -2)
+            restriction = chosen
+        if packing is None and restriction is None:
             memory_keys = torch.cat([always, field_mask], -1) if cross else field_mask
             attendable = torch.cat([trunk_keys, memory_keys], -1).flatten(0, 1)[:, None, None, :]
+        elif packing is None:
+            # Per query (T E, 1, Q, K): the trunk keys as restricted, the memory keys for all.
+            memory_keys = torch.cat([always, field_mask], -1) if cross else field_mask
+            queries = restriction.shape[-2]
+            trunk_attendable = trunk_keys[..., None, :] & restriction
+            memory_attendable = memory_keys[..., None, :].expand(
+                ticks, envs, queries, memory_keys.shape[-1]
+            )
+            attendable = torch.cat([trunk_attendable, memory_attendable], -1).flatten(0, 1)[:, None]
         else:
             # Block-diagonal per query (T E, 1, Q, K): a game's tokens attend their own game's
             # tokens, its own map memory row ("cross") and its own field slots. A game token
@@ -1818,6 +1859,8 @@ class Policy(nn.Module):
             if cross:
                 memory_keys = torch.cat([token_game[..., None] == game_index, memory_keys], -1)
             trunk_attendable = same_game & trunk_keys[..., None, :]
+            if restriction is not None:
+                trunk_attendable = trunk_attendable & restriction
             attendable = torch.cat([trunk_attendable, memory_keys], -1).flatten(0, 1)[:, None]
         # Additive, built once: a boolean mask costs a conversion in every sublayer.
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
@@ -1855,6 +1898,41 @@ class Policy(nn.Module):
             tokens = tokens.view(ticks, envs, lead + slots, -1)
 
         return tokens[:, :, lead:], new_carry
+
+
+def nearest_ship_keys(
+    pos: Tensor,
+    same_team: Tensor,
+    alive: Tensor,
+    allies: int,
+    enemies: int,
+    slot_game: Tensor | None = None,
+) -> Tensor:
+    """Which ship each ship attends (ModelConfig.ship_attention_nearest): (..., N, N) bool,
+    row i the query ship, column j the key ship, True for j = i and for i's `allies` nearest
+    living team-mates and `enemies` nearest living ships of the other team (fewer when there
+    are fewer). pos (..., N, 2) metres (Obs.pos), same_team (..., N) bool (the viewer's team
+    flag), alive (..., N) bool (Obs.key_mask); slot_game (..., N) long, packed games: only
+    ships of the query's own game count. Distance ties are broken by torch.topk."""
+    slots = pos.shape[-2]
+    position = pos.float()
+    distance = (position[..., :, None, :] - position[..., None, :, :]).square().sum(-1)
+    itself = torch.eye(slots, dtype=torch.bool, device=pos.device)
+    candidate = alive[..., None, :] & ~itself
+    if slot_game is not None:
+        candidate = candidate & (slot_game[..., :, None] == slot_game[..., None, :])
+    team_mate = same_team[..., :, None] == same_team[..., None, :]
+    chosen = itself.float().expand(distance.shape)
+    for group, count in ((team_mate, allies), (~team_mate, enemies)):
+        if count == 0:
+            continue
+        # `count` infinite columns appended, so topk never depends on whether N >= count.
+        key = distance.masked_fill(~(candidate & group), math.inf)
+        key = torch.cat([key, key.new_full((*key.shape[:-1], count), math.inf)], -1)
+        values, index = torch.topk(key, count, dim=-1, largest=False, sorted=False)
+        present = torch.isfinite(values)
+        chosen = chosen.scatter_add(-1, torch.where(present, index, 0), present.float())
+    return chosen > 0.0
 
 
 def parameter_counts(config: ModelConfig) -> dict[str, int]:

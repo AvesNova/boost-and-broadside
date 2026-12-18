@@ -15,6 +15,7 @@ ship bucket
 more than twice its ships; one compiled graph covers every bucket).
 """
 
+import dataclasses
 import math
 import random
 
@@ -76,10 +77,16 @@ class Evaluator:
         self.policies = {}
 
     def policy(self, agent: NetworkAgent) -> tuple:
-        """(the agent's lean.model.Policy, its precision: the bf16 setting it was trained with)."""
+        """(the agent's lean.model.Policy, its precision: the bf16 setting it was trained with);
+        the checkpoint's model config, with the agent's ship_attention_nearest when set."""
         if agent.id not in self.policies:
             checkpoint = load_checkpoint(agent.checkpoint, self.device)
-            policy = model.Policy(checkpoint["model_config"]).to(self.device)
+            config = checkpoint["model_config"]
+            if agent.ship_attention_nearest is not None:
+                config = dataclasses.replace(
+                    config, ship_attention_nearest=agent.ship_attention_nearest
+                )
+            policy = model.Policy(config).to(self.device)
             policy.load_state_dict(policy_weights(checkpoint, agent.weights))
             self.policies[agent.id] = (policy.eval(), checkpoint["learn_config"]["bf16"])
         return self.policies[agent.id]

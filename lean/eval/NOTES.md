@@ -22,8 +22,13 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval arms [--pool POOL_DIR] [--out FILE]
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
-`net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both), `random` (a uniform
-joint action per ship and tick), or an agent id in the store. Game options
+`net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]` (ema by default; `:live,ema` gives
+both; `store.network_agents`), `random` (a uniform joint action per ship and tick), or an agent
+id in the store. `nearest=3,4` runs the checkpoint with lean.model's `ship_attention_nearest`
+(3, 4) in place of its own config (each ship attends itself and its 3 nearest living allies and
+4 nearest living enemies; lean/model/NOTES.md "Nearest-ship attention"): a different agent with
+its own id. Its policy is another architecture to the runner (its own `seat_moves` graph, once
+for every masked checkpoint of one config). Game options
 (`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions
 (`--fields N`: exactly N fields in every game; without it the training game's range of
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
@@ -391,7 +396,9 @@ games reach the pool.
 ## Identity and reuse
 
 - A scripted agent is its full parameter vector; a network is its checkpoint file's hash, the
-  weights (live, ema, uniform) and `INFERENCE_VERSION`.
+  weights (live, ema, uniform) and `INFERENCE_VERSION`, plus `{"ship_attention_nearest":
+  [allies, enemies]}` when set (`NetworkAgent.ship_attention_nearest`; also in the stored
+  description). Without it the id is the one it always was, so stored games stay valid.
 - Conditions: the whole `GameConfig`, the seats' ship counts and `GAME_VERSION`.
 - The two versions are integers in `versions.py`, raised by hand (not hashes of the source, so a
   comment or refactor keeps the pool). `INFERENCE_VERSION`: how a network acts (lean/model,

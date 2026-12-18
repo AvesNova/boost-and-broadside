@@ -166,22 +166,71 @@ class RandomAgent:
 @dataclass(frozen=True)
 class NetworkAgent:
     """A network: a checkpoint (lean.learn.save_checkpoint) and which weights ("live", "ema",
-    "uniform")."""
+    "uniform"); `ship_attention_nearest` (allies, enemies) runs it with that
+    lean.model.ModelConfig setting in place of the checkpoint's (a different agent, with its
+    own id; None, the default, keeps the checkpoint's config and the id it always had)."""
 
     checkpoint: str
     weights: str = "ema"
+    ship_attention_nearest: tuple[int, int] | None = None
 
     @property
     def id(self) -> str:
-        return short_hash("network", file_hash(self.checkpoint), self.weights, INFERENCE_VERSION)
+        parts = ["network", file_hash(self.checkpoint), self.weights, INFERENCE_VERSION]
+        if self.ship_attention_nearest is not None:
+            parts.append({"ship_attention_nearest": list(self.ship_attention_nearest)})
+        return short_hash(*parts)
 
     def description(self) -> dict:
-        return {
+        description = {
             "checkpoint": str(self.checkpoint),
             "weights": self.weights,
             "file_hash": file_hash(self.checkpoint),
             "inference_version": INFERENCE_VERSION,
         }
+        if self.ship_attention_nearest is not None:
+            description["ship_attention_nearest"] = list(self.ship_attention_nearest)
+        return description
+
+    @classmethod
+    def of(cls, description: dict) -> NetworkAgent:
+        """The agent of a stored description (`description`'s dict)."""
+        nearest = description.get("ship_attention_nearest")
+        return cls(
+            description["checkpoint"],
+            description["weights"],
+            None if nearest is None else (int(nearest[0]), int(nearest[1])),
+        )
+
+    @property
+    def label(self) -> str:
+        """The weights, with the nearest-ship setting when set: "ema", "ema nearest=3,4"."""
+        if self.ship_attention_nearest is None:
+            return self.weights
+        allies, enemies = self.ship_attention_nearest
+        return f"{self.weights} nearest={allies},{enemies}"
+
+
+def network_agents(text: str, absolute: bool = False) -> list[NetworkAgent]:
+    """The agents of `net:CHECKPOINT[:WEIGHTS[,WEIGHTS ...]][:nearest=ALLIES,ENEMIES]`: one per
+    weights ("live", "ema", "uniform"; ema when none is given), each with the nearest-ship
+    attention setting when given (NetworkAgent.ship_attention_nearest). `absolute`: the
+    checkpoint path made absolute."""
+    path, *options = text.removeprefix("net:").split(":")
+    weights, nearest = "ema", None
+    for index, option in enumerate(options):
+        if option.startswith("nearest="):
+            counts = option.removeprefix("nearest=").split(",")
+            if len(counts) != 2:
+                raise ValueError(f"nearest= takes ALLIES,ENEMIES, not {option!r} in {text!r}")
+            nearest = (int(counts[0]), int(counts[1]))
+        elif index == 0 and option:
+            weights = option
+        elif option:
+            raise ValueError(f"unknown network option {option!r} in {text!r}")
+    if absolute:
+        path = str(Path(path).absolute())
+    return [NetworkAgent(path, name, nearest) for name in weights.split(",")]
 
 
 @functools.cache
@@ -241,7 +290,7 @@ class Store:
             return ScriptedAgent(tuple(description[name] for name in PARAMETERS))
         if row[0] == "random":
             return RandomAgent()
-        return NetworkAgent(description["checkpoint"], description["weights"])
+        return NetworkAgent.of(description)
 
     def add_conditions(self, game_config, sizes) -> str:
         identity, description = conditions_of(game_config, sizes)

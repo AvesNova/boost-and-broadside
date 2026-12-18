@@ -290,7 +290,7 @@ class Ladder:
 
 def name_of(agent) -> str:
     if isinstance(agent, NetworkAgent):
-        return f"net {agent.checkpoint} ({agent.weights})"
+        return f"net {agent.checkpoint} ({agent.label})"
     if isinstance(agent, RandomAgent):
         return "random"
     return "scripted (yardstick)" if agent == ScriptedAgent.of() else "scripted"

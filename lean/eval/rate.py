@@ -44,7 +44,13 @@ from lean.eval.planner import (
 )
 from lean.eval.rating import ELO_PER_NAT
 from lean.eval.sd_elo import ANCHOR, Pool
-from lean.eval.store import NetworkAgent, RandomAgent, ScriptedAgent, short_hash
+from lean.eval.store import (
+    NetworkAgent,
+    RandomAgent,
+    ScriptedAgent,
+    network_agents,
+    short_hash,
+)
 from lean.eval.versions import GAME_VERSION, INFERENCE_VERSION
 
 # The arm verdict: a winner wins at DECIDING_SIZE and loses at none of GUARD_SIZES.
@@ -53,12 +59,11 @@ GUARD_SIZES = (1, 4, 16)
 
 
 def agents_of(text: str) -> list:
-    """`net:CHECKPOINT[:live|ema|uniform]` (ema by default; `:live,ema` gives both),
-    `yardstick`, `random`, or an agent id (a string, resolved from the pool)."""
+    """`net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]` (ema by default; `:live,ema`
+    gives both; lean.eval.store.network_agents), `yardstick`, `random`, or an agent id (a
+    string, resolved from the pool)."""
     if text.startswith("net:"):
-        path, _, weights = text.removeprefix("net:").partition(":")
-        absolute = str(Path(path).absolute())
-        return [NetworkAgent(absolute, name) for name in (weights or "ema").split(",")]
+        return network_agents(text, absolute=True)
     if text == "yardstick":
         return [ScriptedAgent.of()]
     if text == "random":
@@ -115,7 +120,7 @@ def member_name(planner: SizePlanner, member: str) -> str:
     name = agent_name(planner.pool, member)
     agent = planner.agents.known.get(member)
     if name == "unknown" and isinstance(agent, NetworkAgent):
-        return f"{agent.checkpoint} ({agent.weights})"
+        return f"{agent.checkpoint} ({agent.label})"
     if name == "unknown" and isinstance(agent, (ScriptedAgent, RandomAgent)):
         return "scripted" if isinstance(agent, ScriptedAgent) else "random"
     return name

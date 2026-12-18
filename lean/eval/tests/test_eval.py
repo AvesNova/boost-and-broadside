@@ -1,6 +1,7 @@
 import dataclasses
 import math
 
+import pytest
 import torch
 
 import lean.eval.store as store_module
@@ -544,3 +545,61 @@ def test_compile_dynamic_folds_floats_and_keeps_sizes_dynamic():
     assert dynamo_utils.counters["stats"]["unique_graphs"] - before == 1
     assert torch.equal(scaled(torch.ones(5), 3.0), torch.full((5,), 3.0))
     assert dynamo_utils.counters["stats"]["unique_graphs"] - before == 2
+
+
+def test_a_nearest_attention_spec_is_its_own_agent_and_the_plain_one_keeps_its_id(tmp_path):
+    """Catches a nearest-ship option that changes the plain network's id (its stored games
+    would be lost) or gives the masked network the plain one's id (their games mixed)."""
+    from lean.eval.leaderboard import agent_id
+    from lean.eval.rate import agents_of
+    from lean.eval.store import file_hash, network_agents, short_hash
+    from lean.eval.versions import INFERENCE_VERSION
+
+    path = tmp_path / "a.pt"
+    path.write_bytes(b"one")
+    plain = network_agents(f"net:{path}:ema")
+    assert plain == [NetworkAgent(str(path), "ema")]
+    assert plain[0].id == short_hash("network", file_hash(str(path)), "ema", INFERENCE_VERSION)
+    assert network_agents(f"net:{path}") == plain
+    masked = network_agents(f"net:{path}:ema:nearest=3,4")
+    assert masked == [NetworkAgent(str(path), "ema", (3, 4))]
+    assert masked[0].id != plain[0].id
+    assert NetworkAgent(str(path), "ema", (2, 4)).id != masked[0].id
+    both = network_agents(f"net:{path}:live,ema:nearest=3,4")
+    assert [agent.weights for agent in both] == ["live", "ema"]
+    assert all(agent.ship_attention_nearest == (3, 4) for agent in both)
+    assert network_agents(f"net:{path}::nearest=3,4") == masked  # no weights: ema
+    assert agent_id(f"net:{path}:ema:nearest=3,4") == masked[0].id
+    assert [agent.id for agent in agents_of(f"net:{path}:ema:nearest=3,4")] == [masked[0].id]
+    for bad in ("nearest=3", "nearest=3,4,5", "sideways"):
+        with pytest.raises(ValueError):
+            network_agents(f"net:{path}:ema:{bad}")
+    store = Store(tmp_path / "s.sqlite")
+    for agent in (plain[0], masked[0]):
+        store.add_agent(agent)
+        assert store.agent(agent.id) == agent
+    assert "ship_attention_nearest" not in plain[0].description()
+    assert NetworkAgent.of(masked[0].description()) == masked[0]
+
+
+def test_a_nearest_attention_agent_runs_the_checkpoint_with_the_mask(tmp_path):
+    """The masked agent's policy has the checkpoint's weights and ship_attention_nearest set;
+    the plain agent's has the checkpoint's own config; both play each other."""
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    policy = model.Policy(model.ModelConfig())
+    path = tmp_path / "net.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+    plain, masked = NetworkAgent(str(path), "live"), NetworkAgent(str(path), "live", (3, 4))
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
+    plain_policy, masked_policy = evaluator.policy(plain)[0], evaluator.policy(masked)[0]
+    assert plain_policy.config.ship_attention_nearest is None
+    assert masked_policy.config.ship_attention_nearest == (3, 4)
+    assert all(
+        torch.equal(value, masked_policy.state_dict()[name])
+        for name, value in plain_policy.state_dict().items()
+    )
+    counts = evaluator.ensure([(masked, plain, (2, 2), 2)])
+    assert counts[0]["games"] == 2

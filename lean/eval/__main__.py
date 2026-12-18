@@ -72,15 +72,15 @@ from lean.eval import (
 )
 from lean.eval.ladder import Ladder, format_table, write_table
 from lean.eval.rating import break_even
-from lean.eval.store import RandomAgent
+from lean.eval.store import RandomAgent, network_agents
 from lean.scripted import ScriptedConfig
 
 
 def parse_agents(text: str, store: Store) -> list:
-    """The agents of one argument: `net:CHECKPOINT:live,ema` gives one per weights."""
+    """The agents of one argument: `net:CHECKPOINT:live,ema` gives one per weights
+    (lean.eval.store.network_agents)."""
     if text.startswith("net:"):
-        path, _, weights = text.removeprefix("net:").partition(":")
-        return [NetworkAgent(path, name) for name in (weights or "ema").split(",")]
+        return network_agents(text)
     return [parse_agent(text, store)]
 
 
@@ -93,8 +93,10 @@ def parse_agent(text: str, store: Store):
         with open(text.removeprefix("scripted:")) as file:
             return ScriptedAgent.of(ScriptedConfig().replace(**json.load(file)))
     if text.startswith("net:"):
-        path, _, weights = text.removeprefix("net:").partition(":")
-        return NetworkAgent(path, weights or "ema")
+        agents = network_agents(text)
+        if len(agents) != 1:
+            raise SystemExit(f"{text!r} names {len(agents)} agents; give one weights kind")
+        return agents[0]
     agent = store.agent(text)
     if agent is None:
         raise SystemExit(f"unknown agent {text!r}")
@@ -114,7 +116,7 @@ def settings_game(path) -> game.GameConfig:
 
 def name_of(agent) -> str:
     if isinstance(agent, NetworkAgent):
-        return f"{agent.id} net {agent.checkpoint} ({agent.weights})"
+        return f"{agent.id} net {agent.checkpoint} ({agent.label})"
     if isinstance(agent, RandomAgent):
         return f"{agent.id} random"
     return f"{agent.id} scripted{' (yardstick)' if agent == ScriptedAgent.of() else ''}"
