@@ -8,7 +8,8 @@ whole pool, with pool opponents, the arm test and the per-size leaderboard objec
 Per size, games go to `POOL/store-NvN.sqlite` and every refill refits the size from the whole
 pool. The arm test decides on the averaged weights, ema(arm) - ema(control) (live - live is
 reported alongside), and stops a size when that gap is decided (its 99% interval excludes 0)
-or measured (its standard error within the target), or the cap is spent;
+or measured (its standard error within the size's target: planner.ARM_TARGET_ELO, or
+--target-elo for every size), or the cap is spent;
 the arm wins when it wins at 64v64 and loses at none of 1v1, 4v4 and 16v16. The leaderboards
 are published again at the end (lean.eval.leaderboard), and, for the default pool, the arms
 results page (lean.eval.arms).
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from lean.eval.leaderboard import SIZES, agent_name, game_config, publish, write_atomic
 from lean.eval.planner import (
+    ARM_TARGET_ELO,
     LOT,
     ROSTER_LIMIT,
     TARGET_ELO,
@@ -106,6 +108,18 @@ def arm_verdict(results: dict[int, tuple[str | None, float | None]]) -> dict:
     )
 
 
+def member_name(planner: SizePlanner, member: str) -> str:
+    """The agent's name from the pool (lean.eval.leaderboard.agent_name), else, for an agent
+    being rated whose row the pool read did not hold yet, from its own description."""
+    name = agent_name(planner.pool, member)
+    agent = planner.agents.known.get(member)
+    if name == "unknown" and isinstance(agent, NetworkAgent):
+        return f"{agent.checkpoint} ({agent.weights})"
+    if name == "unknown" and isinstance(agent, (ScriptedAgent, RandomAgent)):
+        return "scripted" if isinstance(agent, ScriptedAgent) else "random"
+    return name
+
+
 def size_entry(planner: SizePlanner, run=None) -> dict:
     """The report of one size: the fit, the agents rated, and for the arm test the gap, its
     99% interval and the verdict."""
@@ -122,7 +136,7 @@ def size_entry(planner: SizePlanner, run=None) -> dict:
         stop=planner.stop_reason(),
         agents=[
             dict(
-                agent=member, name=agent_name(planner.pool, member), elo=state.elo(member),
+                agent=member, name=member_name(planner, member), elo=state.elo(member),
                 error=state.error(member),
                 games=games.get(member, result.unratable.get(member, 0)),
                 unratable=member in result.unratable,
@@ -137,7 +151,7 @@ def size_entry(planner: SizePlanner, run=None) -> dict:
         gap = objective.gap(state)
         entry.update(
             decision=" - ".join(objective.decision), gap=None, error=None, ci99=None,
-            verdict=None, pairs=objective.pair_gaps(state),
+            verdict=None, pairs=objective.pair_gaps(state), target_elo=objective.target_elo,
         )  # fmt: skip
         if gap is not None:
             value, error = gap
@@ -168,7 +182,8 @@ def describe(planner: SizePlanner, envs: int, show: int = 6) -> list[str]:
         lines.append(
             f"  decision gap {entry['decision']} now: {entry['gap']:+.1f} +- "
             f"{entry['error']:.1f} Elo "
-            f"(99% {low:+.1f} .. {high:+.1f}), {entry['verdict']}; stop now: {entry['stop']}"
+            f"(99% {low:+.1f} .. {high:+.1f}), {entry['verdict']}; stop now: {entry['stop']} "
+            f"(target +- {entry['target_elo']:g})"
         )
         for pair in entry["pairs"]:
             lines.append(
@@ -206,7 +221,7 @@ def describe(planner: SizePlanner, envs: int, show: int = 6) -> list[str]:
                 why = f"gain {opponent.gain * ELO_PER_NAT**2:8.1f} Elo^2 per lot"
             lines.append(
                 f"    {member}  {figures}  {why}{'  [roster]' if member in roster else ''}  "
-                f"{agent_name(planner.pool, member)[-70:]}"
+                f"{member_name(planner, member)[-70:]}"
             )
         anchor_rank = next(
             (n for n, opponent in enumerate(opponents) if opponent.agent == planner.anchor), None
@@ -251,6 +266,7 @@ def text_report(report: dict) -> str:
             f"{size}v{size}: fit {entry['fit_id']}, {entry['games']} games, "
             f"{entry['played']} played (cap {entry['budget']}), "
             f"stop {entry.get('reason', entry['stop'])}"
+            + (f" (target +- {entry['target_elo']:g})" if entry.get("target_elo") else "")
         )
         lines.append(head)
         if entry.get("gap") is not None:
@@ -354,7 +370,7 @@ def rate(
         report["arm_agents"] = list(objective.arm)
         report["decision"] = list(objective.decision)
         report["control_agents"] = list(objective.control)
-        report["target_elo"] = objective.target_elo
+        report["target_elo"] = {entry["size"]: entry["target_elo"] for entry in entries}
         report["arm"] = arm_verdict(
             {entry["size"]: (entry["verdict"], entry["gap"]) for entry in entries}
         )
@@ -372,7 +388,12 @@ def main(argv=None) -> None:
     parser.add_argument("--arm", nargs="+", default=None, help="the arm's agents")
     parser.add_argument("--control", nargs="+", default=None, help="the control's agents")
     parser.add_argument("--sizes", type=int, nargs="+", default=list(SIZES))
-    parser.add_argument("--target-elo", type=float, default=TARGET_ELO)
+    parser.add_argument(
+        "--target-elo", type=float, default=None,
+        help="the standard error to reach in Elo, every size (default: the arm test's by size, "
+        + ", ".join(f"{size}v{size} {target:g}" for size, target in ARM_TARGET_ELO.items())
+        + f"; the leaderboard's {TARGET_ELO:g})",
+    )  # fmt: skip
     parser.add_argument(
         "--budget", action="append", default=[], metavar="SIZE=GAMES",
         help="new games at a size at most (defaults 6000 at 1 and 4, 3000 at 16, 2500 at 64)",
@@ -408,7 +429,10 @@ def main(argv=None) -> None:
             extra = arm_objects + control_objects
         else:
             members, extra = identities(arguments.agents)
-            objective = Leaderboard(None if arguments.all else members, arguments.target_elo)
+            objective = Leaderboard(
+                None if arguments.all else members,
+                TARGET_ELO if arguments.target_elo is None else arguments.target_elo,
+            )
         started = time.perf_counter()
         report = rate(
             arguments.pool, objective, extra, arguments.sizes, budgets=budgets,

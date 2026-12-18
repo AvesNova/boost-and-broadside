@@ -16,7 +16,7 @@ from lean.eval.planner import (
     size_allowed,
     store_name,
 )
-from lean.eval.rate import arm_verdict, decision_agent, main
+from lean.eval.rate import arm_verdict, decision_agent, main, member_name
 from lean.eval.rating import ELO_PER_NAT
 from lean.eval.sd_elo import ANCHOR, Pool, canonical
 from lean.eval.store import NetworkAgent
@@ -131,10 +131,35 @@ def test_a_level_gap_runs_to_the_error_target():
     assert after < error
     # Enough head-to-head games bring the error within 50 with the gap level.
     pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=4000)
-    planner = planner_for(pool, ArmTest(["arm"], ["control"]))
+    planner = planner_for(pool, ArmTest(["arm"], ["control"], target_elo=50.0))
     value, error = planner.objective.gap(planner.state)
     assert error <= 50.0 and planner.stop_reason() == "precision"
     assert ArmTest.verdict(value, error) == "level"
+
+
+def test_the_arm_test_target_is_by_size_unless_one_is_given():
+    test = ArmTest(["arm"], ["control"])
+    targets = {size: test.at(size).target_elo for size in (1, 2, 4, 8, 16, 32, 64, 128)}
+    assert targets == {1: 7.0, 2: 7.0, 4: 12.0, 8: 12.0, 16: 30.0, 32: 30.0, 64: 50.0, 128: 50.0}
+    assert test.at(1).decision == test.decision
+    assert ArmTest(["arm"], ["control"], target_elo=20.0).at(1).target_elo == 20.0
+    assert Leaderboard(target_elo=40.0).at(1).target_elo == 40.0
+    # The planner sets its size's target: a level gap measured to +-12 at 4v4, not +-50.
+    pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=100)
+    planner = planner_for(pool, test)
+    value, error = planner.objective.gap(planner.state)
+    assert planner.objective.target_elo == 12.0 and 12.0 < error <= 50.0
+    assert planner.stop_reason() is None
+
+
+def test_a_new_agent_is_named_by_its_checkpoint_before_the_pool_holds_its_row(tmp_path):
+    checkpoint = tmp_path / "rl.pt"
+    checkpoint.write_bytes(b"weights")
+    network = NetworkAgent(str(checkpoint), "live")
+    pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=12)
+    planner = SizePlanner(pool, SIZE, ArmTest(["arm"], ["control"]), Agents(None, pool, [network]))
+    assert member_name(planner, network.id) == f"{checkpoint} (live)"
+    assert member_name(planner, "nobody") == "unknown"
 
 
 def test_the_cap_stops_a_size_whose_objective_is_not_met():

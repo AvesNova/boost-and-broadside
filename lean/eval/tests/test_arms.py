@@ -163,6 +163,9 @@ def test_collect_rated_places_agents_and_leaves_out_invalid_copies(tmp_path):
     report.write_text(json.dumps(dict(decision=["retrained", "good"], dry_run=False)))
     (report.parent.parent / "rate-old").mkdir()
     (report.parent.parent / "rate-old" / "report.json").write_text(json.dumps({"sizes": []}))
+    again = report.parent.parent / "rate-B16BR16B-precision" / "report.json"
+    again.parent.mkdir()
+    again.write_text(report.read_text())  # the same pair rated again counts once
     pairs = report_pairs(report.parent.parent, collected)
     assert [(p.arm.run.text, p.control.agent, p.source) for p in pairs] == [
         ("B16BR16B", "good-again", "rate-B16BR16B")

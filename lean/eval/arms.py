@@ -367,16 +367,19 @@ def collect_rated(
 
 
 def report_pairs(pool_directory: Path, collected: Collected) -> list[Pair]:
-    """The arm tests' decision pairs from `POOL/*/report.json`, for agents placed in runs."""
+    """The arm tests' decision pairs from `POOL/*/report.json`, for agents placed in runs;
+    a pair rated again (a second report, e.g. more games at some sizes) counts once."""
     pairs = []
+    seen = set()
     for path in sorted(pool_directory.glob("*/report.json")):
         report = json.loads(path.read_text())
         decision = report.get("decision")
         if not decision or report.get("dry_run"):
             continue
         keys = [collected.by_agent.get(agent) for agent in decision]
-        if None in keys:
+        if None in keys or tuple(keys) in seen:
             continue
+        seen.add(tuple(keys))
         arm, control = (collected.rated[key] for key in keys)
         pairs.append(Pair(arm, control, path.parent.name))
     return pairs

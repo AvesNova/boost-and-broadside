@@ -53,7 +53,12 @@ from lean.eval.sd_sample import SEEDING_RATIO
 from lean.eval.store import PARAMETERS, NetworkAgent, RandomAgent, ScriptedAgent
 
 LOT = 8
+# The leaderboard's target: every member's standard error in Elo.
 TARGET_ELO = 50.0
+# The arm test's target per size: the standard error in Elo of the decision gap, about the
+# 25th percentile of the measured |gap| at the size divided by Z99 (a quarter of the gaps
+# seen would be decided at it).
+ARM_TARGET_ELO = {1: 7.0, 4: 12.0, 16: 30.0, 64: 50.0}
 # Two-sided 99% normal quantile: the arm test's interval, checked after every refill.
 Z99 = 2.5758293035489004
 # New games per size at most (stored games count towards the objective but not the cap).
@@ -79,6 +84,13 @@ PRIOR_ELO = 1000.0
 
 def budget_for(size: int) -> int:
     return BUDGET.get(size, 6000 if size < 16 else 3000 if size < 64 else 2500)
+
+
+def arm_target_for(size: int) -> float:
+    """The arm test's target at `size`: ARM_TARGET_ELO's, else the target of the largest
+    listed size below it (the smallest listed size's below all of them)."""
+    below = [listed for listed in ARM_TARGET_ELO if listed <= size]
+    return ARM_TARGET_ELO[max(below) if below else min(ARM_TARGET_ELO)]
 
 
 def envs_for(size: int) -> int:
@@ -242,16 +254,26 @@ class ArmTest:
     reported (arm[i] - control[i], and the means) but do not decide. Planning reduces the
     decision gap's variance above `target_elo` squared, nothing else. A size stops when the
     gap's 99% interval excludes 0 (decisive) or its standard error is within `target_elo`
-    (precision)."""
+    (precision). `target_elo` None: the size's target (arm_target_for), set by `at(size)`
+    (SizePlanner does it); the target of the largest listed size before that."""
 
-    def __init__(self, arm, control, target_elo: float = TARGET_ELO, decision=None):
+    def __init__(self, arm, control, target_elo: float | None = None, decision=None, size=None):
         self.arm, self.control = tuple(arm), tuple(control)
         if not self.arm or not self.control or set(self.arm) & set(self.control):
             raise ValueError("the arm and the control need one agent each at least, none shared")
         self.decision = tuple(decision) if decision else (self.arm[0], self.control[0])
         if self.decision[0] not in self.arm or self.decision[1] not in self.control:
             raise ValueError("the decision pair is one arm agent and one control agent")
-        self.target_elo = target_elo
+        self.given_target_elo = target_elo
+        self.size = size
+        if target_elo is not None:
+            self.target_elo = target_elo
+        else:
+            self.target_elo = arm_target_for(size if size is not None else max(ARM_TARGET_ELO))
+
+    def at(self, size: int) -> ArmTest:
+        """The same test at `size` (its target by size unless one was given)."""
+        return ArmTest(self.arm, self.control, self.given_target_elo, self.decision, size)
 
     @property
     def named(self) -> tuple[str, ...]:
@@ -351,6 +373,10 @@ class Leaderboard:
         self.members = None if members is None else tuple(members)
         self.target_elo = target_elo
 
+    def at(self, size: int) -> Leaderboard:
+        """The same objective at `size` (one target for every size)."""
+        return self
+
     @property
     def named(self) -> tuple[str, ...]:
         """The agents being rated, placed or not (none named: every member)."""
@@ -441,7 +467,8 @@ class SizePlanner:
         roster_limit: int = ROSTER_LIMIT,
         budget: int | None = None,
     ):
-        self.pool, self.size, self.objective, self.agents = pool, size, objective, agents
+        self.pool, self.size, self.agents = pool, size, agents
+        self.objective = objective.at(size)
         self.anchor, self.lot, self.roster_limit = anchor, lot, roster_limit
         self.budget = budget_for(size) if budget is None else budget
         self.pending: Counter = Counter()
