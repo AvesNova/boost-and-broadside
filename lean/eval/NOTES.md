@@ -47,7 +47,9 @@ no size terms). The scripted yardstick (`ScriptedAgent.of()`, id `39c733a66dd0`)
 out and listed as unratable with its game count: one the separation check finds (it swept or
 lost every game that pins it), or one in a part of the game graph with no path to the anchor
 (the fit drops them and refits). A size where the anchor has no games lists every member
-unratable (`anchor_without_games`). Any gap A - B and its standard error come from the one
+unratable (`anchor_without_games`), as does one where every game of the anchor is left out
+with a separated member (a new size's first games, all won or all lost against the anchor):
+the planner keeps seeding until a fit exists. Any gap A - B and its standard error come from the one
 fit's covariance, so correlated errors of the two ratings cancel.
 
 `leaderboard POOL_DIR` fits each size (default 1, 4, 16, 64) over everything eligible and

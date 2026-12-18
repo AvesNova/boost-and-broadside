@@ -180,6 +180,11 @@ def size_features(n, m) -> np.ndarray:
     )
 
 
+class AnchorWithoutGames(ValueError):
+    """The anchor has no games to fit: none at all, or only games left out of the fit (against
+    members whose results are separated, see `Fit.solve`)."""
+
+
 class Design:
     """Work in log-odds units. Each policy has an intercept at the reference size (zero for the
     anchor) and, with `slopes`, its slopes per doubling at one ship and at MAX_SHIPS, both
@@ -190,7 +195,7 @@ class Design:
         self.members = tuple(sorted(set(members)))
         self.anchor = anchor
         if anchor not in self.members:
-            raise ValueError(f"anchor {anchor} has no eligible games")
+            raise AnchorWithoutGames(f"anchor {anchor} has no eligible games")
         self.bases = {a: i for i, a in enumerate(a for a in self.members if a != anchor)}
         offset = len(self.bases)
         sloped = self.members if slopes else ()

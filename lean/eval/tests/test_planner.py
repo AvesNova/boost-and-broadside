@@ -389,6 +389,45 @@ def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
     assert not planner.pending
 
 
+def test_a_size_the_pool_never_played_rates_from_its_first_games(tmp_path):
+    """A pool without a game at the size: the first fits (the anchor's only games may be all
+    won or all lost, so separated and left out) are no fit rather than an error, the anchor
+    and the control are seeded, and the size plays into its store and fits."""
+    from lean.eval import runner
+    from lean.eval.leaderboard import fit_size
+
+    yardstick = ScriptedAgent.of()
+    arm = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
+    control = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.3))
+    other = Store(tmp_path / store_name(2, 2))  # the pool has games at 2v2 only
+    for agent in (yardstick, arm):
+        other.add_agent(agent)
+    conditions = other.add_conditions(GAME, (2, 2))
+    other.add_games(arm.id, yardstick.id, conditions, [0, 1] * 8, [0, 1] * 8, [10] * 16)
+    other.connection.close()
+    pool = Pool.read(tmp_path, GAME)
+    objective = ArmTest([arm.id], [control.id], target_elo=50.0)
+    agents = Agents(tmp_path, pool, [yardstick, arm, control])
+    planner = SizePlanner(pool, 1, objective, agents, lot=4, budget=48)
+    assert planner.state.result.status == "anchor_without_games"
+    roster, _ = planner.roster()
+    assert {ANCHOR, arm.id, control.id} <= set(roster)
+    # One game the arm won against the anchor: its cell is separated.
+    planner.pool.counts[canonical(arm.id, ANCHOR, 1, 1)[0]] = (1, 0, 0)
+    assert fit_size(planner.pool, 1).status == "anchor_without_games"
+    planner.pending[arm.id, ANCHOR] += 1
+    planner.record(arm.id, ANCHOR, runner.A_WON)
+    assert planner.stop_reason() is None
+    planner = SizePlanner(Pool.read(tmp_path, GAME), 1, objective, agents, lot=4, budget=48)
+    store = Store(tmp_path / store_name(1, 1))
+    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
+    run = run_size(planner, evaluator, envs=8, log=lambda line: None)
+    assert run.played > 0
+    assert store.total_games() == run.played
+    store.connection.close()
+    assert Pool.read(tmp_path, GAME).counts == planner.pool.counts
+
+
 def test_dry_run_plans_and_writes_nothing(tmp_path, capsys):
     from lean import model
     from lean.game import GameConfig
