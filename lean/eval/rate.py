@@ -9,7 +9,8 @@ Per size, games go to `POOL/store-NvN.sqlite` and every refill refits the size f
 pool. The arm test decides on the averaged weights, ema(arm) - ema(control) (live - live is
 reported alongside), and stops a size when that gap is decided (its 99% interval excludes 0)
 or measured (its standard error within the size's target: planner.ARM_TARGET_ELO, or
---target-elo for every size), or the cap is spent;
+--target-elo for every size; --target-scale multiplies the by-size targets, 2 for a coarse
+round that a later run at 1 refines, its games kept), or the cap is spent;
 the arm wins when it wins at 64v64 and loses at none of 1v1, 4v4 and 16v16. The leaderboards
 are published again at the end (lean.eval.leaderboard), and, for the default pool, the arms
 results page (lean.eval.arms).
@@ -395,6 +396,12 @@ def main(argv=None) -> None:
         + f"; the leaderboard's {TARGET_ELO:g})",
     )  # fmt: skip
     parser.add_argument(
+        "--target-scale",
+        type=float,
+        default=1.0,
+        help="the arm test's targets by size times this (2: a coarse round, refined later)",
+    )
+    parser.add_argument(
         "--budget", action="append", default=[], metavar="SIZE=GAMES",
         help="new games at a size at most (defaults 6000 at 1 and 4, 3000 at 16, 2500 at 64)",
     )  # fmt: skip
@@ -425,7 +432,9 @@ def main(argv=None) -> None:
                 decision_agent(arm, arm_objects),
                 decision_agent(control, control_objects),
             )
-            objective = ArmTest(arm, control, arguments.target_elo, decision)
+            objective = ArmTest(
+                arm, control, arguments.target_elo, decision, target_scale=arguments.target_scale
+            )
             extra = arm_objects + control_objects
         else:
             members, extra = identities(arguments.agents)

@@ -143,6 +143,14 @@ def test_the_arm_test_target_is_by_size_unless_one_is_given():
     assert targets == {1: 7.0, 2: 7.0, 4: 12.0, 8: 12.0, 16: 30.0, 32: 30.0, 64: 50.0, 128: 50.0}
     assert test.at(1).decision == test.decision
     assert ArmTest(["arm"], ["control"], target_elo=20.0).at(1).target_elo == 20.0
+    coarse = ArmTest(["arm"], ["control"], target_scale=2.0)
+    assert {size: coarse.at(size).target_elo for size in (1, 4, 16, 64)} == {
+        1: 14.0,
+        4: 24.0,
+        16: 60.0,
+        64: 100.0,
+    }
+    assert ArmTest(["arm"], ["control"], target_elo=20.0, target_scale=2.0).at(4).target_elo == 20.0
     assert Leaderboard(target_elo=40.0).at(1).target_elo == 40.0
     # The planner sets its size's target: a level gap measured to +-12 at 4v4, not +-50.
     pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=100)

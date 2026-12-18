@@ -69,7 +69,7 @@ in about 3 s together.
 Every size's games come from one planner (`planner.py`) that reads the whole pool:
 
     python -m lean.eval rate POOL_DIR --arm net:ARM.pt:ema,live --control net:CONTROL.pt:ema,live \
-        [--sizes 1 4 16 64] [--target-elo SE] [--budget 64=2500 ...] [--envs N] [--roster 8] \
+        [--sizes 1 4 16 64] [--target-elo SE | --target-scale 2] [--budget 64=2500 ...] [--envs N] [--roster 8] \
         [--out DIR] [--dry-run]
     python -m lean.eval rate POOL_DIR net:DIR/rl.pt:live,ema [--sizes 1 4 16 64]
     python -m lean.eval rate POOL_DIR --all --sizes 4
@@ -144,7 +144,10 @@ size stops when the decision gap's 99% interval (2.58 standard errors) excludes 
 size divided by 2.58, so a gap of that size is decided; a single target of 50 stopped 1v1 and
 4v4 at +-45 after the opening (the controls' thousands of stored games), an interval of +-125
 that measured nothing. `--target-elo` sets one target for every size; the leaderboard's
-default stays 50. These are the author's and coordinator's clarifications of the
+default stays 50. `--target-scale` multiplies the by-size targets: rating is coarse first
+(scale 2, about a quarter of the games: 1v1 14, 4v4 24, 16v16 60, 64v64 100), then a run at
+scale 1 or finer refines only the pairs whose result decides something; the stored games
+carry over, so the rounds cost no more than going straight to the finer target. These are the author's and coordinator's clarifications of the
 Decided rule (2026-12-09). Verdict per size: `win` (interval above 0),
 `loss` (below) or `level` (covers 0). Arm verdict: a winner wins at 64v64 and loses at none
 of 1v1, 4v4 and 16v16; it is flagged a close call when 64v64 is level or a winner is level

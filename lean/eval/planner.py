@@ -254,10 +254,19 @@ class ArmTest:
     reported (arm[i] - control[i], and the means) but do not decide. Planning reduces the
     decision gap's variance above `target_elo` squared, nothing else. A size stops when the
     gap's 99% interval excludes 0 (decisive) or its standard error is within `target_elo`
-    (precision). `target_elo` None: the size's target (arm_target_for), set by `at(size)`
-    (SizePlanner does it); the target of the largest listed size before that."""
+    (precision). `target_elo` None: the size's target (arm_target_for) times `target_scale`
+    (2 for a coarse round), set by `at(size)` (SizePlanner does it); the target of the
+    largest listed size before that."""
 
-    def __init__(self, arm, control, target_elo: float | None = None, decision=None, size=None):
+    def __init__(
+        self,
+        arm,
+        control,
+        target_elo: float | None = None,
+        decision=None,
+        size=None,
+        target_scale: float = 1.0,
+    ):
         self.arm, self.control = tuple(arm), tuple(control)
         if not self.arm or not self.control or set(self.arm) & set(self.control):
             raise ValueError("the arm and the control need one agent each at least, none shared")
@@ -265,15 +274,19 @@ class ArmTest:
         if self.decision[0] not in self.arm or self.decision[1] not in self.control:
             raise ValueError("the decision pair is one arm agent and one control agent")
         self.given_target_elo = target_elo
+        self.target_scale = target_scale
         self.size = size
         if target_elo is not None:
             self.target_elo = target_elo
         else:
-            self.target_elo = arm_target_for(size if size is not None else max(ARM_TARGET_ELO))
+            listed = size if size is not None else max(ARM_TARGET_ELO)
+            self.target_elo = arm_target_for(listed) * target_scale
 
     def at(self, size: int) -> ArmTest:
         """The same test at `size` (its target by size unless one was given)."""
-        return ArmTest(self.arm, self.control, self.given_target_elo, self.decision, size)
+        return ArmTest(
+            self.arm, self.control, self.given_target_elo, self.decision, size, self.target_scale
+        )
 
     @property
     def named(self) -> tuple[str, ...]:
