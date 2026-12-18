@@ -84,6 +84,9 @@ RANDOM = -2
 FIXED_CONFIG = ScriptedConfig()
 # The smallest batch width a network runs on: a compiled graph specialises sizes 0 and 1.
 MINIMUM_WIDTH = 2
+# The fewest rows of the scripted table a call holds (a one-row table is padded with a copy
+# of its row, never read): one row would compile the tick's graphs apart from more rows.
+MINIMUM_SCRIPTED_ROWS = 2
 # The fewest networks a compiled call runs batched by default (laptop 4070, 4v4, E 2,048: 8
 # networks 15.2 games/s batched against 20.7 one call each; 30 networks 16.0 against 8.3).
 BATCHED_FROM = 12
@@ -696,6 +699,9 @@ class _Run:
         on_records,
     ):
         device = scripted_table.device
+        if scripted_table.shape[0] < MINIMUM_SCRIPTED_ROWS:
+            padding = scripted_table[:1].expand(MINIMUM_SCRIPTED_ROWS - len(scripted_table), -1)
+            scripted_table = torch.cat([scripted_table, padding])
         self.game_config, self.table, self.device = game_config, scripted_table, device
         self.segment, self.seconds, self.progress, self.refill = segment, seconds, progress, refill
         self.tick_cutoff, self.on_records = tick_cutoff, on_records

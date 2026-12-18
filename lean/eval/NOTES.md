@@ -470,6 +470,18 @@ off compiles a new graph. Another architecture compiles `seat_moves` again (not 
 A queue's games are padded to its largest ship count, so `ensure` splits calls by ship
 bucket (a power of two); the graph is the same.
 
+Since the bullets' near-target test (GameConfig.near_targets, 8), a call whose games have
+more ship slots than that (16v16 and up) compiles the game graphs (`decide`, `advance_decide`,
+`tick`) a second time: the test is another graph, and a rating process pays it at its first
+such size. Python floats are folded into the graphs (lean.contract.compile_dynamic): left
+dynamic, about 120 floats (the game config, the ship card's uniform constants, module
+constants) were graph inputs and Dynamo traced each game frame twice (its float pass restarts
+the analysis); on the CPU (backend aot_eager, the 4v4 graphs of a network call) the trace and
+AOT took 188 s with them dynamic and 89 s folded. A one-row scripted table is padded to two
+rows (`MINIMUM_SCRIPTED_ROWS`): Dynamo specialises a size of 1, so a call with one scripted
+agent compiled other graphs than a call with two (two cache entries per game graph, and a
+recompile in a process that met both). `bench/rate_startup.py` times a rating process's first segment per size.
+
 ## Numbers
 
 Last measured 2026-11-25, tree a37d37a9 (core 9d8b2300; a 5,400-tick

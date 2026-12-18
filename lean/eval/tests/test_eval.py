@@ -519,3 +519,28 @@ def test_the_batched_call_stacks_only_networks_of_one_config():
         )  # fmt: skip
     assert sorted(members) == [[0, 1], [2, 3]]
     assert (outcome.result >= 0).all()
+
+
+def test_a_one_row_scripted_table_plays_as_its_row_twice():
+    """The runner pads a one-row scripted table to MINIMUM_SCRIPTED_ROWS rows (Dynamo
+    specialises a size of 1); the padding row is never read, so the games are the same."""
+    row = vector(scripted.ScriptedConfig())
+    one = play(GAME, queue_of(16), torch.tensor([row]), envs=8, segment=8)
+    two = play(GAME, queue_of(16), torch.tensor([row, row]), envs=8, segment=8)
+    assert torch.equal(one.result, two.result) and torch.equal(one.length, two.length)
+
+
+def test_compile_dynamic_folds_floats_and_keeps_sizes_dynamic():
+    """One graph for two sizes; a new float value is a new graph (folded as a constant)."""
+    import torch._dynamo.utils as dynamo_utils
+
+    from lean.contract import compile_dynamic
+
+    torch._dynamo.reset()
+    before = dynamo_utils.counters["stats"]["unique_graphs"]
+    scaled = compile_dynamic(lambda values, scale: values * scale)
+    scaled(torch.ones(3), 2.0)
+    scaled(torch.ones(5), 2.0)
+    assert dynamo_utils.counters["stats"]["unique_graphs"] - before == 1
+    assert torch.equal(scaled(torch.ones(5), 3.0), torch.full((5,), 3.0))
+    assert dynamo_utils.counters["stats"]["unique_graphs"] - before == 2
