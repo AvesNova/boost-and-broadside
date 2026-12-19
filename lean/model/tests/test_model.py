@@ -1433,11 +1433,11 @@ def test_the_damage_support_has_its_size():
 def test_the_critics_levels_are_the_learners():
     """Catches the value head and the learner disagreeing on the levels: the default critic
     has one level per level the default learner trains (the objective levels off), and a
-    learner with them on trains all five."""
+    learner with them on trains all seven."""
     from lean.contract import LEVEL_NAMES
     from lean.learn import LearnConfig
 
-    assert ModelConfig().value_levels == len(LearnConfig().level_names) == 3
+    assert ModelConfig().value_levels == len(LearnConfig().level_names) == 5
     assert LearnConfig(objective_levels=True).level_names == LEVEL_NAMES
 
 

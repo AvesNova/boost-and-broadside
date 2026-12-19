@@ -27,7 +27,7 @@ def test_the_default_keeps_its_temporal_sublayers_and_parameters():
     config = ModelConfig()
     assert config.temporal and config.carry_blocks == config.blocks
     counts = parameter_counts(config)
-    assert counts["total"] == 2_216_585
+    assert counts["total"] == 2_248_967
     assert counts["temporal"] == config.blocks * TEMPORAL_PARAMETERS
 
 
@@ -48,7 +48,7 @@ def test_parameter_counts_are_six_spatial_sublayers():
     spatial_only = parameter_counts(ModelConfig(**SPATIAL_ONLY))
     assert spatial_only["temporal"] == 0 and spatial_only["recurrent_cells"] == 0
     assert spatial_only["total"] == default - 2 * TEMPORAL_PARAMETERS + 2 * SPATIAL_PARAMETERS
-    assert spatial_only["total"] == 2_247_433
+    assert spatial_only["total"] == 2_279_815
     other = ModelConfig(temporal=False, blocks=6, spatial_per_block=1)
     assert parameter_counts(other)["total"] == spatial_only["total"]
 

@@ -30,6 +30,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import math
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,17 +169,23 @@ class NetworkAgent:
     """A network: a checkpoint (lean.learn.save_checkpoint) and which weights ("live", "ema",
     "uniform"); `ship_attention_nearest` (allies, enemies) runs it with that
     lean.model.ModelConfig setting in place of the checkpoint's (a different agent, with its
-    own id; None, the default, keeps the checkpoint's config and the id it always had)."""
+    own id; None, the default, keeps the checkpoint's config and the id it always had);
+    `aggression` the aggression dial every ship of its team plays at (a network trained with
+    the dial, ModelConfig.aggression_input; another network takes only 1): 1, the default,
+    keeps the id the agent has without it, any other value is a different agent."""
 
     checkpoint: str
     weights: str = "ema"
     ship_attention_nearest: tuple[int, int] | None = None
+    aggression: float = 1.0
 
     @property
     def id(self) -> str:
         parts = ["network", file_hash(self.checkpoint), self.weights, INFERENCE_VERSION]
         if self.ship_attention_nearest is not None:
             parts.append({"ship_attention_nearest": list(self.ship_attention_nearest)})
+        if self.aggression != 1.0:
+            parts.append({"aggression": self.aggression})
         return short_hash(*parts)
 
     def description(self) -> dict:
@@ -190,6 +197,8 @@ class NetworkAgent:
         }
         if self.ship_attention_nearest is not None:
             description["ship_attention_nearest"] = list(self.ship_attention_nearest)
+        if self.aggression != 1.0:
+            description["aggression"] = self.aggression
         return description
 
     @classmethod
@@ -200,37 +209,48 @@ class NetworkAgent:
             description["checkpoint"],
             description["weights"],
             None if nearest is None else (int(nearest[0]), int(nearest[1])),
+            float(description.get("aggression", 1.0)),
         )
 
     @property
     def label(self) -> str:
-        """The weights, with the nearest-ship setting when set: "ema", "ema nearest=3,4"."""
-        if self.ship_attention_nearest is None:
-            return self.weights
-        allies, enemies = self.ship_attention_nearest
-        return f"{self.weights} nearest={allies},{enemies}"
+        """The weights, with the nearest-ship setting and the aggression dial when set: "ema",
+        "ema nearest=3,4", "ema aggression=2"."""
+        parts = [self.weights]
+        if self.ship_attention_nearest is not None:
+            allies, enemies = self.ship_attention_nearest
+            parts.append(f"nearest={allies},{enemies}")
+        if self.aggression != 1.0:
+            parts.append(f"aggression={self.aggression:g}")
+        return " ".join(parts)
 
 
 def network_agents(text: str, absolute: bool = False) -> list[NetworkAgent]:
-    """The agents of `net:CHECKPOINT[:WEIGHTS[,WEIGHTS ...]][:nearest=ALLIES,ENEMIES]`: one per
+    """The agents of
+    `net:CHECKPOINT[:WEIGHTS[,WEIGHTS ...]][:nearest=ALLIES,ENEMIES][:aggression=A]`: one per
     weights ("live", "ema", "uniform"; ema when none is given), each with the nearest-ship
-    attention setting when given (NetworkAgent.ship_attention_nearest). `absolute`: the
-    checkpoint path made absolute."""
+    attention setting when given (NetworkAgent.ship_attention_nearest) and the aggression dial
+    A > 0 (NetworkAgent.aggression; 1 when not given). `absolute`: the checkpoint path made
+    absolute."""
     path, *options = text.removeprefix("net:").split(":")
-    weights, nearest = "ema", None
+    weights, nearest, aggression = "ema", None, 1.0
     for index, option in enumerate(options):
         if option.startswith("nearest="):
             counts = option.removeprefix("nearest=").split(",")
             if len(counts) != 2:
                 raise ValueError(f"nearest= takes ALLIES,ENEMIES, not {option!r} in {text!r}")
             nearest = (int(counts[0]), int(counts[1]))
+        elif option.startswith("aggression="):
+            aggression = float(option.removeprefix("aggression="))
+            if not aggression > 0.0 or not math.isfinite(aggression):
+                raise ValueError(f"aggression= takes a finite A > 0, not {option!r} in {text!r}")
         elif index == 0 and option:
             weights = option
         elif option:
             raise ValueError(f"unknown network option {option!r} in {text!r}")
     if absolute:
         path = str(Path(path).absolute())
-    return [NetworkAgent(path, name, nearest) for name in weights.split(",")]
+    return [NetworkAgent(path, name, nearest, aggression) for name in weights.split(",")]
 
 
 @functools.cache

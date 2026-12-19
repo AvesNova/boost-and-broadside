@@ -9,7 +9,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 - `Policy(ModelConfig())` (`policy.py`): `initial_carry`, `step(obs, carry, position_offset, reset)`
   (one tick, rollout) and `sequence(obs, carry, reset, ...)` (T ticks, the learner). One code
   path; `step` is T = 1. Inputs are `lean.contract`'s feature counts. Outputs are per ship:
-  42 policy logits, `value_levels` value levels x 63 bins (3: the learner's, lean.learn; 5 with
+  42 policy logits, `value_levels` value levels x 63 bins (5: the learner's, lean.learn; 7 with
   the objective levels); `sequence` returns a `Sequence` (NamedTuple)
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
   (3), the damage logits (31) and the seen logits (2).
@@ -40,7 +40,8 @@ Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 6
 width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
 keys and values only. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
 recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
-default `width`). **2,216,585 parameters** (2,215,305 at queue item 27, before the game
+default `width`). **2,248,967 parameters** with the five value levels (2,216,585 with three;
+2,215,305 at queue item 27, before the game
 token's 10 globals; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
 columns since); until queue item 25 2,301,906. The speed of the whole loop is in
@@ -121,7 +122,7 @@ projection, `blocks` pre-LayerNorm residual blocks of hidden `mlp_ratio` x `widt
 LayerNorm): one network per ship row on its ego-centric input (`lean/model/feedforward.py`:
 own row, nearest `slot_enemies` 4 enemies and `slot_friends` 3 friends, nearest `slot_fields` 5
 fields, the globals; 445 wide), no carry blocks, the same heads. The attention trunk's
-settings are not read. Parameters: FFN 2x256 792,649; SimBa 296 x 2 2,222,969. Paper notes:
+settings are not read. Parameters (five value levels): FFN 2x256 825,031; SimBa 296 x 2 2,255,351. Paper notes:
 `docs/rewrite/paper-experiments.md` section D; progress: `docs/rewrite/ffn-baseline-progress.md`.
 
 ## Next-state head
@@ -435,7 +436,8 @@ ModelConfig pickled before the fields existed reads them at their defaults).
 - **Diagnostics:** the representation taps' live mask (lean.learn.diagnostics) has the game
   row only when it is a trunk token.
 
-Parameters (`parameter_counts`; default 2,216,585):
+Parameters (`parameter_counts`; default 2,248,967 with five value levels; the table's counts
+with three, each 32,382 lower than with five):
 
 | game_token | globals_in_ships off | on |
 |---|---|---|
@@ -470,7 +472,7 @@ with other parameter names.
   `carry[:0]`) keep their code. `step` and `sequence` return an empty carry of the incoming
   one's other dimensions and never read the incoming one.
 - **Parameters:** a temporal sublayer 279,808, a spatial 295,232; six spatial sublayers
-  **2,247,433** (default 2,216,585; +30,848, +1.4%).
+  **2,279,815** (default 2,248,967 with five value levels; +30,848, +1.4%).
 
 Tests: `tests/test_no_temporal.py` (the default unchanged, a pickled config, parameter
 counts, the depth scale, shapes and the empty carry, no dependence on the incoming carry or
@@ -674,6 +676,35 @@ Tests: `tests/test_nearest_attention.py` (no change at 4v4, step and sequence, w
 ships; at 8v8 the outputs differ and every head's attention weight on a ship outside the
 nearest set is zero, on the game token and fields positive; the mask against a sorting
 reference, packed games kept apart).
+
+## Aggression dial input (`ModelConfig.aggression_input`, author 2026-12-19; off by default)
+
+The learner's aggression dial (lean/learn/NOTES.md "Five reward levels and the aggression
+dial") gives each ship its own a > 0; ln a is one more per-ship input feature of the own
+team's ship tokens, like every other own-team feature. Where it enters: Obs.ship carries one
+more column (the last; the rollout writes each own-team ship's ln a there), which
+`Policy._split_aggression` takes off the features and zeroes on every row without the
+SAME_TEAM flag: the other team's tokens carry no dial (the opponent's dial is not
+observable). It then enters through `aggression_encoder` (one Linear 1 -> 2 width, no bias,
+initialised to zero) as a term added to the ship token's first projection (`Encoder`'s
+`ship_term`, before the shared projection), the same as one more input column of that
+projection. So the whole trunk plans with it, every head reads it, and team-mates see each
+other's dials through attention as they see any other team-mate feature. With a = 1 (ln a =
+0) the term is zero: the outputs are those of the same weights without the option. Attention
+trunk only: `ModelConfig` refuses the option with a feed-forward kind.
+
+An observation without the column (an evaluation's: lean.eval builds views from the game
+alone) takes ln a from the `log_aggression` buffer (0 unless set; non-persistent, so not in
+the state dict; per network in the runner's stacked buffers) on every own-team row: lean.eval's
+`:aggression=A` sets it. The parameters exist only with the option (`aggression_encoder.weight`,
+2 x width numbers); a checkpoint without it has no such key and loads as before (CHECKPOINT_ABSENT
+needs no entry: the default is off). lean.train sets the option from
+`LearnConfig.aggression_dial` and refuses a policy whose option disagrees; from `--start` a
+checkpoint without the input gets a fresh (zero) one (lean.train OPTIONAL_MODULES).
+
+Tests: `lean/learn/tests/test_aggression.py` (a = 1 equals the policy without the input,
+through the column and the buffer; one ship's dial changes that ship's outputs and no other
+row's; the buffer equals the column filled on every row).
 
 ## Removed (queue item 27, author 2026-11-29)
 

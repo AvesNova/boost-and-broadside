@@ -12,10 +12,13 @@ Sources, under the data folder (default: the `data` folder next to the repositor
 - `archive/`, at `archive/...`;
 - `remote/` (run folders pulled from rented machines), each subfolder at `remote/...`.
 
-Each source is one `HfApi.upload_folder` call; files the repository already holds at the same size
-are skipped, so a finished run costs one listing. Never uploaded: W&B folders (the runs are on
-W&B), compile caches, bytecode, virtual environments, `.git`, pid, lock and key files, and files
-changed in the last two minutes (picked up by the next backup). The repository is public, so
+Each source is one `HfApi.upload_folder` call; files the repository already holds with the same
+content are skipped (same size, then the same sha256 for LFS files or the same git blob sha1 for
+small ones), so a finished run costs one listing plus the hashing of new or changed files. Local
+sha256 values are cached in `cache/hf-offload/hashes.tsv` by path, size and modification time.
+Never uploaded: W&B folders (the runs are on W&B), compile caches, bytecode, virtual
+environments, `.git`, pid, lock and key files, and files changed in the last two minutes (picked
+up by the next backup). The repository is public, so
 every text file about to go up is first scanned for secrets and personal data (API tokens and
 keys, private keys, email addresses, IPv4 addresses, ssh logins to rented machines), and
 archives are not uploaded: a flagged file is withheld and named with the kind and line, never
@@ -25,19 +28,23 @@ exit status 1 if any source failed (the others still run).
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import dataclasses
 import fcntl
+import hashlib
 import os
 import pathlib
 import re
 import sqlite3
 import sys
+import threading
 import time
 
 REPOSITORY = "julianzia/boost-and-broadside-runs"
 DATA = pathlib.Path(__file__).resolve().parents[3] / "data"
 SETTLE_SECONDS = 120
+SMALL_FILE_LIMIT = 10_000_000  # the Hub stores larger files in LFS, smaller ones as git blobs
 
 IGNORED_FOLDERS = (
     "__pycache__",
@@ -218,24 +225,100 @@ def size_text(size: int) -> str:
     return f"{size / 1e9:.2f} GB" if size >= 1e8 else f"{size / 1e6:.1f} MB"
 
 
-def remote_sizes(api, repository: str, prefix: str) -> dict[str, int]:
+class Hashes:
+    """Local sha256 values by (path, size, modification time), appended to a TSV file, so only new
+    or changed files are read."""
+
+    def __init__(self, path: pathlib.Path):
+        self.path = path
+        self.known: dict[tuple[str, int, int], str] = {}
+        self.lock = threading.Lock()
+        if path.exists():
+            for line in path.read_text().splitlines():
+                name, size, mtime, digest = line.split("\t")
+                self.known[(name, int(size), int(mtime))] = digest
+
+    @staticmethod
+    def key(path: pathlib.Path) -> tuple[str, int, int]:
+        status = path.stat()
+        return str(path), status.st_size, status.st_mtime_ns
+
+    def digest(self, path: pathlib.Path) -> str:
+        key = self.key(path)
+        if key not in self.known:
+            sha = hashlib.sha256()
+            with open(path, "rb") as source:
+                while block := source.read(16 << 20):
+                    sha.update(block)
+            with self.lock:
+                self.known[key] = sha.hexdigest()
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.path, "a") as output:
+                    output.write(f"{key[0]}\t{key[1]}\t{key[2]}\t{self.known[key]}\n")
+        return self.known[key]
+
+    def digests(self, paths: list[pathlib.Path], threads: int = 4) -> dict[pathlib.Path, str]:
+        with concurrent.futures.ThreadPoolExecutor(threads) as pool:
+            return dict(zip(paths, pool.map(self.digest, paths), strict=True))
+
+
+def git_blob_sha1(path: pathlib.Path) -> str:
+    """The git object id of a file's content (what the Hub reports for a non-LFS file)."""
+    content = path.read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+def remote_files(api, repository: str, prefix: str) -> dict:
+    """{repository path: RepoFile} under `prefix`; `lfs` holds the stored sha256 for LFS files."""
     from huggingface_hub.errors import EntryNotFoundError
 
-    sizes = {}
+    found = {}
     with contextlib.suppress(EntryNotFoundError):
         for entry in api.list_repo_tree(repository, path_in_repo=prefix, recursive=True):
             if getattr(entry, "size", None) is not None:
-                sizes[entry.path] = entry.size
-    return sizes
+                found[entry.path] = entry
+    return found
 
 
-def upload(api, repository: str, source: Source, now: float) -> tuple[int, int, int]:
+def same_content(held, path: pathlib.Path, hashes: Hashes) -> bool:
+    """Whether the repository file `held` (None if absent) has the content of the local `path`:
+    the same size and, for an LFS file, the same sha256; for a small file, the same blob sha1."""
+    if held is None or held.size != path.stat().st_size:
+        return False
+    if held.lfs is not None:
+        return hashes.digest(path) == held.lfs.sha256
+    if held.size > SMALL_FILE_LIMIT:
+        return False
+    return git_blob_sha1(path) == held.blob_id
+
+
+def changed_files(
+    files: list[tuple[str, int]], remote: dict, source: Source, hashes: Hashes
+) -> list[tuple[str, int]]:
+    """The planned (name, size) files whose content the repository does not hold. Files at the
+    same size are compared by hash, four at a time."""
+
+    def differs(item: tuple[str, int]) -> bool:
+        name = item[0]
+        try:
+            return not same_content(
+                remote.get(f"{source.prefix}/{name}"), source.folder / name, hashes
+            )
+        except OSError:  # a file removed mid-scan
+            return False
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        flags = list(pool.map(differs, files))
+    return [item for item, flag in zip(files, flags, strict=True) if flag]
+
+
+def upload(
+    api, repository: str, source: Source, now: float, hashes: Hashes
+) -> tuple[int, int, int]:
     """Upload one source's new or changed files; returns (bytes uploaded, bytes skipped, files)."""
     files = plan(source, now)
-    remote = remote_sizes(api, repository, source.prefix)
-    changed = [
-        (name, size) for name, size in files if remote.get(f"{source.prefix}/{name}") != size
-    ]
+    remote = remote_files(api, repository, source.prefix)
+    changed = changed_files(files, remote, source, hashes)
     flagged = withheld(source.folder, [name for name, _ in changed])
     for name, reason in flagged.items():
         print(f"hf_backup: withheld {source.prefix}/{name}: {reason}", flush=True)
@@ -288,11 +371,12 @@ def main() -> int:
     api = HfApi()
     if not api.repo_exists(args.repository):
         api.create_repo(args.repository, private=False)
+    hashes = Hashes(args.data / "cache" / "hf-offload" / "hashes.tsv")
     failed = 0
     for source in sources(args.data):
         started = time.monotonic()
         try:
-            uploaded, skipped, count = upload(api, args.repository, source, now)
+            uploaded, skipped, count = upload(api, args.repository, source, now, hashes)
             status = "ok"
         except Exception as error:  # report and go on with the other sources
             uploaded = skipped = count = 0
