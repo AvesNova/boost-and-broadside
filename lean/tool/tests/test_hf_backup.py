@@ -1,8 +1,10 @@
 """The backup's plan: ignored files, settling, loose sources and consistent store snapshots."""
 
+import hashlib
 import os
 import sqlite3
 import time
+import types
 
 from lean.tool import hf_backup
 
@@ -66,3 +68,68 @@ def test_scan_withholds_secrets_and_personal_data_only(tmp_path):
     assert set(reasons) == set(lines) - {"clean.log"} | {"wandb.tar"}
     assert reasons["address.sh"] == "IPv4 address at line 2"
     assert all("example" not in reason and "hf_" not in reason for reason in reasons.values())
+
+
+class FakeEntry:
+    def __init__(self, path, size, sha256=None, blob_id=None):
+        self.path = path
+        self.size = size
+        self.lfs = types.SimpleNamespace(sha256=sha256) if sha256 else None
+        self.blob_id = blob_id
+
+
+class FakeApi:
+    def __init__(self, entries):
+        self.entries = entries
+
+    def list_repo_tree(self, repository, path_in_repo, recursive):
+        return self.entries
+
+
+def sha256_of(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def blob_id_of(content):
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+def test_skip_decision_compares_content_not_only_size(tmp_path):
+    run = tmp_path / "runs" / "B1AR1A"
+    run.mkdir(parents=True)
+    (run / "same.pt").write_bytes(b"a" * 20)
+    (run / "stale.pt").write_bytes(b"b" * 20)  # the repository holds other bytes of this size
+    (run / "small_same.json").write_bytes(b"{}")
+    (run / "small_stale.json").write_bytes(b"{1}")
+    (run / "new.pt").write_bytes(b"c" * 5)
+    source = hf_backup.Source(run, "runs/B1AR1A")
+    remote = hf_backup.remote_files(
+        FakeApi(
+            [
+                FakeEntry("runs/B1AR1A/same.pt", 20, sha256=sha256_of(b"a" * 20)),
+                FakeEntry("runs/B1AR1A/stale.pt", 20, sha256=sha256_of(b"z" * 20)),
+                FakeEntry("runs/B1AR1A/small_same.json", 2, blob_id=blob_id_of(b"{}")),
+                FakeEntry("runs/B1AR1A/small_stale.json", 3, blob_id=blob_id_of(b"{2}")),
+            ]
+        ),
+        "repository",
+        "runs/B1AR1A",
+    )
+    hashes = hf_backup.Hashes(tmp_path / "cache" / "hashes.tsv")
+    files = [(path.name, path.stat().st_size) for path in sorted(run.iterdir())]
+    changed = hf_backup.changed_files(files, remote, source, hashes)
+    assert sorted(name for name, _ in changed) == ["new.pt", "small_stale.json", "stale.pt"]
+
+
+def test_hash_cache_rereads_only_changed_files(tmp_path, monkeypatch):
+    path = tmp_path / "file.pt"
+    path.write_bytes(b"x" * 10)
+    cache = tmp_path / "hashes.tsv"
+    expected = sha256_of(b"x" * 10)
+    assert hf_backup.Hashes(cache).digest(path) == expected
+    reread = hf_backup.Hashes(cache)  # a new process: the value comes from the file
+    monkeypatch.setattr(hashlib, "sha256", None)
+    assert reread.digest(path) == expected
+    monkeypatch.undo()
+    path.write_bytes(b"y" * 10)  # same size, new modification time
+    assert hf_backup.Hashes(cache).digest(path) == sha256_of(b"y" * 10)

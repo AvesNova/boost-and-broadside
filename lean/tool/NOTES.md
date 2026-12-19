@@ -206,7 +206,7 @@ uv run --no-sync python -m lean.tool.speedtune --settings RUN_SETTINGS.json --ou
 
 `python -m lean.tool.hf_backup` uploads `data/runs/*`, `data/ratings` (SQLite stores as
 consistent snapshots under `ratings/stores`), `data/archive` and `data/remote` to a Hugging Face repository, one
-`upload_folder` call per source, skipping files the repository already holds at the same size.
+`upload_folder` call per source, skipping files the repository already holds with the same content (same size and sha256 for LFS files, git blob sha1 for small ones; local sha256 values cached in `data/cache/hf-offload/hashes.tsv` by path, size and mtime).
 W&B folders, caches, pid/lock/key files and files changed in the last two minutes are left out.
 The repository is public: text files about to go up are scanned (`sensitive`) for API tokens and
 keys, private keys, email addresses, IPv4 addresses and ssh logins to rented machines; a file with

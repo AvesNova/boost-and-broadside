@@ -25,24 +25,23 @@ Areas: `data/runs` at `runs/` and `data/remote` at `remote/`, plus each `--area 
 Inside `data/` the backup's ignore rules hold (W&B folders, caches, pid and lock files).
 
 Every run writes the plan to `data/cache/offload-plan.tsv` (path, bytes, keep|offload, reason,
-repository path). `--upload` uploads every file the repository lacks at the same size, one
-commit per chunk of an area (at most UPLOAD_CHUNK bytes and UPLOAD_FILES files: the Hub limits
-commits per hour), recording each commit's files in
+repository path). `--upload` uploads every file the repository does not hold with the same content
+(same size and hash), one commit per chunk of an area (at most UPLOAD_CHUNK bytes and
+UPLOAD_FILES files: the Hub limits commits per hour), recording each commit's files in
 `data/cache/hf-offload/uploaded.tsv` (the repository listing is what a restart trusts). A text
 file the backup's scan flags (secrets, email or IP addresses) is withheld, so never deleted.
 `--delete` deletes an offload file only when the repository holds it at the same size with an
-LFS sha256 equal to the local file's, and logs each deletion to `data/cache/offload-deleted.tsv`
-(path, bytes, repository path). Local sha256 values are kept in `data/cache/hf-offload/hashes.tsv`
-by path, size and modification time. The backup's lock keeps the timer's backup from overlapping.
+LFS sha256 equal to the local file's (the backup's skip rule), and logs each deletion to
+`data/cache/offload-deleted.tsv` (path, bytes, repository path). Local sha256 values are kept in
+`data/cache/hf-offload/hashes.tsv` by path, size and modification time. The backup's lock keeps the timer's backup from
+overlapping.
 The token comes from HF_TOKEN only and is never printed.
 """
 
 import argparse
-import concurrent.futures
 import dataclasses
 import datetime
 import fcntl
-import hashlib
 import json
 import os
 import pathlib
@@ -347,53 +346,6 @@ def summary(entries: list[Entry], areas: list[Area]) -> list[str]:
 # Hashes, the repository listing, upload and delete.
 
 
-class Hashes:
-    """Local sha256 values by (path, size, modification time), appended to a TSV file."""
-
-    def __init__(self, path: pathlib.Path):
-        self.path = path
-        self.known: dict[tuple[str, int, int], str] = {}
-        if path.exists():
-            for line in path.read_text().splitlines():
-                name, size, mtime, digest = line.split("\t")
-                self.known[(name, int(size), int(mtime))] = digest
-
-    @staticmethod
-    def key(path: pathlib.Path) -> tuple[str, int, int]:
-        status = path.stat()
-        return str(path), status.st_size, status.st_mtime_ns
-
-    def digest(self, path: pathlib.Path) -> str:
-        key = self.key(path)
-        if key not in self.known:
-            sha = hashlib.sha256()
-            with open(path, "rb") as source:
-                while block := source.read(16 << 20):
-                    sha.update(block)
-            self.known[key] = sha.hexdigest()
-            with open(self.path, "a") as output:
-                output.write(f"{key[0]}\t{key[1]}\t{key[2]}\t{self.known[key]}\n")
-        return self.known[key]
-
-    def digests(self, paths: list[pathlib.Path], threads: int = 4) -> dict[pathlib.Path, str]:
-        with concurrent.futures.ThreadPoolExecutor(threads) as pool:
-            return dict(zip(paths, pool.map(self.digest, paths), strict=True))
-
-
-def remote_files(api, repository: str, prefix: str) -> dict:
-    """{repository path: RepoFile} under `prefix` (with LFS size and sha256 where stored in LFS)."""
-    from huggingface_hub.errors import EntryNotFoundError
-
-    found = {}
-    try:
-        for entry in api.list_repo_tree(repository, path_in_repo=prefix, recursive=True):
-            if getattr(entry, "size", None) is not None:
-                found[entry.path] = entry
-    except EntryNotFoundError:
-        pass
-    return found
-
-
 def clock(seconds_from_now: float) -> str:
     return (datetime.datetime.now() + datetime.timedelta(seconds=seconds_from_now)).strftime(
         "%H:%M"
@@ -407,19 +359,20 @@ def upload(
     entries: list[Entry],
     record: pathlib.Path,
     deadline: float,
+    hashes: hf_backup.Hashes,
 ):
-    """Upload every planned file the repository lacks at the same size, one commit per chunk of
-    an area (the Hub limits commits per hour). Returns (bytes, files) uploaded."""
+    """Upload every planned file the repository does not hold with the same content, one commit per
+    chunk of an area (the Hub limits commits per hour). Returns (bytes, files) uploaded."""
     from huggingface_hub import CommitOperationAdd
 
     started = time.monotonic()
     missing = []
     for area in areas:
-        remote = remote_files(api, repository, area.prefix)
+        remote = hf_backup.remote_files(api, repository, area.prefix)
         for entry in entries:
             if entry.remote.startswith(area.prefix + "/"):
                 held = remote.get(entry.remote)
-                if held is None or held.size != entry.size:
+                if not hf_backup.same_content(held, entry.path, hashes):
                     reason = hf_backup.sensitive(entry.path)
                     if reason is not None:
                         print(f"hf_offload: withheld {entry.remote}: {reason}", flush=True)
@@ -472,13 +425,18 @@ def upload(
 
 
 def delete_verified(
-    api, repository: str, areas: list[Area], entries: list[Entry], hashes: Hashes, log: pathlib.Path
+    api,
+    repository: str,
+    areas: list[Area],
+    entries: list[Entry],
+    hashes: hf_backup.Hashes,
+    log: pathlib.Path,
 ):
     """Delete each offload file the repository holds at the same size and LFS sha256."""
     offload = [entry for entry in entries if not entry.keep]
     remote = {}
     for area in areas:
-        remote.update(remote_files(api, repository, area.prefix))
+        remote.update(hf_backup.remote_files(api, repository, area.prefix))
     candidates = []
     unverified = []
     for entry in offload:
@@ -584,9 +542,16 @@ def main() -> int:
 
     api = HfApi()
     deadline = time.monotonic() + args.hours * 3600
+    hashes = hf_backup.Hashes(cache / "hf-offload" / "hashes.tsv")
     if args.upload:
         size, count = upload(
-            api, args.repository, areas, entries, cache / "hf-offload" / "uploaded.tsv", deadline
+            api,
+            args.repository,
+            areas,
+            entries,
+            cache / "hf-offload" / "uploaded.tsv",
+            deadline,
+            hashes,
         )
         print(f"hf_offload: upload done: {count} files, {size / 1e9:.2f} GB", flush=True)
     if args.delete:
@@ -595,7 +560,7 @@ def main() -> int:
             args.repository,
             areas,
             entries,
-            Hashes(cache / "hf-offload" / "hashes.tsv"),
+            hashes,
             cache / "offload-deleted.tsv",
         )
         print(
