@@ -33,8 +33,8 @@ file the backup's scan flags (secrets, email or IP addresses) is withheld, so ne
 `--delete` deletes an offload file only when the repository holds it at the same size with an
 LFS sha256 equal to the local file's (the backup's skip rule), and logs each deletion to
 `data/cache/offload-deleted.tsv` (path, bytes, repository path). Local sha256 values are kept in
-`data/cache/hf-offload/hashes.tsv` by path, size and modification time. The backup's lock keeps the timer's backup from
-overlapping.
+`data/cache/hf-offload/hashes.tsv` by path, size and modification time. The backup's lock keeps the
+timer's backup from overlapping.
 The token comes from HF_TOKEN only and is never printed.
 """
 

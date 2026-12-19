@@ -17,8 +17,8 @@ content are skipped (same size, then the same sha256 for LFS files or the same g
 small ones), so a finished run costs one listing plus the hashing of new or changed files. Local
 sha256 values are cached in `cache/hf-offload/hashes.tsv` by path, size and modification time.
 Never uploaded: W&B folders (the runs are on W&B), compile caches, bytecode, virtual
-environments, `.git`, pid, lock and key files, and files changed in the last two minutes (picked up by the next backup). The repository is
-public, so
+environments, `.git`, pid, lock and key files, and files changed in the last two minutes (picked
+up by the next backup). The repository is public, so
 every text file about to go up is first scanned for secrets and personal data (API tokens and
 keys, private keys, email addresses, IPv4 addresses, ssh logins to rented machines), and
 archives are not uploaded: a flagged file is withheld and named with the kind and line, never
