@@ -93,7 +93,8 @@ RESIDENT = (
 )
 # Floats kept in float32: positions and headings (the position code and the rotary angles
 # read them), the privileged critic's record (it holds positions), the opponent-win-rate
-# critic's input (the value must see the rate the rollout saw) and the PPO numbers.
+# critic's input (the value must see the rate the rollout saw), each row's aggression dial (the
+# advantages' scales) and the PPO numbers.
 FLOAT32 = frozenset(
     (
         "pos",
@@ -101,6 +102,7 @@ FLOAT32 = frozenset(
         "field_pos",
         "privileged",
         "opponent_win_rate",
+        "aggression",
         "position_offset",
         "log_probability",
         "value",

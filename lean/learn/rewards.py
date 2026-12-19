@@ -1,15 +1,31 @@
-"""Per-ship rewards on v2's five levels (v2's src/bnb/learn/rewards.py at commit 4cfd1e86).
+"""Per-ship rewards on the learner's levels (v2's src/bnb/learn/rewards.py at commit 4cfd1e86,
+its damage and kill_death levels each split into the half a team gains and the half it pays).
 
-Levels, in this order: damage, kill_death, objective_progress, objective, outcome. Each is
-zero-sum between the teams as v2's is: every event a team earns pairs with the same amount
-charged to the other team. A ledger per environment holds each attacker's damage to each
-target that has not healed; recharge charges it back, and a kill is shared by it (assists).
-The objective levels are zero until a mode with objectives exists; they have columns only
-with LearnConfig.objective_levels (off by default: the rewards have the levels that train).
+Levels, in this order (lean.contract.LEVEL_NAMES): damage_dealt, damage_taken, kill, death,
+objective_progress, objective, outcome. Every event a team earns pairs with the same amount
+charged to the other team, half against half: a team's damage_dealt is the other team's
+damage_taken with the sign flipped, its kill the other's death (summed over each team's
+ships, every tick), and the outcome is zero-sum on its own. A ledger per environment holds
+each attacker's damage to each target that has not healed; recharge charges it back, and a
+kill is shared by it (assists). The objective levels are zero until a mode with objectives
+exists; they have columns only with LearnConfig.objective_levels (off by default: the
+rewards have the levels that train).
 
-v2 splits each level into an offence and a defence part (ten critic parts). Lean keeps
-the five levels (one critic target each, the author's decision); the parts' sum is the
-level, so the rewards per level are v2's.
+Which half each of v2's events lands in (the sign is the reward's):
+- damage_dealt: + damage applied to an enemy (by raw impact); - its charge-back when the enemy
+  recharges; + the opposing team's unforced damage paid to this team (twice its friendly
+  fire, its boundary damage), - its refunds (twice the recharge of friendly-fire damage, the
+  recharge of damage no ship holds).
+- damage_taken: - damage the ship takes (hits and the boundary); - the blame for damage it
+  deals to a team-mate; + its own recharge; + the refund of that blame when the team-mate
+  recharges.
+- kill: + a dead enemy's share held by the ship (half the final tick's hits, half the
+  outstanding damage); + the opposing team's unforced deaths paid to this team (a boundary
+  death 1, twice the share of a kill by a team-mate).
+- death: - 1 for the ship's own death (in combat or at the boundary); - the share it holds
+  of a dead team-mate (the blame).
+- outcome: + 1 a win, - 1 a loss, on the episode's last tick.
+With equal weights on the two halves of a pair their weighted sum is v2's level.
 
 The components below are v2's functions with the same mathematics; they take any leading
 axes and `team` (..., N) broadcasting against them.
@@ -20,6 +36,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from lean.contract import GAIN_LEVEL_NAMES, PAYMENT_LEVEL_NAMES
 from lean.learn.config import LearnConfig
 
 
@@ -148,14 +165,17 @@ def outcome_reward(team: Tensor, win_loss: Tensor, done: Tensor) -> Tensor:
     return torch.where(on_team0, win, loss) - torch.where(on_team0, loss, win)
 
 
-def kill_death_reward(team, combat_death, boundary_death, raw, ledger, present, living) -> Tensor:
-    """(..., N): v2's death, kill, ally kill and unforced events summed.
+def kill_death_rewards(
+    team, combat_death, boundary_death, raw, ledger, present, living
+) -> tuple[Tensor, Tensor]:
+    """(kill, death), each (..., N): v2's kill, unforced, death and ally kill events, the
+    gains in `kill`, the payments in `death` (negative).
 
     Death -1 (in combat or at the boundary). A dead ship's kill is shared half by the final
     tick's raw hits and half by the ledger's outstanding damage (by the hits alone when
     nothing is outstanding), so assists earn a share. Shares held by enemies are kills;
-    shares held by allies blame them (-share) and pay the opposing team twice. A boundary
-    death pays the opposing team 1.
+    shares held by allies blame them (-share, death) and pay the opposing team twice (kill).
+    A boundary death pays the opposing team 1 (kill).
     """
     raw_share = _shares(raw)
     ledger_total = _column_total(ledger)
@@ -165,11 +185,11 @@ def kill_death_reward(team, combat_death, boundary_death, raw, ledger, present, 
     ally_share = torch.where(enemies, 0.0, share)
     kill = torch.where(enemies, share, 0.0).sum(-1)
     unforced = enemy_team_share(boundary_death + 2.0 * ally_share.sum(-2), team, present, living)
-    death = (combat_death | boundary_death).to(share.dtype)
-    return kill - death - ally_share.sum(-1) + unforced
+    died = (combat_death | boundary_death).to(share.dtype)
+    return kill + unforced, -died - ally_share.sum(-1)
 
 
-def damage_reward(
+def damage_rewards(
     team,
     combat_applied,
     boundary_applied,
@@ -179,15 +199,16 @@ def damage_reward(
     unattributed,
     present,
     living,
-) -> Tensor:
-    """(..., N) in damage points: v2's taken, dealt, friendly fire, recharge, charge-back,
-    refund and unforced events summed.
+) -> tuple[Tensor, Tensor]:
+    """(dealt, taken), each (..., N) in damage points: v2's dealt, charge-back and unforced
+    events in `dealt`; its taken, friendly fire, recharge and refund events in `taken`.
 
     Applied damage is split over its attackers by raw impact. Damage to an enemy pays the
-    shooter; to an ally it blames the shooter and pays the opposing team twice. Recharge
-    refunds the target, charges back each enemy attacker pro rata and refunds each ally
-    attacker's blame. Boundary damage pays, and its unattributed healing charges, the
-    opposing team.
+    shooter (dealt); to an ally it blames the shooter (taken) and pays the opposing team twice
+    (dealt). Recharge refunds the target (taken), charges back each enemy attacker pro rata
+    (dealt) and refunds each ally attacker's blame (taken; the opposing team's double pay is
+    taken back, dealt). Boundary damage pays, and its unattributed healing charges, the
+    opposing team (dealt).
     """
     applied = _shares(raw) * combat_applied[..., None, :]
     enemies = _enemies(team)
@@ -195,24 +216,46 @@ def damage_reward(
     ally_attributed = torch.where(enemies, 0.0, recharge_attributed).sum(-1)
     enemy_attributed = torch.where(enemies, recharge_attributed, 0.0).sum(-1)
     unforced = 2.0 * ally_applied + boundary_applied - unattributed - 2.0 * ally_attributed
-    return (
-        -(combat_applied + boundary_applied)
-        + torch.where(enemies, applied, 0.0).sum(-1)
-        - ally_applied
-        + recharge
+    dealt = (
+        torch.where(enemies, applied, 0.0).sum(-1)
         - enemy_attributed
-        + ally_attributed
         + enemy_team_share(unforced, team, present, living)
     )
+    taken = -(combat_applied + boundary_applied) - ally_applied + recharge + ally_attributed
+    return dealt, taken
+
+
+def aggression_scales(config: LearnConfig, aggression: Tensor) -> Tensor:
+    """(..., LEVELS) the aggression dial's factor on each rewarded level (the levels of
+    LearnConfig.reward_level_names) for a dial `aggression` (...,) > 0: sqrt(a) on the gains
+    (lean.contract.GAIN_LEVEL_NAMES), 1 / sqrt(a) on the payments (PAYMENT_LEVEL_NAMES), 1 on
+    the rest; a = 1 gives ones."""
+    root = aggression.sqrt()[..., None]
+    columns = []
+    for name in config.reward_level_names:
+        if name in GAIN_LEVEL_NAMES:
+            columns.append(root)
+        elif name in PAYMENT_LEVEL_NAMES:
+            columns.append(1.0 / root)
+        else:
+            columns.append(torch.ones_like(root))
+    return torch.cat(columns, -1)
 
 
 def reward_step(
-    config: LearnConfig, ledger: Ledger, events: TickEvents, team: Tensor
+    config: LearnConfig,
+    ledger: Ledger,
+    events: TickEvents,
+    team: Tensor,
+    aggression: Tensor | None = None,
 ) -> tuple[Tensor, Ledger]:
     """Rewards of one tick, (E, N, LEVELS) float32 for every ship of both teams on the critic's
     levels (LearnConfig.level_names), weighted (damage per `damage_unit` points): the rewarded
     levels, or under LearnConfig.single_critic their weighted sum as the one level; and the
-    ledger after the tick (v2's reward_step).
+    ledger after the tick (v2's reward_step). `aggression` (E, N), each ship's dial
+    (LearnConfig.aggression_dial), or None: under the single critic each ship's levels are
+    scaled by its own dial (aggression_scales) before the sum; with a critic per level the
+    rewards stay unscaled and the learner scales the levels' advantages instead.
     A slot out of the match is rewarded nothing."""
     raw, present = events.raw, events.present
     hit = _column_total(raw)[..., 0, :]
@@ -225,7 +268,7 @@ def reward_step(
 
     died = events.died
     combat_death = died & (hit > 0.0)
-    kill_death = kill_death_reward(
+    kill, death = kill_death_rewards(
         team, combat_death, died & ~combat_death, raw, ships, present, events.living
     )
 
@@ -233,7 +276,7 @@ def reward_step(
     deficit = (_column_total(ships) + boundary_row)[..., 0, :]
     ship_attributed, unattributed, ships = attribute_recharge(ships, restored, deficit)
     _, _, boundary_row = attribute_recharge(boundary_row, restored, deficit)
-    damage = damage_reward(
+    dealt, taken = damage_rewards(
         team,
         combat_applied,
         boundary_applied,
@@ -248,8 +291,10 @@ def reward_step(
 
     zero = torch.zeros_like(outcome)
     levels = {
-        "damage": damage / config.damage_unit,
-        "kill_death": kill_death,
+        "damage_dealt": dealt / config.damage_unit,
+        "damage_taken": taken / config.damage_unit,
+        "kill": kill,
+        "death": death,
         "objective_progress": zero,
         "objective": zero,
         "outcome": outcome,
@@ -263,6 +308,8 @@ def reward_step(
         -1,
     )
     if config.single_critic:
+        if aggression is not None:
+            reward = reward * aggression_scales(config, aggression)
         reward = reward.sum(-1, keepdim=True)
     reward = torch.where(present[..., None], reward, 0.0)
     # A death makes the damage done to the ship stick; a finished match starts afresh. A

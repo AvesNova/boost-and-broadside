@@ -49,6 +49,7 @@ from lean.learn.returns import (
     usage_metrics,
     value_support,
 )
+from lean.learn.rewards import aggression_scales
 from lean.learn.rollout import (
     TEACHER_WIDTH,
     Rollout,
@@ -80,8 +81,9 @@ from lean.model.value import decode_value, hl_gauss_targets
 # What each pass reads from the store besides the carry and the observation's per-tick fields
 # (the stored-target pass reads no observation).
 OBSERVED = ("deal_row", "reset")
-TARGET_NAMES = OBSERVED + ("reward", "done", "fallen")
-STORED_TARGET_NAMES = ("own", "reward", "done", "value", "fallen")
+# "aggression": each row's dial (LearnConfig.aggression_dial), read when the rollout holds it.
+TARGET_NAMES = OBSERVED + ("reward", "done", "fallen", "aggression")
+STORED_TARGET_NAMES = ("own", "reward", "done", "value", "fallen", "aggression")
 LOSS_NAMES = OBSERVED + (
     "action",
     "log_probability",
@@ -863,14 +865,17 @@ def target_pass(
     values (`values`, minibatch_values or its compiled form, over the micro-batches of
     `index`, rows of store.chain_index; None takes the values stored at collection), zero
     outside `own`, run through GAE per level (one discount and lambda for every level),
-    summed over levels and normalised over the whole rollout. GAE runs over each seat's
+    summed over levels (each level scaled by its row's aggression dial,
+    rewards.aggression_scales, when the rollout holds an "aggression" record and the critic
+    has a level per rewarded level) and normalised over the whole rollout. GAE runs over each seat's
     segments chained in time (returns.join_segments: the value after a segment's last tick
     is the next segment's first value), bootstrapped only after the last segment from the
     value stored at collection; an episode end cuts as anywhere else.
     Returns, on the device, the targets' range measures, usage_flags (4, LEVELS), the
     advantages' tallies before scaling (returns.advantage_sums, for each level's share), and
     the critic's sums (lean.learn.diagnostics.critic_sums of the values used against the
-    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling.
+    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling, and the
+    rollout's reward tally (reward_tally).
     `parallel` (lean.learn.parallel.DataParallel): the tallies and the advantages' scale are
     over every process's views."""
     levels = len(config.level_names)
@@ -880,7 +885,7 @@ def target_pass(
         names = store.observation_names + TARGET_NAMES + critic_input_names(policy, store)
     else:
         names = STORED_TARGET_NAMES
-    counts = paid = sums = critic = advantage_absolute = None
+    counts = paid = sums = critic = advantage_absolute = rewards = None
     for batch in store.batches(names, index):
         views = batch["views"]
         if values is not None:
@@ -919,6 +924,8 @@ def target_pass(
             split_segments(advantages, segments),
             split_segments(targets, segments),
         )
+        aggression = batch.get("aggression")
+        advantages = mixed_advantages(config, advantages, aggression)
         # Padding views all write the spare view, which owns nothing.
         advantage.index_copy_(1, views, advantages.sum(-1))
         target.index_copy_(1, views, targets)
@@ -935,21 +942,50 @@ def target_pass(
                 own.sum().double(),
             ]
         )
+        paid_rewards = reward_tally(batch["reward"], own, aggression)
         if counts is None:
             counts, paid, sums, critic, advantage_absolute = tally, pays, part, fit, absolute
+            rewards = paid_rewards
         else:
             counts, paid, sums = counts + tally, paid | pays, sums + part
             critic, advantage_absolute = critic + fit, advantage_absolute + absolute
+            rewards = rewards + paid_rewards
     if parallel is not None:
-        counts, paid, sums, critic, advantage_absolute = parallel.sum_many(
-            [counts, paid, sums, critic, advantage_absolute]
+        counts, paid, sums, critic, advantage_absolute, rewards = parallel.sum_many(
+            [counts, paid, sums, critic, advantage_absolute, rewards]
         )
     advantage.copy_(
         normalise_advantages(
             advantage, store.resident["own"], None if parallel is None else parallel.sum_many
         )
     )
-    return usage_flags(counts, paid, config), sums, (critic, advantage_absolute)
+    return usage_flags(counts, paid, config), sums, (critic, advantage_absolute), rewards
+
+
+def mixed_advantages(config: LearnConfig, advantages: Tensor, aggression: Tensor | None) -> Tensor:
+    """The per-level advantages (..., LEVELS) as they are summed: each level scaled by its
+    row's aggression dial (`aggression` (...), rewards.aggression_scales) when there is one and
+    the critic has a level per rewarded level; unchanged otherwise (no dial, or the single
+    critic, whose reward the dial has already scaled)."""
+    if aggression is None or config.single_critic:
+        return advantages
+    return advantages * aggression_scales(config, aggression)
+
+
+def reward_tally(reward: Tensor, own: Tensor, aggression: Tensor | None) -> Tensor:
+    """(LEVELS + 3,) float64, to be summed over batches: each critic level's reward summed over
+    the own rows (reward (..., LEVELS), own (...) bool), the own rows' count, then among them
+    the rows at the neutral dial (a = 1; every row without an "aggression" record) and the sum
+    of their ln a (`aggression` (...) or None)."""
+    weight = own.to(reward.dtype)
+    count = weight.sum()
+    if aggression is None:
+        neutral, log_sum = count, torch.zeros_like(count)
+    else:
+        neutral = ((aggression == 1.0).to(reward.dtype) * weight).sum()
+        log_sum = (aggression.log() * weight).sum()
+    level_sums = (reward * weight[..., None]).flatten(0, -2).sum(0)
+    return torch.cat([level_sums, torch.stack([count, neutral, log_sum])]).double()
 
 
 def loss_inputs(store: RolloutStore, batch: dict, blank_teacher) -> tuple:
@@ -1149,7 +1185,7 @@ def update(
     summed = None  # the current minibatch's gradients so far (accumulate)
     for epoch in range(config.epochs):
         if config.targets_every_epoch or epoch == 0:
-            flags, sums, critic_part = target_pass(
+            flags, sums, critic_part, reward_part = target_pass(
                 config,
                 policy,
                 store,
@@ -1162,6 +1198,7 @@ def update(
             shares.append(torch.cat([share, deviation[None]]))
             if critic is None:  # the first epoch's: the values at collection, out of sample
                 critic, advantage_absolute = critic_part
+                reward_sums = reward_part
         else:
             usage.append(usage[-1])
             shares.append(shares[-1])
@@ -1290,6 +1327,7 @@ def update(
         moved_norms / before_norms.clamp(min=1e-30),
         advantage_absolute,
         critic.reshape(-1),
+        reward_sums,
     ]
     # One host read for everything, in float64 (the critic's moments are float64 sums).
     read = torch.cat([piece.double() for piece in pieces + extras]).tolist()
@@ -1343,6 +1381,12 @@ def update(
         read[position + row * width : position + (row + 1) * width] for row in range(levels)
     ]
     metrics.update(critic_metrics(critic_rows, config.level_names))
+    position += levels * width
+    rows_owned = max(1.0, read[position + levels])
+    for level, name in enumerate(config.level_names):
+        metrics[f"reward/{name}"] = read[position + level] / rows_owned
+    metrics["aggression/neutral_share"] = read[position + levels + 1] / rows_owned
+    metrics["aggression/mean_log"] = read[position + levels + 2] / rows_owned
     metrics["entropy_fraction"] = metrics["entropy"] / math.log(JOINT)
     metrics["teacher_weight"] = config.bc_coefficient if cloning else teacher_weight
     metrics["learning_rate"] = rate

@@ -105,8 +105,8 @@ def fallen_team_values(
     """A fallen ship's value for the returns (option C on the team-wide levels, author
     2026-11-28 ~04:05 and ~13:30): on the team-wide levels (the outcome, and the objective
     levels when they train) its living team-mates' mean value at the same tick and level; on
-    each ship's own levels (lean.contract.OWN_LEVEL_NAMES: damage, kill_death, the leading
-    ones) zero, as `value` has it outside `own`: a team-mate's value there holds that
+    each ship's own levels (lean.contract.OWN_LEVEL_NAMES: the damage and kill halves, the
+    leading ones) zero, as `value` has it outside `own`: a team-mate's value there holds that
     team-mate's own future damage and kills, not the fallen ship's.
 
     value (..., N, LEVELS), zero outside `own`; own (..., N) bool, the view's living ships;

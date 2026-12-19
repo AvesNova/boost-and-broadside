@@ -19,10 +19,20 @@ def join_action(action): ...  # (..., 3) long -> (...,) long
 
 
 NO_PENDING = JOINT  # Obs.pending of a row whose pending action is not observed
-LEVEL_NAMES = ("damage", "kill_death", "objective_progress", "objective", "outcome")
-OWN_LEVEL_NAMES = ("damage", "kill_death")  # each ship's own; the rest are team-wide
+LEVEL_NAMES = (
+    "damage_dealt",
+    "damage_taken",
+    "kill",
+    "death",
+    "objective_progress",
+    "objective",
+    "outcome",
+)
+# each ship's own; the rest team-wide
+OWN_LEVEL_NAMES = ("damage_dealt", "damage_taken", "kill", "death")
+GAIN_LEVEL_NAMES, PAYMENT_LEVEL_NAMES  # the halves the aggression dial scales up, down
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
-level_names(objective_levels)  # -> the levels that train: all five, or without the objectives
+level_names(objective_levels)  # -> the levels that train: all seven, or without the objectives
 SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 25 scalars + 4 flags + type one-hot; 10; 2
 GLOBAL_COLUMNS  # the game token's row: zone x, y, radius; next zone x, y, radius; stage time left; own, enemy alive
 BULLET_SLOTS = 12  # also every bullet's life in ticks: the ring (slot tick mod 12) is its clock

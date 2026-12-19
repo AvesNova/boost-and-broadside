@@ -782,3 +782,41 @@ def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_pa
     run(monkeypatch, "--stage", "bc", "--out", str(tmp_path / "run"))
     starts = json.loads((tmp_path / "run" / "machine.json").read_text())["starts"]
     assert starts and all("speed" not in start for start in starts)
+
+
+@pytest.mark.parametrize(
+    "learn_settings",
+    [
+        {"aggression_dial": True},
+        {"aggression_dial": True, "aggression_sampling": "ship", "single_critic": True},
+    ],
+)
+def test_an_aggression_dial_run_trains_bc_and_rl(monkeypatch, tmp_path, capsys, learn_settings):
+    """--settings {"learn": {"aggression_dial": true, ...}}: BC (every ship at 1), then RL from
+    the BC checkpoint (drawn dials), the policy with the dial's input; the checkpoints load as
+    the evaluator loads them."""
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"learn": learn_settings}))
+    run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(tmp_path))
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--settings",
+        str(settings),
+        "--start",
+        str(tmp_path / "bc.pt"),
+        "--out",
+        str(tmp_path),
+    )
+    for name in ("bc.pt", "rl.pt"):
+        checkpoint = load_checkpoint(tmp_path / name, "cpu")
+        assert checkpoint["learn_config"]["aggression_dial"] is True
+        assert checkpoint["model_config"].aggression_input
+        policy = model.Policy(checkpoint["model_config"])
+        policy.load_state_dict(policy_weights(checkpoint, "ema"))
+    (resumable,) = sorted((tmp_path / "checkpoints").glob("rl_*.pt"))
+    carry = load_checkpoint(resumable, "cpu")["carry"]
+    assert carry.aggression is not None
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("rl update") for line in lines)

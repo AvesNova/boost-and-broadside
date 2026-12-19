@@ -603,3 +603,87 @@ def test_a_nearest_attention_agent_runs_the_checkpoint_with_the_mask(tmp_path):
     )
     counts = evaluator.ensure([(masked, plain, (2, 2), 2)])
     assert counts[0]["games"] == 2
+
+
+def test_an_aggression_spec_is_its_own_agent_and_one_keeps_the_plain_id(tmp_path):
+    """Catches an aggression option that changes the plain network's id (A = 1 must keep it:
+    its stored games stay valid) or gives another dial the plain id (their games mixed)."""
+    from lean.eval.leaderboard import agent_id
+    from lean.eval.store import network_agents
+
+    path = tmp_path / "a.pt"
+    path.write_bytes(b"one")
+    plain = network_agents(f"net:{path}:ema")[0]
+    assert network_agents(f"net:{path}:ema:aggression=1")[0] == plain
+    assert network_agents(f"net:{path}:ema:aggression=1.0")[0].id == plain.id
+    bold = network_agents(f"net:{path}:ema:aggression=2")[0]
+    assert bold == NetworkAgent(str(path), "ema", None, 2.0)
+    assert bold.id != plain.id
+    assert network_agents(f"net:{path}:ema:aggression=0.5")[0].id not in (plain.id, bold.id)
+    both = network_agents(f"net:{path}:live,ema:nearest=3,4:aggression=2")
+    assert [(agent.weights, agent.ship_attention_nearest, agent.aggression) for agent in both] == [
+        ("live", (3, 4), 2.0),
+        ("ema", (3, 4), 2.0),
+    ]
+    assert agent_id(f"net:{path}:ema:aggression=2") == bold.id
+    assert bold.label == "ema aggression=2"
+    for bad in ("aggression=0", "aggression=-1", "aggression=nan", "aggression=x"):
+        with pytest.raises(ValueError):
+            network_agents(f"net:{path}:ema:{bad}")
+    assert "aggression" not in plain.description()
+    assert NetworkAgent.of(bold.description()) == bold
+    store = Store(tmp_path / "s.sqlite")
+    store.add_agent(bold)
+    assert store.agent(bold.id) == bold
+
+
+def test_an_aggression_agent_plays_at_its_dial_and_a_network_without_the_dial_refuses(tmp_path):
+    """A network trained with the dial plays at the spec's A (its log_aggression buffer holds
+    ln A, the weights are the checkpoint's); one trained without it plays at 1 only."""
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    learn = LearnConfig(aggression_dial=True)
+    policy = model.Policy(model.ModelConfig(aggression_input=True))
+    path = tmp_path / "dial.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, learn), learn)
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
+    plain, bold = NetworkAgent(str(path), "live"), NetworkAgent(str(path), "live", None, 2.0)
+    assert float(evaluator.policy(plain)[0].log_aggression) == 0.0
+    assert float(evaluator.policy(bold)[0].log_aggression) == pytest.approx(math.log(2.0))
+    counts = evaluator.ensure([(bold, plain, (2, 2), 2)])
+    assert counts[0]["games"] == 2
+    other = model.Policy(model.ModelConfig())
+    without = tmp_path / "plain.pt"
+    save_checkpoint(without, other, WeightAverages(other, LearnConfig()), LearnConfig())
+    with pytest.raises(ValueError, match="without the aggression dial"):
+        evaluator.policy(NetworkAgent(str(without), "live", None, 2.0))
+
+
+def test_a_checkpoint_with_the_three_level_critic_still_plays(tmp_path):
+    """Checkpoints from before the five reward levels (a critic of damage, kill_death and
+    outcome; the learner's per-level settings with five entries) load and play for evaluation:
+    the evaluator builds the policy from the checkpoint's own model config."""
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    old_config = model.ModelConfig(value_level_names=("damage", "kill_death", "outcome"))
+    policy = model.Policy(old_config)
+    path = tmp_path / "old.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+    checkpoint = torch.load(path, weights_only=False)
+    checkpoint["learn_config"].update(
+        reward_weights=(2.74, 2.67, 20.0, 20.0, 10.0),
+        value_low=(-5.1, -10.0, -1.0, -1.0, -10.0),
+        value_high=(5.1, 10.0, 1.0, 1.0, 10.0),
+        value_knee=(0.067, 0.82, 0.0, 0.0, 0.0),
+    )
+    torch.save(checkpoint, path)
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
+    old = NetworkAgent(str(path), "live")
+    loaded = evaluator.policy(old)[0]
+    assert loaded.config.value_levels == 3
+    counts = evaluator.ensure([(old, ScriptedAgent.of(), (2, 2), 2)])
+    assert counts[0]["games"] == 2

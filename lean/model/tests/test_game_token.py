@@ -54,10 +54,10 @@ def test_parameter_counts():
         ]
         for setting in SETTINGS
     }
-    assert counts[("full", False)] == 2_216_585
-    assert counts[("cross", False)] == 2_216_585
-    assert counts[("none", False)] == 2_216_585 - 12_288
-    assert counts[("register", False)] == 2_216_585 - 12_288 + 256
+    assert counts[("full", False)] == 2_248_967
+    assert counts[("cross", False)] == 2_248_967
+    assert counts[("none", False)] == 2_248_967 - 12_288
+    assert counts[("register", False)] == 2_248_967 - 12_288 + 256
     for mode in GAME_TOKEN_MODES:
         assert counts[(mode, True)] == counts[(mode, False)] + 10 * 256
 
