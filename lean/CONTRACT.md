@@ -30,6 +30,7 @@ LEVEL_NAMES = (
 )
 # each ship's own; the rest team-wide
 OWN_LEVEL_NAMES = ("damage_dealt", "damage_taken", "kill", "death")
+GAIN_LEVEL_NAMES, PAYMENT_LEVEL_NAMES  # the halves the aggression dial scales up, down
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
 level_names(objective_levels)  # -> the levels that train: all seven, or without the objectives
 SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES  # 25 scalars + 4 flags + type one-hot; 10; 2

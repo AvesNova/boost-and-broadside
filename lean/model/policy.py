@@ -531,6 +531,18 @@ class ModelConfig:
     a final LayerNorm. The heads read its per-ship output as they read the ship tokens; the
     attention trunk's settings (heads, map_width, position and rotary codes, game_token,
     recurrence, temporal, spatial_per_block) are not read.
+    aggression_input: the aggression dial (lean.learn.LearnConfig.aggression_dial) as one
+    more per-ship input feature of the own team's ship tokens: ln a in one more column of
+    Obs.ship (the last; the rollout writes each own-team ship's dial there), taken off the
+    features and added through `aggression_encoder` (one Linear from ln a to the first
+    projection's width, 2 x width, no bias, starting at zero) to the ship token's first
+    projection, before the shared projection and the trunk. So the whole trunk reads it, and
+    team-mates see each other's dials through attention as they see any other feature. The
+    other team's tokens carry none (the opponent's dial is not observable): the column is
+    zeroed on rows without the SAME_TEAM flag. An observation without the column (an
+    evaluation's) takes the dial from the `log_aggression` buffer (ln a, 0 unless set; not in
+    the state dict) on every own-team row. Attention trunk only (a feed-forward kind refuses
+    it). Off (the default): no column, no parameter, no buffer.
     ship_attention_nearest: (allies, enemies) or None (the default: every living ship is a
     key). Set, a ship token's keys among the ship tokens are itself and its `allies` nearest
     living team-mates and `enemies` nearest living ships of the other team, by the distance
@@ -612,11 +624,15 @@ class ModelConfig:
     slot_friends: int = 3
     slot_fields: int = 5
     ship_attention_nearest: tuple[int, int] | None = None
+    aggression_input: bool = False
 
     def __post_init__(self) -> None:
         """Refuses angle_column with a next_state_columns that already has a column of
         ANGLE_COLUMN's name (the switch adds it: motion_columns), and a negative
-        ship_attention_nearest count; ship_attention_nearest is held as a tuple of ints."""
+        ship_attention_nearest count, and aggression_input with a feed-forward kind;
+        ship_attention_nearest is held as a tuple of ints."""
+        if self.aggression_input and self.kind != "attention":
+            raise ValueError(f"aggression_input needs the attention trunk, not kind {self.kind!r}")
         if self.ship_attention_nearest is not None:
             allies, enemies = (int(count) for count in self.ship_attention_nearest)
             if allies < 0 or enemies < 0:
@@ -1052,7 +1068,7 @@ class Encoder(nn.Module):
         self.map_memory_norm = nn.RMSNorm(config.map_width, eps=config.norm_epsilon)
 
     def forward(
-        self, ship: Tensor, pending: Tensor, game: Tensor, field: Tensor
+        self, ship: Tensor, pending: Tensor, game: Tensor, field: Tensor, ship_term=None
     ) -> tuple[Tensor, Tensor]:
         """ship (..., N, ship_inputs), pending (..., N) long (0 .. actions, `actions` for none),
         game (..., G, game_inputs) (G 1, or the packed games), field (..., F, field_inputs) to
@@ -1060,8 +1076,11 @@ class Encoder(nn.Module):
         map_width). With game_token "cross" the memory is (..., G + F, map_width), games
         first, and the tokens (..., N, width); "none": tokens (..., N, width); "register":
         tokens (..., G + N, width), a register per game first (`game`'s values are not read in
-        either)."""
+        either). `ship_term` (..., N, 2 width), when given, is added to the ships' first
+        projection (an input that enters past it: the aggression dial's)."""
         ships = self.ship(ship, pending)
+        if ship_term is not None:
+            ships = ships + ship_term.to(ships.dtype)
         fields = self.field(field)
         if self.game_token == "full":
             first = [self.game(game), ships]
@@ -1347,6 +1366,14 @@ class Policy(nn.Module):
         self.opponent_win_rate_encoder = (
             OpponentWinRateEncoder(config.width) if config.opponent_win_rate_critic else None
         )
+        # The aggression dial's input (ModelConfig.aggression_input): absent (no parameters)
+        # unless the option is on.
+        self.aggression_encoder = None
+        if config.aggression_input:
+            self.aggression_encoder = nn.Linear(1, 2 * config.width, bias=False)
+            with torch.no_grad():
+                self.aggression_encoder.weight.zero_()
+            self.register_buffer("log_aggression", torch.zeros(()), persistent=False)
         # The optional heads (ModelConfig.optional_heads: the enemy's action, and per longer
         # horizon the fate, the incoming hit, its damage and the shield's change), their own
         # group: absent (no parameters) unless one is on. Made last, so the modules above
@@ -1578,6 +1605,24 @@ class Policy(nn.Module):
             packing=packing,
         )
 
+    def _split_aggression(self, obs: dict) -> tuple[dict, Tensor]:
+        """(the observation with Obs.ship's aggression column taken off, ln a per row (T, E,
+        N), 0 on the other team's rows) for a policy with aggression_input; an observation
+        without the column takes ln a from the `log_aggression` buffer on every own-team
+        row."""
+        ship = obs["ship"]
+        if ship.shape[-1] == contract.SHIP_FEATURES + 1:
+            obs, log_aggression = {**obs, "ship": ship[..., :-1]}, ship[..., -1].float()
+        elif ship.shape[-1] == contract.SHIP_FEATURES:
+            log_aggression = self.log_aggression.expand(ship.shape[:-1])
+        else:
+            raise ValueError(
+                f"Obs.ship has {ship.shape[-1]} columns: {contract.SHIP_FEATURES}, or one more "
+                "for the aggression dial"
+            )
+        own_team = obs["ship"][..., SAME_TEAM] > 0.5
+        return obs, torch.where(own_team, log_aggression, 0.0)
+
     def _check_packing(self, privileged, opponent_win_rate) -> None:
         """Packed games (Packing) need no critic input beside the observation (one record per
         seat, not per game)."""
@@ -1642,6 +1687,9 @@ class Policy(nn.Module):
                 "value (or acting_only=True when only the policy logits are read)"
             )
         ticks, envs, slots = obs["key_mask"].shape
+        log_aggression = None
+        if self.aggression_encoder is not None:
+            obs, log_aggression = self._split_aggression(obs)
         pos, field_pos = obs["pos"], obs["field_pos"]
         if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
             raise ValueError(
@@ -1649,7 +1697,9 @@ class Policy(nn.Module):
                 f"(..., G, features), not {tuple(obs['field_mask'].shape)}"
             )
         if self.config.kind == "attention":
-            ships, new_carry = self._attention_trunk(obs, carry, reset, position_offset, packing)
+            ships, new_carry = self._attention_trunk(
+                obs, carry, reset, position_offset, packing, log_aggression
+            )
         else:
             slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
             ships, new_carry = self.trunk(obs, slot_game), []
@@ -1724,9 +1774,12 @@ class Policy(nn.Module):
             **optional,
         )
 
-    def _attention_trunk(self, obs: dict, carry, reset, position_offset, packing):
-        """The attention trunk on the observation's fields: the ship tokens (T, E, N, width)
-        and the new carry's blocks (a list, empty without temporal sublayers)."""
+    def _attention_trunk(
+        self, obs: dict, carry, reset, position_offset, packing, log_aggression=None
+    ):
+        """The attention trunk on the observation's fields (and each ship's ln a with
+        aggression_input, (T, E, N)): the ship tokens (T, E, N, width) and the new carry's
+        blocks (a list, empty without temporal sublayers)."""
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (
@@ -1763,7 +1816,10 @@ class Policy(nn.Module):
                 [obs["globals"], centre.expand(ticks, envs, games, centre.shape[-1])], -1
             )
         field_in = torch.cat([obs["field"], code(field_pos + offset).to(obs["field"].dtype)], -1)
-        tokens, field_memory = self.encoder(ship_in, obs["pending"], game_in, field_in)
+        ship_term = None
+        if log_aggression is not None:
+            ship_term = self.aggression_encoder(log_aggression[..., None].to(dtype))
+        tokens, field_memory = self.encoder(ship_in, obs["pending"], game_in, field_in, ship_term)
         memory = field_memory.flatten(0, 1)
 
         # Rotary uses the true positions, in which the arena centre (the boundary's) is the

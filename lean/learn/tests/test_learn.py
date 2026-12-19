@@ -288,7 +288,7 @@ def test_the_stored_target_pass_does_not_depend_on_its_chunks():
     store = RolloutStore.of(rollout)
     results = []
     for size in (1, 5, 64):
-        flags, sums, (critic, absolute) = target_pass(
+        flags, sums, (critic, absolute), _ = target_pass(
             config, policy, store, store.chain_index(size), None
         )
         results.append(
@@ -311,9 +311,9 @@ def test_targets_once_per_update_equal_the_first_epochs_fresh_targets():
     rollout = collect(config, game_config, policy, opponent, state, carry, 8, generator)
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), 4)
-    stored_flags, stored_sums, _ = target_pass(config, policy, store, index, None)
+    stored_flags, stored_sums, _, _ = target_pass(config, policy, store, index, None)
     stored = store.advantage.clone(), store.target.clone()
-    fresh_flags, fresh_sums, _ = target_pass(config, policy, store, index)
+    fresh_flags, fresh_sums, _, _ = target_pass(config, policy, store, index)
     # The policy's step (stored) and sequence (recomputed) agree within float32 rounding of the
     # model.
     assert torch.allclose(stored[0], store.advantage, atol=1e-3) and torch.allclose(

@@ -166,7 +166,9 @@ def from_settings(
     game_config = with_settings(game.GameConfig(training_spawn=True), settings["game"])
     if start is None:
         base = model.ModelConfig.for_arena(
-            game_config.arena_radius, value_level_names=learn.level_names
+            game_config.arena_radius,
+            value_level_names=learn.level_names,
+            aggression_input=learn.aggression_dial,
         )
         model_config = with_settings(base, settings["model"])
     else:

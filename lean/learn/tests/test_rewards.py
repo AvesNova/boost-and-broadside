@@ -1,5 +1,6 @@
 """v2's reward levels as lean computes them (v2 src/bnb/learn/rewards.py at 4cfd1e86), split into
-the halves a team gains and pays, and the value supports' range monitoring."""
+the halves a team gains and pays, the aggression dial's scales, and the value supports' range
+monitoring."""
 
 import pytest
 import torch
@@ -10,6 +11,7 @@ from lean.learn import LearnConfig, rewards, value_centres, value_knees
 from lean.learn.returns import usage_counts, usage_flags, usage_metrics
 from lean.learn.rewards import (
     TickEvents,
+    aggression_scales,
     blank_ledger,
     enemy_team_share,
     reward_step,
@@ -383,3 +385,33 @@ def test_the_halves_sum_to_the_levels_they_split_on_real_game_ticks(size):
         fresh = game.deal(game_config, envs, slots, sizes, generator, "cpu")
         state = game.take_deal(next_state, step_out.done, fresh)
     assert (events_seen > 0).all(), events_seen  # every half paid something
+
+
+def test_the_aggression_scales_scale_gains_up_and_payments_down():
+    """sqrt(a) on damage_dealt and kill, 1 / sqrt(a) on damage_taken and death, 1 on the
+    outcome; a = 1 gives ones, so it changes nothing."""
+    aggression = torch.tensor([1.0, 4.0, 0.25])
+    scales = aggression_scales(CONFIG, aggression)
+    assert torch.equal(scales[0], torch.ones(LEVELS))
+    assert torch.allclose(
+        scales[1, [DEALT, KILL_LEVEL, TAKEN, DEATH, OUTCOME]],
+        torch.tensor([2.0, 2.0, 0.5, 0.5, 1.0]),
+    )
+    assert torch.allclose(
+        scales[2, [DEALT, KILL_LEVEL, TAKEN, DEATH, OUTCOME]],
+        torch.tensor([0.5, 0.5, 2.0, 2.0, 1.0]),
+    )
+
+
+def test_the_single_critic_scales_each_ship_by_its_own_dial():
+    """Under the single critic the dial scales each ship's levels before the sum (the critic
+    has no levels to scale later); a dial of 1 everywhere is the plain sum."""
+    config = LearnConfig(single_critic=True)
+    happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
+    per_level, _ = reward_step(CONFIG, blank_ledger(1, 4), happened, TEAM)
+    aggression = torch.tensor([[2.0, 1.0, 0.5, 1.0]])
+    scaled, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM, aggression)
+    expected = (per_level * aggression_scales(CONFIG, aggression)).sum(-1)
+    assert torch.allclose(scaled[..., 0], expected)
+    neutral, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM, torch.ones(1, 4))
+    assert torch.allclose(neutral[..., 0], per_level.sum(-1))

@@ -677,6 +677,35 @@ ships; at 8v8 the outputs differ and every head's attention weight on a ship out
 nearest set is zero, on the game token and fields positive; the mask against a sorting
 reference, packed games kept apart).
 
+## Aggression dial input (`ModelConfig.aggression_input`, author 2026-12-19; off by default)
+
+The learner's aggression dial (lean/learn/NOTES.md "Five reward levels and the aggression
+dial") gives each ship its own a > 0; ln a is one more per-ship input feature of the own
+team's ship tokens, like every other own-team feature. Where it enters: Obs.ship carries one
+more column (the last; the rollout writes each own-team ship's ln a there), which
+`Policy._split_aggression` takes off the features and zeroes on every row without the
+SAME_TEAM flag: the other team's tokens carry no dial (the opponent's dial is not
+observable). It then enters through `aggression_encoder` (one Linear 1 -> 2 width, no bias,
+initialised to zero) as a term added to the ship token's first projection (`Encoder`'s
+`ship_term`, before the shared projection), the same as one more input column of that
+projection. So the whole trunk plans with it, every head reads it, and team-mates see each
+other's dials through attention as they see any other team-mate feature. With a = 1 (ln a =
+0) the term is zero: the outputs are those of the same weights without the option. Attention
+trunk only: `ModelConfig` refuses the option with a feed-forward kind.
+
+An observation without the column (an evaluation's: lean.eval builds views from the game
+alone) takes ln a from the `log_aggression` buffer (0 unless set; non-persistent, so not in
+the state dict; per network in the runner's stacked buffers) on every own-team row: lean.eval's
+`:aggression=A` sets it. The parameters exist only with the option (`aggression_encoder.weight`,
+2 x width numbers); a checkpoint without it has no such key and loads as before (CHECKPOINT_ABSENT
+needs no entry: the default is off). lean.train sets the option from
+`LearnConfig.aggression_dial` and refuses a policy whose option disagrees; from `--start` a
+checkpoint without the input gets a fresh (zero) one (lean.train OPTIONAL_MODULES).
+
+Tests: `lean/learn/tests/test_aggression.py` (a = 1 equals the policy without the input,
+through the column and the buffer; one ship's dial changes that ship's outputs and no other
+row's; the buffer equals the column filled on every row).
+
 ## Removed (queue item 27, author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the

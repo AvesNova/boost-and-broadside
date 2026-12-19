@@ -68,6 +68,10 @@ LEVEL_NAMES = (
     "outcome",
 )
 OWN_LEVEL_NAMES = ("damage_dealt", "damage_taken", "kill", "death")
+# The halves the aggression dial scales (LearnConfig.aggression_dial): the gains by sqrt(a),
+# the payments by 1 / sqrt(a).
+GAIN_LEVEL_NAMES = ("damage_dealt", "kill")
+PAYMENT_LEVEL_NAMES = ("damage_taken", "death")
 # The objective levels: no mode pays them yet (zones later), so off by default
 # (LearnConfig.objective_levels).
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")

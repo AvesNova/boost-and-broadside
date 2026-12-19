@@ -106,8 +106,8 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   chained over the 512 ticks of each seat and bootstrapped only at the end, 4 epochs, 32
   minibatches, micro-batches of 8 views with gradient accumulation (speed only, per GPU), targets once per update.
 - **Levels** (author 2026-12-19; damage, kill_death and outcome from 2026-11-28 ~13:30):
-  damage_dealt, damage_taken, kill, death and outcome train (section "Five reward levels");
-  objective_progress and objective (no mode pays them yet) only with
+  damage_dealt, damage_taken, kill, death and outcome train (section "Five reward levels and
+  the aggression dial"); objective_progress and objective (no mode pays them yet) only with
   `LearnConfig.objective_levels` (off): no rewards, returns, supports, value bins, value loss
   or store columns for them, and the value loss averages over the levels that train. The
   per-level settings keep all seven levels (`LEVEL_NAMES` order; `LearnConfig.per_level`
@@ -1058,7 +1058,7 @@ simpler ones) and in how its errors reach the advantage.
   `lean.wandb_views` lays out the default levels' panels.
 - Turn it on for a fresh run: `--settings F` with `{"learn": {"single_critic": true}}`.
 
-## Five reward levels (author 2026-12-19)
+## Five reward levels and the aggression dial (author 2026-12-19)
 
 **Five levels.** v2's damage and kill_death levels are each split into the half a team gains
 and the half it pays, so the rewarded levels are damage_dealt, damage_taken, kill, death and
@@ -1105,9 +1105,51 @@ resolution where the mass is. The range monitoring (`range_clamped_<level>`,
 measured ends are passed; measure the halves' returns before the dial arms are compared on
 calibration (lean.train's CALIBRATED_TEAM_SIZE note).
 
+**The aggression dial** (`LearnConfig.aggression_dial`, off by default: the first runs are an
+ablation arm judged against the existing controls, an exception to the rule that features go
+in on). Each ship plays with its own dial a > 0. Its levels' advantages are scaled before they
+are summed (`training.mixed_advantages`, `rewards.aggression_scales`): damage_dealt and kill by
+sqrt(a), damage_taken and death by 1 / sqrt(a), the outcome by 1. a = 1 is the five-level
+training exactly. The rewards, returns and value targets stay unscaled (static targets for the
+critic; the critic and the policy see ln a as an input, `ModelConfig.aggression_input`), so
+breaking the zero sum costs the critic nothing: the dial only changes how the advantage weighs
+the levels. Under `single_critic` (no levels to weigh later) the summed reward is scaled per
+ship instead (`reward_step`'s `aggression`), so its value target depends on the dial.
+
+- Draws, per deal (`rollout.draw_aggression`, drawn with each segment's deals after
+  everything else, so the deals without the dial are unchanged): with probability
+  `aggression_both_neutral_share` 0.25 every ship of the deal plays at 1; otherwise log-uniform
+  in [`aggression_minimum` 0.5, `aggression_maximum` 2.0], one draw per team shared by its
+  ships (`aggression_sampling` "team", the default) or one per ship ("ship"). A ship keeps its
+  dial for the episode.
+- Self-play: each team its own draws, both teams trained. League games: the live side and the
+  league member's side each get their draws; a network member of this run is conditioned and
+  reads its own ships' dials (the views carry them); scripted members ignore them.
+- BC stage: every ship at 1 (`collect`'s and `start`'s `aggression_draws` False; ln 1 = 0 is
+  fed), nothing drawn.
+- The input: each own-team ship's ln a in one more Obs.ship column (`rollout.with_aggression`),
+  0 on the other team's rows; the model reads it as one more own-team ship feature at the
+  ship token's input, so team-mates see each other's dials through attention; the other
+  team's tokens carry none (lean/model/NOTES.md "Aggression dial input").
+- The rollout keeps each row's dial (`Rollout.aggression`, (T, S, N) float32, the store's
+  "aggression" record); the target pass mixes each row with its ship's own scales.
+- Resume and fork: the dials live in `CollectCarry.aggression` (saved with the carry; the
+  segment's deals are redrawn). A carry without them (a run without the dial) plays its
+  current games at 1. A run's model must have the input exactly when the dial is on
+  (lean.train refuses otherwise); `--start` from a checkpoint without it gets a fresh zero one.
+- Packed games (`packing`) are refused with the dial (not implemented).
+- Logs per update: `reward/<level>` (each level's weighted reward per own row-tick, unscaled by
+  the dial), `aggression/neutral_share` (the share of own row-ticks at a = 1; 1.0 in BC and
+  with the dial off) and `aggression/mean_log` (their mean ln a).
+- Evaluation: `net:...:aggression=A` plays every ship of the agent's team at A
+  (lean/eval/NOTES.md).
+
 Tests: `tests/test_rewards.py` (every half by event; the pairs zero-sum with a ledger and with
 unequal teams; the halves' sum equals the old two levels on real ticks; the scales; the single
-critic's sum).
+critic's scaled sum) and `tests/test_aggression.py` (the draws' shares and range in both
+samplings; BC draws nothing; each view carries only its own team's dials; a = 1 changes no
+output; own-team tokens carry their ships' ln a and enemy tokens nothing; the mix; the rollout's record and the target pass with
+it; the dial off records nothing).
 
 ## Tests
 

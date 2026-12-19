@@ -78,7 +78,9 @@ class Evaluator:
 
     def policy(self, agent: NetworkAgent) -> tuple:
         """(the agent's lean.model.Policy, its precision: the bf16 setting it was trained with);
-        the checkpoint's model config, with the agent's ship_attention_nearest when set."""
+        the checkpoint's model config, with the agent's ship_attention_nearest when set, playing
+        at the agent's aggression dial (ValueError for a dial other than 1 on a network trained
+        without the dial's input)."""
         if agent.id not in self.policies:
             checkpoint = load_checkpoint(agent.checkpoint, self.device)
             config = checkpoint["model_config"]
@@ -88,6 +90,13 @@ class Evaluator:
                 )
             policy = model.Policy(config).to(self.device)
             policy.load_state_dict(policy_weights(checkpoint, agent.weights))
+            if agent.aggression != 1.0:
+                if not config.aggression_input:
+                    raise ValueError(
+                        f"{agent.checkpoint} was trained without the aggression dial: it plays "
+                        f"only at aggression 1, not {agent.aggression}"
+                    )
+                policy.log_aggression.fill_(math.log(agent.aggression))
             self.policies[agent.id] = (policy.eval(), checkpoint["learn_config"]["bf16"])
         return self.policies[agent.id]
 

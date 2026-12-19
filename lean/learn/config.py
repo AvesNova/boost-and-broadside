@@ -315,7 +315,8 @@ class LearnConfig:
     # levels: placeholders, no mode pays them yet.
     # The ranges above are the levels damage and kill_death, the halves' sums until
     # 2026-12-19; each half takes its parent's range and knee (lean/learn/NOTES.md "Five
-    # reward levels": not measured per half yet; the range monitoring below watches them).
+    # reward levels and the aggression dial": not measured per half yet; the range
+    # monitoring below watches them).
     value_low: tuple[float, ...] = (-5.1, -5.1, -10.0, -10.0, -1.0, -1.0, -10.0)
     value_high: tuple[float, ...] = (5.1, 5.1, 10.0, 10.0, 1.0, 1.0, 10.0)
     # Symlog knees by the event rule (queue item 28): one reward event's size x 0.9997^3,934
@@ -355,6 +356,26 @@ class LearnConfig:
     # placeholders keep v2's 20.
     reward_weights: tuple[float, ...] = (2.74, 2.74, 2.67, 2.67, 20.0, 20.0, 10.0)
     damage_unit: float = 100.0  # points, for every ship type
+    # The aggression dial (lean/learn/NOTES.md "Aggression dial"): each ship plays with its own
+    # dial a > 0, which scales its gains (damage_dealt, kill) by sqrt(a) and its payments
+    # (damage_taken, death) by 1 / sqrt(a), the outcome unchanged (rewards.aggression_scales);
+    # a = 1 is the plain reward. The rewards and the value heads stay unscaled: the learner
+    # mixes each row's per-level advantages with its ship's scales (under single_critic the
+    # summed reward is scaled instead). Each ship's ln a is an input feature of its own-team
+    # ship token, none on the other team's (ModelConfig.aggression_input, which a run sets
+    # from this switch). Drawn per deal in RL,
+    # in self-play and league games alike (a league network gets its own draws as input); the
+    # BC stage plays every ship at a = 1. Off by default (an ablation arm judged against
+    # the existing controls; the project's rule is features on by default).
+    aggression_dial: bool = False
+    # How a deal's dials are drawn: with probability aggression_both_neutral_share every ship
+    # of the deal plays at a = 1; otherwise "team": each team draws one a, log-uniform in
+    # [aggression_minimum, aggression_maximum], shared by its ships, or "ship": every ship
+    # draws its own.
+    aggression_sampling: str = "team"
+    aggression_both_neutral_share: float = 0.25
+    aggression_minimum: float = 0.5
+    aggression_maximum: float = 2.0
 
     # Scenario draws at reset.
     team_size_minimum: int = 4
@@ -449,6 +470,20 @@ class LearnConfig:
                 raise ValueError(
                     f"{name} has {len(values)} values; it needs one per level of {LEVEL_NAMES}"
                 )
+        if self.aggression_sampling not in AGGRESSION_SAMPLINGS:
+            raise ValueError(
+                f"aggression_sampling is {self.aggression_sampling!r}, not one of "
+                f"{AGGRESSION_SAMPLINGS}"
+            )
+        if not 0.0 < self.aggression_minimum <= self.aggression_maximum:
+            raise ValueError(
+                f"aggression_minimum {self.aggression_minimum} and aggression_maximum "
+                f"{self.aggression_maximum} must satisfy 0 < minimum <= maximum"
+            )
+        if not 0.0 <= self.aggression_both_neutral_share <= 1.0:
+            raise ValueError("aggression_both_neutral_share must lie in [0, 1]")
+        if self.aggression_dial and self.packing != "off":
+            raise ValueError("the aggression dial does not support packed games (packing)")
 
     @property
     def reward_level_names(self) -> tuple[str, ...]:
@@ -492,6 +527,7 @@ class LearnConfig:
 
 
 PER_LEVEL_FIELDS = ("value_low", "value_high", "value_knee", "reward_weights")
+AGGRESSION_SAMPLINGS = ("team", "ship")
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
 LEARNING_RATE_COOLDOWNS = ("off", "linear", "cosine")
 PACKING_LAYOUTS = ("off", "fixed_row", "row_per_size")

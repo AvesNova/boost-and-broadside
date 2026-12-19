@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -86,7 +87,8 @@ class Decision(NamedTuple):
     critic's record the value was computed with (ModelConfig.critic_record: the privileged
     critic's PRIVILEGED_COLUMNS or the state critic's STATE_COLUMNS), None with both off.
     `opponent_win_rate` (S,): the opponent-win-rate critic's input the value was computed
-    with (seat_win_rates), None with the option off."""
+    with (seat_win_rates), None with the option off. `aggression` (S, N): each seat's rows'
+    aggression dials (CollectCarry.aggression), None with the dial off."""
 
     views: tuple[Obs, Obs]
     observation: Obs
@@ -100,6 +102,7 @@ class Decision(NamedTuple):
     teacher_row: Tensor
     privileged: Tensor | None = None
     opponent_win_rate: Tensor | None = None
+    aggression: Tensor | None = None
 
 
 @dataclass
@@ -147,6 +150,8 @@ class NextEpisodes:
     taken: Tensor  # () long
     blocks: int = 1
     group_games: int = 0
+    # (P, N) each deal's ships' aggression dials (draw_aggression); None with the dial off.
+    aggression: Tensor | None = None
 
 
 @dataclass
@@ -185,6 +190,9 @@ class CollectCarry:
     # (L,) long, each league environment's lopsided rung this episode (lean.learn.pool:
     # League.draw_splits); None without the lopsided league.
     split: Tensor | None = None
+    # (E, N) float32, each ship's aggression dial this episode (LearnConfig.aggression_dial;
+    # draw_aggression), both teams' ships; None with the dial off.
+    aggression: Tensor | None = None
 
     def with_member(self, member: Tensor) -> CollectCarry:
         """The carry with the league environments' members `member` (L,)."""
@@ -251,6 +259,9 @@ class Rollout:
     lean.model.state_critic.state_critic_record for the state critic); None with both off.
     opponent_win_rate: (T, S) float32, the opponent-win-rate critic's input on that tick
     (seat_win_rates); None with the option off (ModelConfig.opponent_win_rate_critic).
+    aggression: (T, S, N) float32, each row's ship's aggression dial on that tick (the
+    advantages' scales, rewards.aggression_scales); None with the dial off
+    (LearnConfig.aggression_dial).
     bootstrap_value: (S, N, LEVELS) value after the last tick, zero outside `own` except on
     fallen ships' team-wide levels (returns.fallen_team_values).
     value_centres: (LEVELS, BINS) the critic's support the values were decoded with.
@@ -294,6 +305,7 @@ class Rollout:
     # A packed run's layout (lean.learn.packing.PackLayout): the seat axis is its packed rows.
     packing: object = None
     event_valid: Tensor | None = None
+    aggression: Tensor | None = None
 
     # The per-tick fields stacked from each tick's records (all but observation and hit_label).
     TICK_FIELDS = (
@@ -314,6 +326,7 @@ class Rollout:
         "deal_row",
         "privileged",
         "opponent_win_rate",
+        "aggression",
     )
 
 
@@ -512,6 +525,46 @@ def draw_team_sizes(config: LearnConfig, envs: int, generator, device=None) -> T
         fixed = torch.rand(envs, **random_keywords(generator, device)) < config.fixed_size_share
         sizes = torch.where(fixed[:, None], config.team_size_maximum, sizes)
     return sizes
+
+
+def draw_aggression(config: LearnConfig, team: Tensor, generator, draws: bool = True) -> Tensor:
+    """(P, N) float32, the aggression dial of every ship slot of P deals (LearnConfig
+    aggression_dial; `team` (P, N) long, the deals' teams): with probability
+    aggression_both_neutral_share a deal's ships all play at 1; otherwise each team's ships share
+    one draw (aggression_sampling "team") or each ship draws its own ("ship"), log-uniform in
+    [aggression_minimum, aggression_maximum]. Without `draws` (the BC stage) every dial is 1
+    and nothing is drawn."""
+    if not draws:
+        return torch.ones(team.shape, device=team.device)
+    deals, slots = team.shape
+    keywords = random_keywords(generator, team.device)
+    neutral = torch.rand(deals, **keywords) < config.aggression_both_neutral_share
+    low, high = math.log(config.aggression_minimum), math.log(config.aggression_maximum)
+    if config.aggression_sampling == "team":
+        drawn = (low + (high - low) * torch.rand(deals, 2, **keywords)).gather(1, team)
+    else:
+        drawn = low + (high - low) * torch.rand(deals, slots, **keywords)
+    return torch.where(neutral[:, None], 1.0, drawn.exp())
+
+
+def with_aggression(views: tuple[Obs, Obs], team: Tensor, aggression: Tensor) -> tuple[Obs, Obs]:
+    """Both teams' views with the aggression column (ModelConfig.aggression_input) appended to
+    Obs.ship: ln a of each of the view's own team's ships (`aggression` (E, N), `team` (E, N)
+    long, by slot), 0 on the other team's rows."""
+    log_aggression = aggression.log()
+    return tuple(
+        dataclasses.replace(
+            view,
+            ship=torch.cat(
+                [
+                    view.ship,
+                    torch.where(team == side, log_aggression, 0.0)[..., None].to(view.ship.dtype),
+                ],
+                -1,
+            ),
+        )
+        for side, view in enumerate(views)
+    )
 
 
 def own_slots(own: Tensor, rows: int) -> Tensor:
@@ -809,11 +862,13 @@ def start(
     generator,
     *,
     deals=None,
+    aggression_draws: bool = True,
 ):
     """Deal E environments and build the carry. Returns (state, CollectCarry). `deals` (a
     generator; default `generator`) draws the deals (team sizes, the game's reset, learner
-    team, personas, position offset), `generator` the league members. A packed run
-    (LearnConfig.packing) starts through lean.learn.packing.start: (PackedGames,
+    team, personas, position offset, and with LearnConfig.aggression_dial the ships' dials,
+    each 1 without `aggression_draws`: draw_aggression), `generator` the league members. A
+    packed run (LearnConfig.packing) starts through lean.learn.packing.start: (PackedGames,
     PackedCarry), `envs` its environment groups."""
     if config.packing != "off":
         from lean.learn import packing
@@ -850,6 +905,9 @@ def start(
         ledger=blank_ledger(envs, slots, device),
         deal_row=torch.arange(envs, device=device),
         split=torch.zeros_like(member) if lopsided else None,
+        aggression=draw_aggression(config, state.team, deals, aggression_draws)
+        if config.aggression_dial
+        else None,
     )
     return state, carry
 
@@ -863,10 +921,12 @@ def draw_next_episodes(
     slots: int,
     generator,
     device,
+    aggression_draws: bool = True,
 ) -> NextEpisodes:
     """E deals for the episodes that start during the next segment (NextEpisodes); with the
     lopsided league E more per rung past 0, each at the rung's sizes with the live side as its
-    learner team."""
+    learner team. With LearnConfig.aggression_dial each deal's ships' dials (draw_aggression,
+    all 1 without `aggression_draws`), drawn last."""
     sizes = draw_team_sizes(config, envs, generator, device)
     rungs = lopsided_rungs(config)
     blocks = max(1, len(rungs))
@@ -888,13 +948,18 @@ def draw_next_episodes(
     learner_team = torch.randint(0, 2, (envs,), **random_keywords(generator, device))
     if split_team is not None:
         learner_team = torch.cat([learner_team, split_team])
+    position_offset = draw_position_offset(policy.config, deals, generator, device)
+    aggression = None
+    if config.aggression_dial:
+        aggression = draw_aggression(config, state.team, generator, aggression_draws)
     return NextEpisodes(
         state=state,
         persona=persona,
         learner_team=learner_team,
-        position_offset=draw_position_offset(policy.config, deals, generator, device),
+        position_offset=position_offset,
         taken=torch.zeros((), dtype=torch.long, device=device),
         blocks=blocks,
+        aggression=aggression,
     )
 
 
@@ -942,6 +1007,7 @@ def redeal(opponent: Opponent, state, carry: CollectCarry, done: Tensor, generat
         next_episodes=dataclasses.replace(pool, taken=pool.taken + done.sum()),
         win_rate_table=carry.win_rate_table,
         split=split,
+        aggression=None if carry.aggression is None else take(pool.aggression, carry.aggression),
     )
     return state, carry
 
@@ -1102,11 +1168,17 @@ def act(
     policy.config.state_critic the seats' state_critic_record is built (as `privileged`) and
     the value is the state critic's; otherwise nothing of either runs. With
     policy.config.opponent_win_rate_critic each seat's win rate (seat_win_rates) is read from
-    carry.win_rate_table and the value includes its term."""
+    carry.win_rate_table and the value includes its term. With carry.aggression (the
+    aggression dial) every view carries each own ship's ln a (with_aggression), the league
+    networks' views too."""
     envs = state.exists.shape[0]
     self_play = envs - carry.member.shape[0]
     seat_environment, seat_team = seats(carry.learner_team, self_play)
     views = (game.observe(game_config, state, 0), game.observe(game_config, state, 1))
+    aggression = None
+    if carry.aggression is not None:
+        views = with_aggression(views, state.team, carry.aggression)
+        aggression = carry.aggression.index_select(0, seat_environment)
     observation = seat_view(views, seat_environment, seat_team)
     seat_offset = carry.position_offset.index_select(0, seat_environment)
     privileged = None
@@ -1149,6 +1221,7 @@ def act(
         teacher_row=seat_environment * 2 + seat_team,
         privileged=privileged,
         opponent_win_rate=opponent_win_rate,
+        aggression=aggression,
     )
 
 
@@ -1184,7 +1257,9 @@ def advance(
     next_state, step_out = game.tick(game_config, state, action, generator)
     done = step_out.done
     seat_done = done.index_select(0, seat_environment)
-    reward, ledger = reward_step(config, carry.ledger, tick_events(step_out, state), state.team)
+    reward, ledger = reward_step(
+        config, carry.ledger, tick_events(step_out, state), state.team, carry.aggression
+    )
     observed = observed_rows(observation)
     # The seen head's label: in a living enemy's sight after the step, as the step's perceive
     # tests it (the tracking circle for a ship its enemies held on the tick before, read from
@@ -1325,6 +1400,7 @@ def collect(
     segment: int = 0,
     teacher: bool = True,
     deals=None,
+    aggression_draws: bool = True,
 ) -> Rollout:
     """Step E environments for `ticks` ticks and record every seat the live policy plays.
 
@@ -1357,6 +1433,12 @@ def collect(
     do not move. Nothing is read back to the host in the loop. Compiled on a GPU with
     LearnConfig.collect_cuda_graphs, the segment's first tick runs as above and the rest replay
     it as one CUDA graph (lean.learn.tick_graph.TickGraph).
+
+    With LearnConfig.aggression_dial each ship plays its episode's dial (CollectCarry
+    .aggression; the views carry it, with_aggression) and each tick's rows' dials are kept
+    (Rollout.aggression); the segment's deals draw theirs (draw_aggression; all 1 without
+    `aggression_draws`, the BC stage). A carry without dials (a checkpoint from a run without
+    the dial) plays its current games at 1.
 
     A packed run (LearnConfig.packing; `state` and `carry` from its start) collects through
     lean.learn.packing.collect.
@@ -1410,12 +1492,17 @@ def collect(
             slots,
             generator if deals is None else deals,
             device,
+            aggression_draws,
         ),
         deal_row=torch.arange(envs, device=device),
         win_rate_table=(
             win_rate_table(opponent, device) if policy.config.opponent_win_rate_critic else None
         ),
     )
+    if not config.aggression_dial:
+        carry = dataclasses.replace(carry, aggression=None)
+    elif carry.aggression is None:
+        carry = dataclasses.replace(carry, aggression=torch.ones(state.exists.shape, device=device))
     if carry.split is None and opponent.league is not None and opponent.league.lopsided:
         # Games from a checkpoint without the lopsided league were dealt at rung 0.
         carry = dataclasses.replace(carry, split=torch.zeros_like(carry.member))
@@ -1477,6 +1564,8 @@ def collect(
             tick_records["privileged"] = decision.privileged
         if decision.opponent_win_rate is not None:
             tick_records["opponent_win_rate"] = decision.opponent_win_rate
+        if decision.aggression is not None:
+            tick_records["aggression"] = decision.aggression
         return (state, carry), (tick_records, hit_outcome, game_sum)
 
     graph = None

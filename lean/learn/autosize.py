@@ -440,7 +440,9 @@ def main() -> None:
     envs = arguments.envs or config.environments
     game_config = game.GameConfig(training_spawn=True)
     model_config = model.ModelConfig.for_arena(
-        game_config.arena_radius, value_level_names=config.level_names
+        game_config.arena_radius,
+        value_level_names=config.level_names,
+        aggression_input=config.aggression_dial,
     )
     layout = choose(
         config,
