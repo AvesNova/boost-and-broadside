@@ -138,6 +138,7 @@
  "model.privileged_hidden": "both",
  "model.privileged_stop_gradient": "both",
  "model.opponent_win_rate_critic": "rl",
+ "model.ship_attention_nearest": "both",
  "game.arena_radius": "both",
  "game.zone_shrink_speed": "both",
  "game.boundary_ramp_width": "both",

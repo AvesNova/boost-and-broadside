@@ -9,7 +9,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 - `Policy(ModelConfig())` (`policy.py`): `initial_carry`, `step(obs, carry, position_offset, reset)`
   (one tick, rollout) and `sequence(obs, carry, reset, ...)` (T ticks, the learner). One code
   path; `step` is T = 1. Inputs are `lean.contract`'s feature counts. Outputs are per ship:
-  42 policy logits, `value_levels` value levels x 63 bins (3: the learner's, lean.learn; 5 with
+  42 policy logits, `value_levels` value levels x 63 bins (5: the learner's, lean.learn; 7 with
   the objective levels); `sequence` returns a `Sequence` (NamedTuple)
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
   (3), the damage logits (31) and the seen logits (2).
@@ -40,7 +40,8 @@ Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 6
 width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
 keys and values only. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
 recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
-default `width`). **2,216,585 parameters** (2,215,305 at queue item 27, before the game
+default `width`). **2,248,967 parameters** with the five value levels (2,216,585 with three;
+2,215,305 at queue item 27, before the game
 token's 10 globals; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
 columns since); until queue item 25 2,301,906. The speed of the whole loop is in
@@ -121,7 +122,7 @@ projection, `blocks` pre-LayerNorm residual blocks of hidden `mlp_ratio` x `widt
 LayerNorm): one network per ship row on its ego-centric input (`lean/model/feedforward.py`:
 own row, nearest `slot_enemies` 4 enemies and `slot_friends` 3 friends, nearest `slot_fields` 5
 fields, the globals; 445 wide), no carry blocks, the same heads. The attention trunk's
-settings are not read. Parameters: FFN 2x256 792,649; SimBa 296 x 2 2,222,969. Paper notes:
+settings are not read. Parameters (five value levels): FFN 2x256 825,031; SimBa 296 x 2 2,255,351. Paper notes:
 `docs/rewrite/paper-experiments.md` section D; progress: `docs/rewrite/ffn-baseline-progress.md`.
 
 ## Next-state head
@@ -435,7 +436,8 @@ ModelConfig pickled before the fields existed reads them at their defaults).
 - **Diagnostics:** the representation taps' live mask (lean.learn.diagnostics) has the game
   row only when it is a trunk token.
 
-Parameters (`parameter_counts`; default 2,216,585):
+Parameters (`parameter_counts`; default 2,248,967 with five value levels; the table's counts
+with three, each 32,382 lower than with five):
 
 | game_token | globals_in_ships off | on |
 |---|---|---|
@@ -470,7 +472,7 @@ with other parameter names.
   `carry[:0]`) keep their code. `step` and `sequence` return an empty carry of the incoming
   one's other dimensions and never read the incoming one.
 - **Parameters:** a temporal sublayer 279,808, a spatial 295,232; six spatial sublayers
-  **2,247,433** (default 2,216,585; +30,848, +1.4%).
+  **2,279,815** (default 2,248,967 with five value levels; +30,848, +1.4%).
 
 Tests: `tests/test_no_temporal.py` (the default unchanged, a pickled config, parameter
 counts, the depth scale, shapes and the empty carry, no dependence on the incoming carry or

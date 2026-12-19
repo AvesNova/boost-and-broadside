@@ -51,13 +51,23 @@ FIELD_FEATURES = 2
 
 NO_PENDING = JOINT  # Obs.pending of a row whose pending action is not observed
 
-# The reward levels (v2's, in v2's order): one critic target per level, so the model's value
-# head has one output of BINS per level in training (ModelConfig.value_levels). The learner
-# owns the rewards, their supports and which levels train (level_names). Each ship's own
-# levels first (its damage and kills), then the team-wide ones (the objectives and the
-# outcome: one value for the whole team).
-LEVEL_NAMES = ("damage", "kill_death", "objective_progress", "objective", "outcome")
-OWN_LEVEL_NAMES = ("damage", "kill_death")
+# The reward levels: one critic target per level, so the model's value head has one output of
+# BINS per level in training (ModelConfig.value_levels). The learner owns the rewards, their
+# supports and which levels train (level_names). Each ship's own levels first (what it deals
+# and takes, its kills and deaths), then the team-wide ones (the objectives and the outcome: one
+# value for the whole team). The damage and kill levels come in halves: what a team gains
+# (damage_dealt, kill) and what it pays (damage_taken, death; their rewards are negative but for
+# refunds), so a team's gain on one half is the other team's payment on the other.
+LEVEL_NAMES = (
+    "damage_dealt",
+    "damage_taken",
+    "kill",
+    "death",
+    "objective_progress",
+    "objective",
+    "outcome",
+)
+OWN_LEVEL_NAMES = ("damage_dealt", "damage_taken", "kill", "death")
 # The objective levels: no mode pays them yet (zones later), so off by default
 # (LearnConfig.objective_levels).
 OBJECTIVE_LEVEL_NAMES = ("objective_progress", "objective")
@@ -66,7 +76,7 @@ SINGLE_CRITIC_LEVEL = "total"
 
 
 def level_names(objective_levels: bool) -> tuple[str, ...]:
-    """The levels that train, in LEVEL_NAMES order: all five, or without the objective
+    """The levels that train, in LEVEL_NAMES order: all seven, or without the objective
     levels. The own levels lead either way (OWN_LEVEL_NAMES), then the team-wide ones."""
     return tuple(
         name for name in LEVEL_NAMES if objective_levels or name not in OBJECTIVE_LEVEL_NAMES

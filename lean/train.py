@@ -248,8 +248,10 @@ SHOWN = (
 # The update's second line ("detail"): the critic, the policy's factors, the optimiser, the
 # training games and the time split (logging-22), each shown when present.
 DETAIL = (
-    "critic/explained_variance/damage",
-    "critic/explained_variance/kill_death",
+    "critic/explained_variance/damage_dealt",
+    "critic/explained_variance/damage_taken",
+    "critic/explained_variance/kill",
+    "critic/explained_variance/death",
     "critic/explained_variance/outcome",
     "critic/explained_variance/total",
     "critic/calibration_error/outcome",

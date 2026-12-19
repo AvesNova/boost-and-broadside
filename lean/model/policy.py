@@ -476,7 +476,7 @@ class ModelConfig:
     value_level_names: the critic's levels, `value_bins` each: the learner's levels that
     train (lean.learn.LearnConfig.level_names; a run sets them from its LearnConfig,
     lean.train; the names pick the value head's priors). The default is LearnConfig's default
-    (the objective levels off): 3.
+    (the objective levels off): 5.
     recurrence: the temporal sublayer's recurrent cell, "rg_lru" (Griffin's RG-LRU) or "gru"
     (lean.model.gru). recurrent_width: the recurrent branch's width (its projections,
     convolution, state and carry rows); None is `width` (state_width).

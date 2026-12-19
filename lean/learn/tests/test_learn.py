@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from lean import game, model, scripted
-from lean.contract import NO_PENDING, SHIP_FEATURES
+from lean.contract import NO_PENDING, OWN_LEVEL_NAMES, SHIP_FEATURES
 from lean.learn import (
     LearnConfig,
     Opponent,
@@ -112,7 +112,7 @@ def test_a_fallen_ship_keeps_the_outcome_at_the_discount(before_end):
 def test_fallen_team_values_fill_only_the_team_levels_of_fallen_rows(objective_levels):
     """Option C on the team-wide levels only (author 2026-11-28 ~13:30): a fallen row takes
     its living team-mates' mean on the outcome (and the objective levels when they train);
-    on damage and kill_death, each ship's own, its value stays 0; other rows unchanged."""
+    on the damage and kill halves, each ship's own, its value stays 0; other rows unchanged."""
     config = LearnConfig(objective_levels=objective_levels)
     names = config.level_names
     generator = torch.Generator().manual_seed(0)
@@ -124,19 +124,19 @@ def test_fallen_team_values_fill_only_the_team_levels_of_fallen_rows(objective_l
     assert torch.equal(filled[~fallen], value[~fallen])
     count = own.sum(-1, keepdim=True).clamp(min=1)[..., None]
     mean = (value.sum(-2, keepdim=True) / count).expand_as(value)
-    team = [config.level(name) for name in names if name not in ("damage", "kill_death")]
+    team = [config.level(name) for name in names if name not in OWN_LEVEL_NAMES]
     assert len(team) == (3 if objective_levels else 1)
     assert torch.allclose(filled[fallen][:, team], mean[fallen][:, team])
-    for name in ("damage", "kill_death"):
+    for name in OWN_LEVEL_NAMES:
         assert (filled[fallen][:, config.level(name)] == 0).all()
-    assert fallen.any() and (mean[fallen][:, config.level("damage")] != 0).any()
+    assert fallen.any() and (mean[fallen][:, config.level("damage_dealt")] != 0).any()
 
 
 def test_the_single_critic_fills_a_fallen_row_with_its_team_mates_mean_and_has_its_own_support():
     """LearnConfig.single_critic: the summed level is handled as team-wide (a fallen row takes
     its living team-mates' mean), and its support is +-single_critic_bound with its knee."""
     config = LearnConfig(single_critic=True)
-    assert config.own_levels == 0 and LearnConfig().own_levels == 2
+    assert config.own_levels == 0 and LearnConfig().own_levels == 4
     generator = torch.Generator().manual_seed(1)
     ticks, envs, slots = 5, 3, 4
     own = torch.rand(ticks, envs, slots, generator=generator) < 0.5

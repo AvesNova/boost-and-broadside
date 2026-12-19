@@ -105,18 +105,21 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
 - **Update:** 2,048 environments x 4 segments x 128 ticks (1,048,576 environment ticks), returns
   chained over the 512 ticks of each seat and bootstrapped only at the end, 4 epochs, 32
   minibatches, micro-batches of 8 views with gradient accumulation (speed only, per GPU), targets once per update.
-- **Levels** (author 2026-11-28 ~13:30): damage, kill_death and outcome train;
+- **Levels** (author 2026-12-19; damage, kill_death and outcome from 2026-11-28 ~13:30):
+  damage_dealt, damage_taken, kill, death and outcome train (section "Five reward levels");
   objective_progress and objective (no mode pays them yet) only with
   `LearnConfig.objective_levels` (off): no rewards, returns, supports, value bins, value loss
   or store columns for them, and the value loss averages over the levels that train. The
-  per-level settings keep all five levels (`LEVEL_NAMES` order; `LearnConfig.per_level` picks);
-  the model's critic has `ModelConfig.value_levels` levels, set by lean.train from the learner
-  (checkpoints from before 2026-11-28 have 5 and do not load with the default).
+  per-level settings keep all seven levels (`LEVEL_NAMES` order; `LearnConfig.per_level`
+  picks; a settings file with another count is refused); the model's critic has
+  `ModelConfig.value_levels` levels, set by lean.train from the learner (a checkpoint from
+  before 2026-12-19 has 3 and neither resumes nor forks on this layout; it still loads and
+  plays for evaluation, which builds the policy from the checkpoint's own config).
 - **Dead ships** (author 2026-11-28, option C on the team-wide levels): a fallen ship's value in
   the returns (its post-death ticks and the update's bootstrap) on the outcome (and the
   objective levels when on) is its living team-mates' mean value at that tick and level
   (`returns.fallen_team_values`, the store's `fallen` record), so the outcome reaches its
-  earlier ticks at gamma^k; on damage and kill_death, each ship's own, it is 0 (a team-mate's
+  earlier ticks at gamma^k; on the damage and kill halves, each ship's own, it is 0 (a team-mate's
   value there holds that team-mate's own future damage and kills). Its death penalty stays. Team-shared payments (boundary deaths,
   friendly-fire compensation, unattributed boundary healing) go to the living ships only.
 - **Seeds:** the explicit generator takes `--seed` + 1,000,003, torch's default generators
@@ -207,8 +210,10 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   question; lambda is the bias-variance lever (gamma lambda's horizon 33 ticks on every
   level). The levels keep separate value heads (the Hybrid Reward Architecture, van Seijen et
   al. 2017). docs/rewrite/sections/returns-28.md.
-- **Rewards:** v2's levels (the objective levels off by default). Weights: the outcome 10 a
-  win (the anchor); damage 2.74 per 100 points and kill_death 2.67 a kill, each priced at its
+- **Rewards:** v2's levels, damage and kill_death each split in two halves since 2026-12-19
+  (the objective levels off by default). Weights: the outcome 10 a
+  win (the anchor); damage 2.74 per 100 points (both halves) and kill_death 2.67 a kill (both
+  halves), each priced at its
   measured worth to the outcome (a logistic fit of the win on the material balance over the
   default scripted agent's 4v4 games, as the outcome's discounted value; queue item 28): under
   the one discount they are close to potential-based shaping of the outcome. One win = 3.7
@@ -1018,7 +1023,7 @@ included: delete them by hand once the averages are built and rated.
 ## Single critic (2026-12-16; off by default)
 
 `LearnConfig.single_critic` replaces the per-level critic (one categorical value head per
-rewarded level: damage, kill_death, outcome) with one value head on the summed reward. It
+rewarded level: the damage and kill halves, outcome) with one value head on the summed reward. It
 ablates the reward decomposition of van Seijen et al. 2017's Hybrid Reward Architecture
 (separate heads that share one discount, their advantages summed) against the usual single
 critic on the weighted sum of the same rewards. Each tick's reward is the sum of the rewarded
@@ -1052,6 +1057,57 @@ simpler ones) and in how its errors reach the advantage.
   (`critic/explained_variance/total`, `range_clamped_total`, `advantage_share_total` = 1).
   `lean.wandb_views` lays out the default levels' panels.
 - Turn it on for a fresh run: `--settings F` with `{"learn": {"single_critic": true}}`.
+
+## Five reward levels (author 2026-12-19)
+
+**Five levels.** v2's damage and kill_death levels are each split into the half a team gains
+and the half it pays, so the rewarded levels are damage_dealt, damage_taken, kill, death and
+outcome (`lean.contract.LEVEL_NAMES`, the objective levels between death and outcome when on),
+each with its own return, advantage and value head (`ModelConfig.value_levels` 5). Every term
+of the two old levels lands in exactly one half (`lean.learn.rewards` docstring):
+
+| Term (v2's event) | Half | Sign |
+|---|---|---|
+| damage applied to an enemy (by raw impact) | damage_dealt | + |
+| charge-back when that enemy recharges | damage_dealt | - |
+| the opposing team's friendly fire, paid to this team twice | damage_dealt | + |
+| the opposing team's boundary damage, paid to this team | damage_dealt | + |
+| its refunds: twice the recharge of friendly-fire damage, recharge of boundary damage | damage_dealt | - |
+| damage the ship takes (hits and the boundary) | damage_taken | - |
+| blame for damage the ship deals to a team-mate | damage_taken | - |
+| the ship's own recharge | damage_taken | + |
+| refund of the blame when the team-mate recharges | damage_taken | + |
+| a dead enemy's share held by the ship (half the final hits, half the outstanding damage) | kill | + |
+| the opposing team's boundary death, paid to this team | kill | + |
+| twice the share of a kill of an opposing ship by its team-mate, paid to this team | kill | + |
+| the ship's own death (combat or boundary) | death | -1 |
+| the share the ship holds of a dead team-mate (blame) | death | - |
+| win / loss on the last tick | outcome | +1 / -1 |
+
+The halves pair across the teams: summed over a team's ships, its damage_dealt is the other
+team's damage_taken with the sign flipped, and its kill the other team's death, every tick. The
+weights keep each parent's (damage_dealt and damage_taken 2.74 per 100 points, kill and death
+2.67, outcome 10), so the weighted sum of the halves is the old level's reward and the training
+is the old one but for the critic's decomposition (three value heads become five; the
+advantage is the same sum of per-level advantages). `test_rewards.py` checks the sum against
+the old levels on real game ticks and the zero sum per pair.
+
+Value supports of the halves: no measurement of the halves' returns exists; each half takes its
+parent's support (damage_dealt and damage_taken +-5.1 with the knee 0.067, kill and death +-10
+with the knee 0.82). The knee follows the event rule, which is the same for each half (one hit
+of 8 points, one kill or death); the range keeps the parent's because a half's return is
+one-signed but for refunds (dealt and kill mostly above 0, taken and death mostly below) and
+its magnitude is the parent's net plus the other half's, which within one ship's discounted
+future is of the parent's order (a ship rarely both deals and takes several kills' worth).
+A one-signed half uses the half of its 63 bins on its side; the symlog knee keeps their
+resolution where the mass is. The range monitoring (`range_clamped_<level>`,
+`range_bins_<level>`, the warnings) runs per half as it ran per level and tells whether the
+measured ends are passed; measure the halves' returns before the dial arms are compared on
+calibration (lean.train's CALIBRATED_TEAM_SIZE note).
+
+Tests: `tests/test_rewards.py` (every half by event; the pairs zero-sum with a ledger and with
+unequal teams; the halves' sum equals the old two levels on real ticks; the scales; the single
+critic's sum).
 
 ## Tests
 

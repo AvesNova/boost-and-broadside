@@ -1,23 +1,32 @@
-"""v2's reward levels as lean computes them (v2 src/bnb/learn/rewards.py at 4cfd1e86), and
-the value supports' range monitoring."""
+"""v2's reward levels as lean computes them (v2 src/bnb/learn/rewards.py at 4cfd1e86), split into
+the halves a team gains and pays, and the value supports' range monitoring."""
 
 import pytest
 import torch
 
 from lean import game, scripted
 from lean.contract import LEVEL_NAMES
-from lean.learn import LearnConfig, value_centres, value_knees
+from lean.learn import LearnConfig, rewards, value_centres, value_knees
 from lean.learn.returns import usage_counts, usage_flags, usage_metrics
-from lean.learn.rewards import TickEvents, blank_ledger, reward_step, tick_events
+from lean.learn.rewards import (
+    TickEvents,
+    blank_ledger,
+    enemy_team_share,
+    reward_step,
+    tick_events,
+)
 from lean.model import ModelConfig
 
 CONFIG = LearnConfig()
 LEVELS = len(CONFIG.level_names)  # the levels that train (the objective levels off)
 # Indices on the rewards' level axis.
-DAMAGE, KILL_DEATH, OUTCOME = (CONFIG.level(name) for name in ("damage", "kill_death", "outcome"))
+DEALT, TAKEN, KILL_LEVEL, DEATH, OUTCOME = (
+    CONFIG.level(name) for name in ("damage_dealt", "damage_taken", "kill", "death", "outcome")
+)
+PAIRS = ((DEALT, TAKEN), (KILL_LEVEL, DEATH))  # each gain with the payment it pairs with
 WEIGHT = dict(zip(LEVEL_NAMES, CONFIG.reward_weights, strict=True))
-KILL = WEIGHT["kill_death"]
-DAMAGE_POINT = WEIGHT["damage"] / CONFIG.damage_unit
+KILL = WEIGHT["kill"]
+DAMAGE_POINT = WEIGHT["damage_dealt"] / CONFIG.damage_unit
 # 2v2 in one environment: slots 0 and 1 are team 0, slots 2 and 3 team 1.
 TEAM = torch.tensor([[0, 0, 1, 1]])
 
@@ -103,8 +112,12 @@ def test_damage_and_kill_death_are_zero_sum_with_the_ledger_and_unequal_teams():
             living,
         )
         reward, ledger = reward_step(CONFIG, ledger, tick, team)
-        for level in (DAMAGE, KILL_DEATH):
-            assert reward[..., level].sum(-1).abs().max() < 1e-4
+        for gain, payment in PAIRS:
+            assert (reward[..., gain] + reward[..., payment]).sum(-1).abs().max() < 1e-4
+            for side in (0, 1):  # a team's gain is the other team's payment
+                gained = (reward[..., gain] * (team == side)).sum(-1)
+                paid = (reward[..., payment] * (team == 1 - side)).sum(-1)
+                assert (gained + paid).abs().max() < 1e-4
         assert (reward[:, 5] == 0).all()  # the benched slot is rewarded nothing
 
 
@@ -130,31 +143,36 @@ def test_a_kill_is_shared_by_the_final_hit_and_the_outstanding_damage():
     outstanding damage, so an earlier attacker gets an assist; the dead ship pays one death."""
     ledger = blank_ledger(1, 4)
     first, ledger = reward_step(CONFIG, ledger, events(raw={(0, 2): 40.0}, lost={2: 40.0}), TEAM)
-    assert torch.allclose(first[0, :, DAMAGE], torch.tensor([40.0, 0.0, -40.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(first[0, :, DEALT], torch.tensor([40.0, 0.0, 0.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(first[0, :, TAKEN], torch.tensor([0.0, 0.0, -40.0, 0.0]) * DAMAGE_POINT)
     assert ledger.ships[0, 0, 2] == 40.0
     # Ship 2's shield is empty: ship 1's hit kills it and takes no shield.
     kill, ledger = reward_step(CONFIG, ledger, events(raw={(1, 2): 30.0}, died=(2,)), TEAM)
-    assert torch.allclose(kill[0, :, KILL_DEATH], torch.tensor([0.5, 0.5, -1.0, 0.0]) * KILL)
+    assert torch.allclose(kill[0, :, KILL_LEVEL], torch.tensor([0.5, 0.5, 0.0, 0.0]) * KILL)
+    assert torch.allclose(kill[0, :, DEATH], torch.tensor([0.0, 0.0, -1.0, 0.0]) * KILL)
     assert (ledger.ships[0, :, 2] == 0).all()  # the dead ship's column is cleared
 
 
 def test_the_last_hit_takes_the_whole_kill_when_nothing_is_outstanding():
     ledger = blank_ledger(1, 4)
     kill, _ = reward_step(CONFIG, ledger, events(raw={(1, 2): 30.0}, died=(2,)), TEAM)
-    assert torch.allclose(kill[0, :, KILL_DEATH], torch.tensor([0.0, 1.0, -1.0, 0.0]) * KILL)
+    assert torch.allclose(kill[0, :, KILL_LEVEL], torch.tensor([0.0, 1.0, 0.0, 0.0]) * KILL)
+    assert torch.allclose(kill[0, :, DEATH], torch.tensor([0.0, 0.0, -1.0, 0.0]) * KILL)
 
 
 def test_an_ally_kill_blames_the_shooter_and_pays_the_other_team_twice():
     ledger = blank_ledger(1, 4)
     kill, _ = reward_step(CONFIG, ledger, events(raw={(0, 1): 30.0}, died=(1,)), TEAM)
-    # Ship 1 dies (-1), ship 0 is blamed (-1), the other team shares +2.
-    assert torch.allclose(kill[0, :, KILL_DEATH], torch.tensor([-1.0, -1.0, 1.0, 1.0]) * KILL)
+    # Ship 1 dies (-1), ship 0 is blamed (-1), both on death; the other team shares +2 (kill).
+    assert torch.allclose(kill[0, :, DEATH], torch.tensor([-1.0, -1.0, 0.0, 0.0]) * KILL)
+    assert torch.allclose(kill[0, :, KILL_LEVEL], torch.tensor([0.0, 0.0, 1.0, 1.0]) * KILL)
 
 
 def test_a_boundary_death_pays_the_other_team():
     ledger = blank_ledger(1, 4)
     death, _ = reward_step(CONFIG, ledger, events(boundary={2: 5.0}, died=(2,)), TEAM)
-    assert torch.allclose(death[0, :, KILL_DEATH], torch.tensor([0.5, 0.5, -1.0, 0.0]) * KILL)
+    assert torch.allclose(death[0, :, KILL_LEVEL], torch.tensor([0.5, 0.5, 0.0, 0.0]) * KILL)
+    assert torch.allclose(death[0, :, DEATH], torch.tensor([0.0, 0.0, -1.0, 0.0]) * KILL)
 
 
 def test_team_payments_go_to_the_living_only():
@@ -162,13 +180,13 @@ def test_team_payments_go_to_the_living_only():
     (correctness-review-2026-11-28 finding 6): ship 3 died earlier, so ship 2 takes all."""
     ledger = blank_ledger(1, 4)
     death, _ = reward_step(CONFIG, ledger, events(boundary={0: 5.0}, died=(0,), fallen=(3,)), TEAM)
-    assert torch.allclose(death[0, :, KILL_DEATH], torch.tensor([-1.0, 0.0, 1.0, 0.0]) * KILL)
+    assert torch.allclose(death[0, :, DEATH], torch.tensor([-1.0, 0.0, 0.0, 0.0]) * KILL)
+    assert torch.allclose(death[0, :, KILL_LEVEL], torch.tensor([0.0, 0.0, 1.0, 0.0]) * KILL)
     fire, _ = reward_step(
         CONFIG, ledger, events(raw={(0, 1): 10.0}, lost={1: 10.0}, fallen=(3,)), TEAM
     )
-    assert torch.allclose(
-        fire[0, :, DAMAGE], torch.tensor([-10.0, -10.0, 20.0, 0.0]) * DAMAGE_POINT
-    )
+    assert torch.allclose(fire[0, :, TAKEN], torch.tensor([-10.0, -10.0, 0.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(fire[0, :, DEALT], torch.tensor([0.0, 0.0, 20.0, 0.0]) * DAMAGE_POINT)
 
 
 def test_recharge_refunds_the_target_and_charges_back_the_attacker():
@@ -176,40 +194,40 @@ def test_recharge_refunds_the_target_and_charges_back_the_attacker():
     ledger = blank_ledger(1, 4)
     _, ledger = reward_step(CONFIG, ledger, events(raw={(0, 2): 50.0}, lost={2: 50.0}), TEAM)
     heal, ledger = reward_step(CONFIG, ledger, events(restored={2: 20.0}), TEAM)
-    assert torch.allclose(heal[0, :, DAMAGE], torch.tensor([-20.0, 0.0, 20.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(heal[0, :, DEALT], torch.tensor([-20.0, 0.0, 0.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(heal[0, :, TAKEN], torch.tensor([0.0, 0.0, 20.0, 0.0]) * DAMAGE_POINT)
     assert torch.isclose(ledger.ships[0, 0, 2], torch.tensor(30.0))
 
 
 def test_friendly_fire_blames_the_shooter_and_pays_the_other_team_twice():
     ledger = blank_ledger(1, 4)
     hit, _ = reward_step(CONFIG, ledger, events(raw={(0, 1): 20.0}, lost={1: 20.0}), TEAM)
-    assert torch.allclose(
-        hit[0, :, DAMAGE], torch.tensor([-20.0, -20.0, 20.0, 20.0]) * DAMAGE_POINT
-    )
+    assert torch.allclose(hit[0, :, TAKEN], torch.tensor([-20.0, -20.0, 0.0, 0.0]) * DAMAGE_POINT)
+    assert torch.allclose(hit[0, :, DEALT], torch.tensor([0.0, 0.0, 20.0, 20.0]) * DAMAGE_POINT)
 
 
 @pytest.mark.parametrize("objective_levels", [False, True])
 def test_the_objective_levels_exist_only_when_on_and_are_zero_in_elimination(objective_levels):
-    """LearnConfig.objective_levels: off (the default), the rewards have damage, kill_death
-    and the outcome; on, all five, the objective levels zero (no mode pays them yet); the
-    other levels the same either way."""
+    """LearnConfig.objective_levels: off (the default), the rewards have the damage and kill
+    halves and the outcome; on, all seven, the objective levels zero (no mode pays them yet);
+    the other levels the same either way."""
     config = LearnConfig(objective_levels=objective_levels)
     happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
     reward, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM)
     default, _ = reward_step(CONFIG, blank_ledger(1, 4), happened, TEAM)
-    assert reward.shape[-1] == (5 if objective_levels else 3) == len(config.level_names)
+    assert reward.shape[-1] == (7 if objective_levels else 5) == len(config.level_names)
     for name in ("objective_progress", "objective"):
         assert (name in config.level_names) == objective_levels
         if objective_levels:
             assert (reward[..., config.level(name)] == 0).all()
-    for name in ("damage", "kill_death", "outcome"):
+    for name in ("damage_dealt", "damage_taken", "kill", "death", "outcome"):
         assert (reward[..., config.level(name)] != 0).any()
         assert torch.equal(reward[..., config.level(name)], default[..., CONFIG.level(name)])
 
 
 def test_the_real_game_gives_zero_sum_levels():
     """Guards tick_events, the bridge from lean.game's StepOut: with the scripted agent on
-    both teams the damage and kill/death levels still cancel over the ships every tick."""
+    both teams each pair of halves still cancels over the ships every tick."""
     generator = torch.Generator().manual_seed(2)
     game_config = game.GameConfig()
     envs = 8
@@ -226,12 +244,12 @@ def test_the_real_game_gives_zero_sum_levels():
             game_config, state, action, game.draw_noise(game_config, envs, slots, generator, "cpu")
         )
         reward, ledger = reward_step(CONFIG, ledger, tick_events(step_out, state), state.team)
-        assert reward[..., DAMAGE].sum(-1).abs().max() < 1e-4
-        assert reward[..., KILL_DEATH].sum(-1).abs().max() < 1e-4
+        for gain, payment in PAIRS:
+            assert (reward[..., gain] + reward[..., payment]).sum(-1).abs().max() < 1e-4
         paid += reward.abs().sum((0, 1))
         fresh = game.deal(game_config, envs, slots, torch.full((envs, 2), 2), generator, "cpu")
         state = game.take_deal(next_state, step_out.done, fresh)
-    assert paid[DAMAGE] > 0  # the scripted agents fought
+    assert paid[DEALT] > 0 and paid[TAKEN] > 0  # the scripted agents fought
 
 
 def test_range_monitoring_flags_clamped_and_narrow_targets():
@@ -244,31 +262,32 @@ def test_range_monitoring_flags_clamped_and_narrow_targets():
     centres = value_centres(config, ModelConfig().value_bins)
     mask = torch.ones(8, 2, 3, dtype=torch.bool)
     reward = torch.zeros(8, 2, 3, len(level))
-    for name in ("damage", "kill_death", "outcome"):
+    for name in ("damage_dealt", "damage_taken", "kill", "death", "outcome"):
         reward[..., level[name]] = 1.0
     spread = torch.linspace(0.0, 1.0, 48).view(8, 2, 3)
     target = torch.zeros(8, 2, 3, len(level))
-    for name in ("damage", "kill_death"):  # spread over the support, inside it
+    for name in ("damage_dealt", "damage_taken", "kill", "death"):  # inside the support
         index = level[name]
         target[..., index] = low[index] + spread * (high[index] - low[index])
-    kill_death = level["kill_death"]
-    target[0, 0, 0, kill_death] = 10 * high[kill_death]  # one far outside: 1 in 48
+    kill = level["kill"]
+    target[0, 0, 0, kill] = 10 * high[kill]  # one far outside: 1 in 48
     target[..., level["outcome"]] = 0.01 * spread  # all in the middle bin or two
     target[..., level["objective"]] = 0.01 * spread  # narrow, but the level paid nothing
     paid = (reward != 0).flatten(0, -2).any(0)  # as the update reads it from the rollout
     counts = usage_counts(target, mask, centres, value_knees(config))
     usage = usage_metrics(usage_flags(counts, paid, config).tolist(), config.level_names)
-    assert usage["range_clamped_kill_death"] == pytest.approx(1 / 48)
-    assert usage["range_warning_clamped_kill_death"] == 1.0
-    assert usage["range_clamped_damage"] == 0.0 and usage["range_warning_clamped_damage"] == 0.0
-    assert usage["range_warning_narrow_damage"] == 0.0
+    assert usage["range_clamped_kill"] == pytest.approx(1 / 48)
+    assert usage["range_warning_clamped_kill"] == 1.0
+    assert usage["range_clamped_death"] == 0.0 and usage["range_warning_clamped_death"] == 0.0
+    assert usage["range_clamped_damage_dealt"] == 0.0
+    assert usage["range_warning_narrow_damage_dealt"] == 0.0
     assert usage["range_warning_narrow_outcome"] == 1.0
     assert usage["range_warning_narrow_objective"] == 0.0
 
 
 def test_the_single_critic_reward_is_the_weighted_sum_of_the_rewarded_levels():
     """LearnConfig.single_critic: one level ("total"), each tick's reward the sum of the
-    default run's weighted damage, kill_death and outcome rewards."""
+    default run's weighted damage and kill halves and outcome rewards."""
     config = LearnConfig(single_critic=True)
     assert config.level_names == ("total",) and config.reward_level_names == CONFIG.level_names
     happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
@@ -278,3 +297,89 @@ def test_the_single_critic_reward_is_the_weighted_sum_of_the_rewarded_levels():
     assert (default != 0).any(-1).all()  # every level paid something on some ship
     assert torch.allclose(reward[..., 0], default.sum(-1))
     assert torch.equal(ledger.ships, default_ledger.ships)
+
+
+# The damage and kill_death levels as one level each, before their split into halves (core at
+# eefff2b8): the reference the halves' weighted sum must reproduce. Built on the module's own
+# helpers; only the two levels' sums are written out here.
+def reference_levels(ledger, events, team):
+    """(damage in points, kill_death, the next ledger's ships) of one tick, v2's two levels."""
+    raw, present, living = events.raw, events.present, events.living
+    hit = rewards._column_total(raw)[..., 0, :]
+    total = hit + events.boundary
+    lost = torch.where(total > 0.0, events.shield_lost / torch.where(total > 0.0, total, 1.0), 0.0)
+    combat_applied, boundary_applied = hit * lost, events.boundary * lost
+    ships = ledger.ships + rewards._shares(raw) * combat_applied[..., None, :]
+    boundary_row = (ledger.boundary + boundary_applied)[..., None, :]
+    combat_death = events.died & (hit > 0.0)
+    boundary_death = events.died & ~combat_death
+    raw_share = rewards._shares(raw)
+    ledger_total = rewards._column_total(ships)
+    held = torch.where(ledger_total > 0.0, rewards._shares(ships, ledger_total), raw_share)
+    share = combat_death[..., None, :] * (0.5 * raw_share + 0.5 * held)
+    enemies = rewards._enemies(team)
+    ally_share = torch.where(enemies, 0.0, share)
+    kill = torch.where(enemies, share, 0.0).sum(-1)
+    unforced = enemy_team_share(boundary_death + 2.0 * ally_share.sum(-2), team, present, living)
+    death = (combat_death | boundary_death).to(share.dtype)
+    kill_death = kill - death - ally_share.sum(-1) + unforced
+    restored = events.shield_restored
+    deficit = (rewards._column_total(ships) + boundary_row)[..., 0, :]
+    attributed, unattributed, _ = rewards.attribute_recharge(ships, restored, deficit)
+    applied = rewards._shares(raw) * combat_applied[..., None, :]
+    ally_applied = torch.where(enemies, 0.0, applied).sum(-1)
+    ally_attributed = torch.where(enemies, 0.0, attributed).sum(-1)
+    enemy_attributed = torch.where(enemies, attributed, 0.0).sum(-1)
+    unforced = 2.0 * ally_applied + boundary_applied - unattributed - 2.0 * ally_attributed
+    damage = (
+        -(combat_applied + boundary_applied)
+        + torch.where(enemies, applied, 0.0).sum(-1)
+        - ally_applied
+        + restored
+        - enemy_attributed
+        + ally_attributed
+        + enemy_team_share(unforced, team, present, living)
+    )
+    return damage, kill_death
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_the_halves_sum_to_the_levels_they_split_on_real_game_ticks(size):
+    """Guards the split: on real game ticks (the scripted agent on both teams, finished games
+    re-dealt) the weighted halves sum to the weighted damage and
+    kill_death levels they replace (to float rounding), each pair at its parent's weight; the
+    per-tick weighted sum of every level equals the old one; with equal weights the whole
+    reward is zero-sum between the teams but for the outcome's, which is zero-sum too."""
+    generator = torch.Generator().manual_seed(size)
+    game_config = game.GameConfig()
+    envs = 4
+    sizes = torch.full((envs, 2), size)
+    state = game.reset(game_config, envs, sizes, generator, "cpu")
+    slots = state.exists.shape[1]
+    scripted_config = scripted.ScriptedConfig()
+    persona = scripted.personas(scripted_config, envs, slots, generator, "cpu", 0.5)
+    ledger = blank_ledger(envs, slots)
+    events_seen = torch.zeros(4)
+    for _ in range(1200):
+        uniforms = scripted.draw_uniforms(envs, slots, generator, "cpu")
+        action = scripted.act(scripted_config, state, None, persona, uniforms)
+        noise = game.draw_noise(game_config, envs, slots, generator, "cpu")
+        next_state, step_out = game.step(game_config, state, action, noise)
+        events = tick_events(step_out, state)
+        damage, kill_death = reference_levels(ledger, events, state.team)
+        reward, ledger = reward_step(CONFIG, ledger, events, state.team)
+        present = events.present
+        damage_weight = WEIGHT["damage_dealt"] / CONFIG.damage_unit
+        old_damage = torch.where(present, damage_weight * damage, 0.0)
+        old_kill_death = torch.where(present, WEIGHT["kill"] * kill_death, 0.0)
+        assert torch.allclose(reward[..., DEALT] + reward[..., TAKEN], old_damage, atol=1e-5)
+        assert torch.allclose(
+            reward[..., KILL_LEVEL] + reward[..., DEATH], old_kill_death, atol=1e-5
+        )
+        old_total = old_damage + old_kill_death + reward[..., OUTCOME]
+        assert torch.allclose(reward.sum(-1), old_total, atol=1e-5)
+        assert reward.sum((-1, -2)).abs().max() < 1e-4  # zero-sum over both teams
+        events_seen += (reward[..., :4] != 0).flatten(0, 1).any(0).float()
+        fresh = game.deal(game_config, envs, slots, sizes, generator, "cpu")
+        state = game.take_deal(next_state, step_out.done, fresh)
+    assert (events_seen > 0).all(), events_seen  # every half paid something

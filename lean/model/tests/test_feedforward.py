@@ -26,7 +26,7 @@ from lean.model.tests.test_model import index_obs, make_obs, step_all
 FFN = {"kind": "ffn", "width": 256, "blocks": 2}
 SIMBA = {"kind": "simba", "width": 296, "blocks": 2}
 KINDS = {"ffn": FFN, "simba": SIMBA}
-DEFAULT_PARAMETERS = 2_216_585
+DEFAULT_PARAMETERS = 2_248_967
 
 
 def make(settings, seed=0) -> Policy:
@@ -98,14 +98,14 @@ def test_the_default_model_is_unchanged():
 
 def test_parameter_counts():
     """Catches a baseline of another size than the paper states: the ego input 445 wide (own,
-    4 enemies, 3 friends, 5 fields, the globals); FFN 2x256 792,649 parameters (heads
+    4 enemies, 3 friends, 5 fields, the globals); FFN 2x256 825,031 parameters (heads
     included); SimBa 296 x 2 within 0.3% of the default model."""
     config = ModelConfig()
     assert (config.slot_enemies, config.slot_friends, config.slot_fields) == (4, 3, 5)
     assert slot_input_size(config) == 8 * SHIP_SLOT_FEATURES + 5 * 7 + 10 == 445
-    assert parameter_counts(ModelConfig(**FFN))["total"] == 792_649
+    assert parameter_counts(ModelConfig(**FFN))["total"] == 825_031
     simba = parameter_counts(ModelConfig(**SIMBA))["total"]
-    assert simba == 2_222_969
+    assert simba == 2_255_351
     assert abs(simba - DEFAULT_PARAMETERS) / DEFAULT_PARAMETERS < 0.003
 
 
