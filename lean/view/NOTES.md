@@ -102,7 +102,8 @@ Offscreen 1920x1080 on the laptop's 4070 (EGL), CPU game: a 4v4 match of about 1
 simulates in 4-5 s and renders and encodes in about 10 s more (scripted, before core's
 current game). Network self-play on the CPU (4 threads, with a BC job on the GPU and CPU
 load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B4DR13D 4v4,
-2,968 ticks, 76 s and 185 s.
+2,968 ticks, 76 s and 185 s; 16v16 about 3,200 ticks, 80-115 s and 150-220 s; B29CR29C 64v64,
+2,635 ticks, 167 s and 221 s. An MP4 is 15-60 MB (CRF 22).
 
 ## Open
 
