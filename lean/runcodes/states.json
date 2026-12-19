@@ -759,7 +759,14 @@
   "model.kind": "attention",
   "model.slot_enemies": 4,
   "model.slot_fields": 5,
-  "model.slot_friends": 3
+  "model.slot_friends": 3,
+  "learn.aggression_both_neutral_share": 0.25,
+  "learn.aggression_dial": false,
+  "learn.aggression_maximum": 2.0,
+  "learn.aggression_minimum": 0.5,
+  "learn.aggression_sampling": "team",
+  "model.aggression_input": false,
+  "model.ship_attention_nearest": null
  },
  "epochs": [
   {
