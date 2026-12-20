@@ -35,6 +35,27 @@ from lean.scripted.parameters import SAMPLED, box_point
 MINIMUM_ENVS = 2048
 
 
+def load_policy(agent: NetworkAgent, device) -> tuple:
+    """(the agent's lean.model.Policy in eval mode on `device`, its precision: the bf16
+    setting it was trained with); the checkpoint's model config, with the agent's
+    ship_attention_nearest when set, playing at the agent's aggression dial (ValueError for a
+    dial other than 1 on a network trained without the dial's input)."""
+    checkpoint = load_checkpoint(agent.checkpoint, device)
+    config = checkpoint["model_config"]
+    if agent.ship_attention_nearest is not None:
+        config = dataclasses.replace(config, ship_attention_nearest=agent.ship_attention_nearest)
+    policy = model.Policy(config).to(device)
+    policy.load_state_dict(policy_weights(checkpoint, agent.weights))
+    if agent.aggression != 1.0:
+        if not config.aggression_input:
+            raise ValueError(
+                f"{agent.checkpoint} was trained without the aggression dial: it plays "
+                f"only at aggression 1, not {agent.aggression}"
+            )
+        policy.log_aggression.fill_(math.log(agent.aggression))
+    return policy.eval(), checkpoint["learn_config"]["bf16"]
+
+
 def ship_bucket(ships: int) -> int:
     """The smallest power of two at least `ships`: a game of N ships shares a runner call
     with games of up to that many (padded to the call's largest)."""
@@ -77,27 +98,9 @@ class Evaluator:
         self.policies = {}
 
     def policy(self, agent: NetworkAgent) -> tuple:
-        """(the agent's lean.model.Policy, its precision: the bf16 setting it was trained with);
-        the checkpoint's model config, with the agent's ship_attention_nearest when set, playing
-        at the agent's aggression dial (ValueError for a dial other than 1 on a network trained
-        without the dial's input)."""
+        """The agent's (policy, precision) (load_policy), loaded once per evaluator."""
         if agent.id not in self.policies:
-            checkpoint = load_checkpoint(agent.checkpoint, self.device)
-            config = checkpoint["model_config"]
-            if agent.ship_attention_nearest is not None:
-                config = dataclasses.replace(
-                    config, ship_attention_nearest=agent.ship_attention_nearest
-                )
-            policy = model.Policy(config).to(self.device)
-            policy.load_state_dict(policy_weights(checkpoint, agent.weights))
-            if agent.aggression != 1.0:
-                if not config.aggression_input:
-                    raise ValueError(
-                        f"{agent.checkpoint} was trained without the aggression dial: it plays "
-                        f"only at aggression 1, not {agent.aggression}"
-                    )
-                policy.log_aggression.fill_(math.log(agent.aggression))
-            self.policies[agent.id] = (policy.eval(), checkpoint["learn_config"]["bf16"])
+            self.policies[agent.id] = load_policy(agent, self.device)
         return self.policies[agent.id]
 
     @staticmethod
