@@ -13,6 +13,7 @@ OLD_GAME = "bnb"
 RUNNING = (
     "lean.view.live",
     "lean.view.video",
+    "lean.view.replays",
     "lean.view.play.app",
     "lean.view.play.loop",
     "lean.view.play.game_process",
@@ -27,6 +28,7 @@ RUNNING = (
     "lean.view.play.interface.menus",
     "lean.view.play.interface.map_editor",
     "lean.view.play.interface.map_form",
+    "lean.view.play.interface.replay_list",
 )
 # The play shell's files of the features not ported yet: they import the old game.
 REFERENCE = (
@@ -35,7 +37,6 @@ REFERENCE = (
     "lean.view.play.sides",
     "lean.view.play.predictions",
     "lean.view.play.render.predictions",
-    "lean.view.play.replay",
     "lean.view.play.overlays",
     "lean.view.play.interface.overlays",
     "lean.view.play.benchmark",

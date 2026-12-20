@@ -151,6 +151,45 @@ class MatchSettings:
         return dataclasses.replace(core.GameConfig(), **self.game)
 
 
+SETTINGS_ENTRIES = ("ships_per_team", "seed", "agents", "game")
+
+
+def settings_to_json(settings: MatchSettings) -> dict:
+    """A match's settings as JSON holds them (a replay's file): the entries of
+    SETTINGS_ENTRIES, the tuples as lists (the team sizes, the agents, a lineup)."""
+    game = {
+        name: list(value) if isinstance(value, tuple) else value
+        for name, value in settings.game.items()
+    }
+    return {
+        "ships_per_team": list(settings.ships_per_team),
+        "seed": settings.seed,
+        "agents": list(settings.agents),
+        "game": game,
+    }
+
+
+def settings_from_json(data: dict) -> MatchSettings:
+    """The settings `settings_to_json` wrote; fails saying what is wrong with them (an
+    entry it does not know or lacks, a seed that is no whole number, and all that
+    MatchSettings refuses)."""
+    if not isinstance(data, dict):
+        raise ValueError(f"match settings {data!r}: the entries {SETTINGS_ENTRIES}")
+    unknown = sorted(set(data) - set(SETTINGS_ENTRIES))
+    missing = [name for name in SETTINGS_ENTRIES if name not in data]
+    if unknown or missing:
+        raise ValueError(
+            f"match settings with unknown entries {unknown} and without {missing}: "
+            f"they hold {SETTINGS_ENTRIES}"
+        )
+    sizes, seed, agents, game = (data[name] for name in SETTINGS_ENTRIES)
+    if type(seed) is not int:
+        raise ValueError(f"seed {seed!r}: a whole number")
+    if not isinstance(sizes, list) or not isinstance(agents, list) or not isinstance(game, dict):
+        raise ValueError(f"match settings {data!r}: two lists and the game's settings")
+    return MatchSettings(tuple(sizes), seed, tuple(agents), game)
+
+
 @dataclasses.dataclass
 class NetworkSide:
     """A team played by a network: the Network (weights and precision), its policy config,

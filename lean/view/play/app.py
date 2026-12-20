@@ -16,8 +16,12 @@ Flying a ship and changing a team's agent during a match are branches of the mat
 (`loop.MatchLoop.fly`, `play`): the match plays on from the tick on screen, so after a seek
 back they replace what was played after it.
 
+A saved match (`lean.view.replays`) plays in the same session: `open_replay` shows its frames
+on a `loop.ReplayLoop`, `save_replay` writes the frames of the match on screen, and with
+`--record` every live match is saved when the screen reaches its end and when it is left.
+
 Not ported yet, each saying so when asked for (lean/view/NOTES.md): the tuning panel, the
-prediction overlays, replays.
+prediction overlays.
 """
 
 import dataclasses
@@ -28,7 +32,7 @@ import moderngl
 import numpy as np
 from imgui_bundle import imgui
 
-from .. import marks
+from .. import marks, replays
 from ..maps import DEFAULT, Maps
 from ..match import SCRIPTED, MatchSettings, checked_agent
 from ..snapshot import sight_egg
@@ -39,7 +43,7 @@ from .interface.interface import Interface
 from .interface.kill_feed import FEED_SECONDS
 from .interface.style import load_fonts
 from .interface.text import TEAM_NAMES, ship_name
-from .loop import TIME_SCALES, MatchEvent, MatchLoop
+from .loop import TIME_SCALES, MatchEvent, MatchLoop, Playback, ReplayLoop
 from .map_panel import MapPanel
 from .png import write_png
 from .render.bullets import STYLES as BULLET_STYLES
@@ -91,6 +95,9 @@ class Options:
     height: int = 1080
     vsync: bool = True
     threads: int = 2  # torch's CPU threads in the game process
+    replay: pathlib.Path | None = None  # open this replay file instead of starting a match
+    replays: pathlib.Path | None = None  # the replays' directory (not given: the user's own)
+    record: bool = False  # save every live match there by itself (the oldest are pruned)
     # The look settings are the theme's (`themes.Theme`, saved with it). Left None, the
     # loaded theme's value stands; given, a flag overrides it for this session.
     true_size: bool | None = None  # draw the ships at their size in metres
@@ -181,10 +188,12 @@ class Session:
         self.feed: list[tuple[float, MatchEvent]] = []
         self.last_shot = np.full(1, -np.inf)
         self.elapsed = 0.0
-        self.loop: MatchLoop | None = None
+        self.loop: Playback | None = None
         self.settings: MatchSettings | None = None
+        self.replays = replays.Replays(options.replays)  # the saved replays
+        self.recorded = None  # the last frame of the loop on screen that --record has saved
         try:
-            if not self.start(options.settings(self.maps), pilot=options.fly):
+            if not self.begin():
                 raise ValueError(self.notice)
         except BaseException:
             imgui.destroy_context(self.imgui_context)
@@ -193,19 +202,38 @@ class Session:
 
     # Matches ----------------------------------------------------------------------------------
 
+    def begin(self) -> bool:
+        """What the options ask for first: their replay (`--replay`), or their match."""
+        options = self.options
+        if options.replay is not None:
+            return self.open_replay(options.replay)
+        return self.start(options.settings(self.maps), pilot=options.fly)
+
     def start(self, settings: MatchSettings, pilot: int | None = None) -> bool:
-        """Play this match in place of the current one: a new game process, map, trails and
-        feed, nothing selected, the arena fitted in the view (`pilot`: this ship flown from
-        the deal, followed and zoomed in on). Returns False, with a notice, when the match
-        does not start (the current one then plays on)."""
+        """Play this match in place of what is on screen: a new game process, shown as
+        `show` shows a loop (`pilot`: this ship flown from the deal, followed and zoomed in
+        on). Returns False, with a notice, when the match does not start (what is on screen
+        then plays on)."""
         try:
             loop = MatchLoop(settings, self.options.threads, pilot)
         except ValueError as error:
             self.say(str(error))
             return False
+        self.show(loop)
+        if pilot is not None:
+            self.follow(pilot)
+            self.camera.zoom_in_to(FLYING_ZOOM)
+        return True
+
+    def show(self, loop: Playback) -> None:
+        """Put a loop on screen in place of the current one (a live match or a replay): its
+        settings become the session's, with a new map, trails and feed, nothing selected and
+        the arena fitted in the view. The loop it replaces is recorded (`--record`) and
+        closed."""
         if self.loop is not None:
+            self.record(leaving=True)
             self.loop.close()
-        self.loop, self.settings = loop, settings
+        self.loop, self.settings, self.recorded = loop, loop.settings, None
         loop.on_tick = self._on_tick
         frame = loop.current
         ships = len(frame.ships.x)
@@ -218,10 +246,6 @@ class Session:
         self.renderer.set_map(frame, loop.index)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(loop.frames[0])
         self.camera.fit(frame.arena_radius)
-        if pilot is not None:
-            self.follow(pilot)
-            self.camera.zoom_in_to(FLYING_ZOOM)
-        return True
 
     def new_match(self, settings: MatchSettings) -> bool:
         """Start a match from a menu page or a panel; the menu closes when it starts."""
@@ -260,13 +284,72 @@ class Session:
         """The prediction overlays."""
         self.not_ported("Prediction overlays")
 
-    def open_replays(self) -> None:
-        """Watching a saved match."""
-        self.not_ported("Replays")
+    # Replays ----------------------------------------------------------------------------------
 
-    def save_replay(self) -> None:
-        """Saving the match as a replay."""
-        self.not_ported("Saving a replay")
+    def open_replays(self) -> None:
+        """The menu's Replays page: the saved matches, to open or delete."""
+        self.interface.menu.show("replays")
+
+    def open_replay(self, path: str | pathlib.Path) -> bool:
+        """Watch a saved match in place of what is on screen, from its start; the menu
+        closes. Its settings become the session's, so Restart, New map and New match leave
+        it for a live match of them. Returns False, with a notice, when the file does not
+        read (what is on screen then plays on)."""
+        try:
+            frames, settings, meta = replays.load(path)
+            loop = ReplayLoop(frames, settings, replays.started(meta))
+        except replays.ReplayError as error:
+            self.say(f"the replay does not open: {error}")
+            return False
+        self.show(loop)
+        self.interface.close_menu()
+        return True
+
+    def save_replay(self) -> pathlib.Path | None:
+        """Save the live match on screen as a replay: every frame received so far, which
+        may be ahead of the screen (the match plays on). Says where it went; returns the
+        file, or None with a notice when there is nothing to save or it cannot be written."""
+        loop = self.loop
+        if loop.replaying:
+            self.say("this is a saved replay already")
+            return None
+        loop.receive()
+        if len(loop.frames) < 2:
+            self.say("nothing has been played yet")
+            return None
+        try:
+            path = self.replays.save(loop.frames, loop.settings, loop.started)
+        except (OSError, ValueError) as error:
+            self.say(f"the replay was not saved: {error}")
+            return None
+        self.say(f"saved the replay {path}")
+        return path
+
+    def record(self, leaving: bool = False) -> pathlib.Path | None:
+        """With `--record`, save the live match on screen by itself: once the screen has
+        reached its end, and (`leaving`) when it is left for another or the session closes,
+        with all received by then. Not saved: a match of which no tick was shown, and one
+        whose frames are those of its last recording. Returns the file written, if any."""
+        loop = self.loop
+        if not self.options.record or loop.replaying or loop.ticks == 0:
+            return None
+        if not leaving and not (loop.finished and loop.position >= loop.replay.last):
+            return None
+        if len(loop.frames) < 2 or loop.frames[-1] is self.recorded:
+            return None
+        self.recorded = loop.frames[-1]
+        try:
+            return self.replays.save(loop.frames, loop.settings, loop.started, automatic=True)
+        except (OSError, ValueError) as error:
+            self.say(f"the match was not recorded: {error}")
+            return None
+
+    def watched_only(self, asked: str) -> bool:
+        """Whether a replay is on screen, which is watched and not played: then says that
+        `asked` needs a live match."""
+        if self.loop.replaying:
+            self.say(f"{asked}: a replay is only watched (the menu plays its match live)")
+        return self.loop.replaying
 
     # Flying a ship, and the sides ------------------------------------------------------------
 
@@ -276,7 +359,7 @@ class Session:
         played after the tick on screen is replaced. A dead ship is not taken, nor any at
         the match's last tick."""
         loop = self.loop
-        if loop.wanted[1] == ship:
+        if loop.wanted[1] == ship or self.watched_only("Taking control"):
             return
         frame = loop.frames[loop.position]
         ships = frame.ships
@@ -309,6 +392,8 @@ class Session:
         spec that does not load is refused by the game process a moment later (a notice,
         the match and the settings as they were). The next Restart plays the agents on
         screen."""
+        if self.watched_only("Changing a side"):
+            return False
         agents = list(self.loop.wanted[0])
         try:
             agents[team] = checked_agent(spec)
@@ -561,6 +646,7 @@ class Session:
         self.frame_rate.add(elapsed)
         loop = self.loop
         loop.advance(elapsed)
+        self.record()
         self._answers()
         if loop.failure is not None:  # said once
             self.say(f"the match stopped: {loop.failure}")
@@ -670,7 +756,9 @@ class Session:
         )
 
     def close(self) -> None:
-        """Stop the game process and release the session's ImGui context."""
+        """Record the match (`--record`), stop the game process and release the session's
+        ImGui context."""
+        self.record(leaving=True)
         self.loop.close()
         imgui.destroy_context(self.imgui_context)
 

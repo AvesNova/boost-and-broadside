@@ -1,14 +1,19 @@
-"""The match loop: one match played in a child process and shown from the frames it sends.
+"""The loops: a match shown from its frames, played in a child process or read from a replay.
 
-The game runs ahead of the screen in its own process (`game_process.produce`:
-lean.view.match.Match on the CPU). It sends the deal (the first frame and the fields' index
-grid), then the ticks in batches, so a frame never waits on the game. The window keeps every
-frame it has received and plays them back on the display's clock with a fixed timestep: each
-frame adds the elapsed time (times the playback speed) to an accumulator, the shown tick moves
-on while the accumulator holds a whole tick, and the frame draws at alpha = accumulator / tick
-between the last two shown ticks. Because the frames are kept, pause, single steps, the speeds,
-the scrubber and seeking work on a match while it is played. When the screen catches up with
-the game, it holds on the last tick received.
+`Playback` is what both share and all the screen needs: the frames kept, played back on the
+display's clock with a fixed timestep. Each frame adds the elapsed time (times the playback
+speed) to an accumulator, the shown tick moves on while the accumulator holds a whole tick,
+and the frame draws at alpha = accumulator / tick between the last two shown ticks. Because
+the frames are kept, pause, single steps, the speeds, the scrubber and seeking work on a
+match while it is played. It has no game process: more frames come only through `receive`.
+
+`MatchLoop` is the live match. The game runs ahead of the screen in its own process
+(`game_process.produce`: lean.view.match.Match on the CPU). It sends the deal (the first frame
+and the fields' index grid), then the ticks in batches, so a frame never waits on the game.
+When the screen catches up with the game, it holds on the last tick received.
+
+`ReplayLoop` is a saved match (`lean.view.replays`): the playback of its frames, whole from
+the start, with nothing behind it to branch.
 
 Changing who plays is a branch (`MatchLoop.fly`, `MatchLoop.play`): the window asks the game
 process to go back to the tick on screen and play on from there with other agents or a flown
@@ -29,11 +34,13 @@ markers.
 """
 
 import dataclasses
+import datetime
 import multiprocessing
 import queue
 
 import numpy as np
 
+from ..index_map import IndexGrid, build
 from ..match import MatchSettings, checked_agent
 from ..snapshot import Snapshot as Frame
 from ..snapshot import to_v2
@@ -83,63 +90,51 @@ def match_events(frame: Frame) -> list[MatchEvent]:
     return found
 
 
-class MatchLoop:
-    """One match, shown from the frames its game process sends.
+class Playback:
+    """A match shown from the frames kept of it, with no game process.
 
-    `settings` is the match as it plays now (a branch that changes a side changes its
-    `agents`). `frames` holds every frame received and `shown` the same ticks as the renderer
-    draws them; `index` is the fields' index grid (lean.view.index_map.IndexGrid), sent with
-    the deal. `position` is the tick on screen, `current` and `previous` the last two shown,
-    `replay` the timeline so far. `ticks` counts every tick shown (it only grows, so game time
-    never runs backwards over a seek); `restarted` (N,) collects the ships whose trails must
-    restart since the session last cleared it (every ship, after a seek). `kills` and `deaths`
-    count per ship up to the tick on screen. `on_tick`, when set, is called with each newly
-    shown tick's events. `finished`: the game process has sent the whole match; `failure`: why
-    it stopped early, if it did.
+    `settings` is the match as it plays now and `started` when it was dealt (UTC). `frames`
+    holds every frame kept and `shown` the same ticks as the renderer draws them; `index` is
+    the fields' index grid (lean.view.index_map.IndexGrid). `position` is the tick on screen,
+    `current` and `previous` the last two shown, `replay` the timeline so far. `ticks` counts
+    every tick shown (it only grows, so game time never runs backwards over a seek);
+    `restarted` (N,) collects the ships whose trails must restart since the session last
+    cleared it (every ship, after a seek). `kills` and `deaths` count per ship up to the tick
+    on screen. `on_tick`, when set, is called with each newly shown tick's events.
+    `finished`: no more frames will come; `failure`: why they stopped early, if they did.
 
-    `pilot` is the flown ship as the game process plays it (None: none) and `inputs` the
-    flight inputs held now (bool, in `flight.INPUTS` order; the interface fills them each
-    frame). `wanted` is the agents and the pilot last asked for, which become `settings.agents`
-    and `pilot` when the process answers; `awaiting` counts the branches not answered yet (the
-    screen holds meanwhile) and `answers` collects what the process said to each, ("branched",
-    tick) or ("refused", text), for the session to read and clear.
-
-    No saved match is played back yet: `replaying` is False.
+    What only a live match changes reads the same here, so the session and the interface
+    ask one kind of loop: `pilot` (the flown ship: None), `inputs` (the flight inputs held
+    now, which the interface fills each frame), `wanted` (the agents and the pilot asked
+    for), `awaiting` (the branches not answered yet: 0) and `answers` (what was said to them:
+    none). `replaying` says the match is a saved one.
     """
 
     replaying = False
 
-    def __init__(self, settings: MatchSettings, threads: int = 2, pilot: int | None = None) -> None:
-        """Start the game process (`threads` torch threads; `pilot`: a ship flown from the
-        deal) and wait for the deal. Fails with what the game process said when the match
-        cannot be dealt (an agent that does not load, a setting the game refuses, a pilot that
-        is no ship)."""
+    def __init__(
+        self,
+        settings: MatchSettings,
+        frames: list[Frame],
+        index: IndexGrid,
+        started: datetime.datetime | None = None,
+    ) -> None:
+        """Show `frames` (the deal's first, at least it) from the deal on."""
         self.settings = settings
-        self.tick_length = settings.game_config().tick_length
-        context = multiprocessing.get_context("spawn")
-        self.queue = context.Queue()
-        self.commands = context.Queue()
-        self.process = context.Process(
-            target=produce, args=(settings, threads, self.queue, self.commands, pilot), daemon=True
-        )
-        self.process.start()
+        self.started = datetime.datetime.now(datetime.UTC) if started is None else started
+        self.index = index
+        self.tick_length = frames[0].tick_length
         self.frames: list[Frame] = []
         self.shown: list[Snapshot] = []
         self.replay = Timeline()
         self.finished = False
         self.failure: str | None = None
-        kind, payload = self._message(block=True)
-        if kind != "deal":
-            self.close()
-            raise ValueError(f"the match did not start: {payload}")
-        frame, self.index = payload
-        self._keep([frame])
-        self.pilot = pilot
+        self._keep(frames)
+        self.pilot: int | None = None
         self.inputs = np.zeros(len(flight.INPUTS), bool)
-        self.wanted: tuple[tuple[str, str], int | None] = (settings.agents, pilot)
+        self.wanted: tuple[tuple[str, str], int | None] = (settings.agents, None)
         self.awaiting = 0
         self.answers: list[tuple[str, object]] = []
-        self.asked = -1  # the tick the pilot's last action was sent for
         self.owed = False  # a single step waits for its tick
         self.time_scale = 1.0
         self.paused = False
@@ -147,7 +142,7 @@ class MatchLoop:
         self.position = 0
         self.current = self.previous = self.shown[0]
         self.ticks = 0
-        ships = len(frame.ships.x)
+        ships = len(frames[0].ships.x)
         self.restarted = np.ones(ships, dtype=bool)
         self.kills = np.zeros(ships, np.int64)
         self.deaths = np.zeros(ships, np.int64)
@@ -158,24 +153,6 @@ class MatchLoop:
         """Each team's agent spec."""
         return self.settings.agents
 
-    # The game process -----------------------------------------------------------------------
-
-    def _message(self, block: bool):
-        """The next message from the game process. With nothing waiting: None (not `block`),
-        or wait for it (`block`); STOPPED once the process has ended without sending more."""
-        while True:
-            try:
-                return self.queue.get(block=block, timeout=POLL_SECONDS if block else None)
-            except queue.Empty:
-                if self.process.is_alive():
-                    if block:
-                        continue
-                    return None
-                try:  # what it sent just before it ended
-                    return self.queue.get(timeout=POLL_SECONDS)
-                except queue.Empty:
-                    return STOPPED
-
     def _keep(self, frames: list[Frame]) -> None:
         for frame in frames:
             self.frames.append(frame)
@@ -183,73 +160,14 @@ class MatchLoop:
             self.replay.events += match_events(frame)
         self.replay.last = len(self.frames) - 1
 
-    def _branched(self, tick: int, agents: tuple[str, str], pilot: int | None) -> None:
-        """The game process went back to `tick`: drop every frame after it, and take the
-        agents and the pilot it plays on with."""
-        del self.frames[tick + 1 :], self.shown[tick + 1 :]
-        self.replay.events = [event for event in self.replay.events if event.tick <= tick]
-        self.replay.last = tick
-        if self.position > tick:
-            self._show(tick)
-        self.settings = dataclasses.replace(self.settings, agents=tuple(agents))
-        self.pilot = pilot
-        self.finished, self.asked = False, -1
-
     def receive(self, block: bool = False) -> None:
-        """Take what the game process has sent; with `block`, wait for its next message
-        first. A finished match is read on only while a branch waits for its answer."""
-        while not self.finished or self.awaiting:
-            message = self._message(block)
-            if message is None:
-                return
-            kind, payload = message
-            if kind == "ticks":
-                self._keep(payload)
-            elif kind == "branched":
-                self.awaiting -= 1
-                self._branched(*payload)
-                self.answers.append((kind, payload[0]))
-            elif kind == "refused":
-                self.awaiting -= 1
-                self.answers.append((kind, payload[1]))
-            else:
-                self.finished = True
-                self.failure = payload if kind == "failed" else None
-                if kind == "failed":
-                    self.awaiting = 0  # the process is gone: nothing will answer
-            if not self.awaiting:
-                self.wanted = (self.settings.agents, self.pilot)
-            block = False
-
-    def _branch(self) -> None:
-        """Ask the game process to play on from the tick on screen as `wanted`. Everything
-        after that tick is replaced when the process answers (`receive`); the screen holds on
-        it until then."""
-        self.commands.put(("branch", self.position, *self.wanted))
-        self.awaiting += 1
-
-    def fly(self, ship: int | None) -> None:
-        """From the tick on screen, fly this ship (None: no ship, so the flown one returns to
-        its side's agent and the game runs ahead again). A branch: what was played after the
-        tick on screen is replaced."""
-        self.wanted = (self.wanted[0], ship)
-        self._branch()
-
-    def play(self, agents: tuple[str, str]) -> None:
-        """From the tick on screen, these agents play the two teams. A branch: what was
-        played after the tick on screen is replaced. A network side that joins starts from a
-        zero carry. Fails, with nothing asked, for a spec of the wrong form; a spec that does
-        not load is refused by the game process (`answers`) and the match stays as it was."""
-        self.wanted = (tuple(checked_agent(spec) for spec in agents), self.wanted[1])
-        self._branch()
+        """Take the frames that have come since the last call. None come here."""
 
     def close(self) -> None:
-        """Stop the game process."""
-        self.process.terminate()
-        self.process.join(timeout=1.0)
-        for channel in (self.queue, self.commands):
-            channel.cancel_join_thread()
-            channel.close()
+        """Let go of what feeds the loop. Nothing does here."""
+
+    def _starved(self) -> None:
+        """The screen needs a tick that has not come yet. Nothing can be done here."""
 
     # Time -------------------------------------------------------------------------------------
 
@@ -272,18 +190,16 @@ class MatchLoop:
 
     def step(self) -> bool:
         """Show the next tick, if it has arrived; returns whether it did. At the match's end
-        the loop pauses. While a branch waits for its answer nothing moves. With a ship flown
-        and no tick left to show, the pilot's action for the next one is sent (once per
-        tick)."""
+        the loop pauses. While a branch waits for its answer nothing moves. With no tick left
+        to show before the end, a live match is told (`_starved`)."""
         self.receive()
         if self.awaiting:
             return False
         if self.position >= self.replay.last:
             if self.finished:
                 self.paused = True
-            elif self.pilot is not None and self.asked != self.replay.last:
-                self.asked = self.replay.last
-                self.commands.put(("input", self.asked, flight.action(self.inputs)))
+            else:
+                self._starved()
             return False
         self.position += 1
         self.previous, self.current = self.current, self.shown[self.position]
@@ -359,3 +275,152 @@ class MatchLoop:
         """The next smaller time scale (the smallest stays)."""
         index = TIME_SCALES.index(self.time_scale)
         self.time_scale = TIME_SCALES[max(index - 1, 0)]
+
+
+class MatchLoop(Playback):
+    """One live match, shown from the frames its game process sends.
+
+    `settings` is the match as it plays now (a branch that changes a side changes its
+    `agents`); `index` comes with the deal. `finished`: the game process has sent the whole
+    match; `failure`: why it stopped early, if it did.
+
+    `pilot` is the flown ship as the game process plays it (None: none) and `inputs` the
+    flight inputs held now (bool, in `flight.INPUTS` order; the interface fills them each
+    frame). `wanted` is the agents and the pilot last asked for, which become `settings.agents`
+    and `pilot` when the process answers; `awaiting` counts the branches not answered yet (the
+    screen holds meanwhile) and `answers` collects what the process said to each, ("branched",
+    tick) or ("refused", text), for the session to read and clear.
+    """
+
+    def __init__(self, settings: MatchSettings, threads: int = 2, pilot: int | None = None) -> None:
+        """Start the game process (`threads` torch threads; `pilot`: a ship flown from the
+        deal) and wait for the deal. Fails with what the game process said when the match
+        cannot be dealt (an agent that does not load, a setting the game refuses, a pilot that
+        is no ship)."""
+        context = multiprocessing.get_context("spawn")
+        self.queue = context.Queue()
+        self.commands = context.Queue()
+        self.process = context.Process(
+            target=produce, args=(settings, threads, self.queue, self.commands, pilot), daemon=True
+        )
+        self.process.start()
+        kind, payload = self._message(block=True)
+        if kind != "deal":
+            self.close()
+            raise ValueError(f"the match did not start: {payload}")
+        frame, index = payload
+        super().__init__(settings, [frame], index)
+        self.pilot = pilot
+        self.wanted = (settings.agents, pilot)
+        self.asked = -1  # the tick the pilot's last action was sent for
+
+    # The game process -----------------------------------------------------------------------
+
+    def _message(self, block: bool):
+        """The next message from the game process. With nothing waiting: None (not `block`),
+        or wait for it (`block`); STOPPED once the process has ended without sending more."""
+        while True:
+            try:
+                return self.queue.get(block=block, timeout=POLL_SECONDS if block else None)
+            except queue.Empty:
+                if self.process.is_alive():
+                    if block:
+                        continue
+                    return None
+                try:  # what it sent just before it ended
+                    return self.queue.get(timeout=POLL_SECONDS)
+                except queue.Empty:
+                    return STOPPED
+
+    def _branched(self, tick: int, agents: tuple[str, str], pilot: int | None) -> None:
+        """The game process went back to `tick`: drop every frame after it, and take the
+        agents and the pilot it plays on with."""
+        del self.frames[tick + 1 :], self.shown[tick + 1 :]
+        self.replay.events = [event for event in self.replay.events if event.tick <= tick]
+        self.replay.last = tick
+        if self.position > tick:
+            self._show(tick)
+        self.settings = dataclasses.replace(self.settings, agents=tuple(agents))
+        self.pilot = pilot
+        self.finished, self.asked = False, -1
+
+    def receive(self, block: bool = False) -> None:
+        """Take what the game process has sent; with `block`, wait for its next message
+        first. A finished match is read on only while a branch waits for its answer."""
+        while not self.finished or self.awaiting:
+            message = self._message(block)
+            if message is None:
+                return
+            kind, payload = message
+            if kind == "ticks":
+                self._keep(payload)
+            elif kind == "branched":
+                self.awaiting -= 1
+                self._branched(*payload)
+                self.answers.append((kind, payload[0]))
+            elif kind == "refused":
+                self.awaiting -= 1
+                self.answers.append((kind, payload[1]))
+            else:
+                self.finished = True
+                self.failure = payload if kind == "failed" else None
+                if kind == "failed":
+                    self.awaiting = 0  # the process is gone: nothing will answer
+            if not self.awaiting:
+                self.wanted = (self.settings.agents, self.pilot)
+            block = False
+
+    def _branch(self) -> None:
+        """Ask the game process to play on from the tick on screen as `wanted`. Everything
+        after that tick is replaced when the process answers (`receive`); the screen holds on
+        it until then."""
+        self.commands.put(("branch", self.position, *self.wanted))
+        self.awaiting += 1
+
+    def fly(self, ship: int | None) -> None:
+        """From the tick on screen, fly this ship (None: no ship, so the flown one returns to
+        its side's agent and the game runs ahead again). A branch: what was played after the
+        tick on screen is replaced."""
+        self.wanted = (self.wanted[0], ship)
+        self._branch()
+
+    def play(self, agents: tuple[str, str]) -> None:
+        """From the tick on screen, these agents play the two teams. A branch: what was
+        played after the tick on screen is replaced. A network side that joins starts from a
+        zero carry. Fails, with nothing asked, for a spec of the wrong form; a spec that does
+        not load is refused by the game process (`answers`) and the match stays as it was."""
+        self.wanted = (tuple(checked_agent(spec) for spec in agents), self.wanted[1])
+        self._branch()
+
+    def close(self) -> None:
+        """Stop the game process."""
+        self.process.terminate()
+        self.process.join(timeout=1.0)
+        for channel in (self.queue, self.commands):
+            channel.cancel_join_thread()
+            channel.close()
+
+    def _starved(self) -> None:
+        """With a ship flown and no tick left to show, send the pilot's action for the next
+        one (once per tick): the game process plays one tick per input."""
+        if self.pilot is not None and self.asked != self.replay.last:
+            self.asked = self.replay.last
+            self.commands.put(("input", self.asked, flight.action(self.inputs)))
+
+
+class ReplayLoop(Playback):
+    """A saved match played back (`lean.view.replays.load` gives its frames and settings):
+    the whole match from the start, `finished` from the first frame. The fields' index grid
+    is built again from the first frame's fields. Nothing feeds it and nothing branches: no
+    ship is flown and no side changes (the session says so when asked)."""
+
+    replaying = True
+
+    def __init__(
+        self,
+        frames: list[Frame],
+        settings: MatchSettings,
+        started: datetime.datetime | None = None,
+    ) -> None:
+        super().__init__(settings, frames, build(frames[0].fields, frames[0].arena_radius), started)
+        self.finished = True

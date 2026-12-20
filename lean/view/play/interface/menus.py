@@ -1,13 +1,15 @@
 """The menu (from the top bar's menu button, or Escape), in the middle of the screen:
 
-- the main page (the pause menu, which pauses the match): resume, restart, new match, maps,
-  replays and tuning (not ported yet: each says so), settings, quit;
+- the main page (the pause menu, which pauses the match): resume, restart (in a replay:
+  play its match live), new match, maps, replays, save replay (a live match's frames so far;
+  not shown in a replay), tuning (not ported yet: it says so), settings, quit;
 - New match: its draft is a match description being edited (`Draft`, a
   `lean.view.match.MatchSettings` in the making): the map (the game's own and the saved ones,
   `lean.view.maps`; choosing one loads its ships per team and settings), ships per team, the
   field count, the spawn rule, fog and tracking, the lineup, the seed, and each team's agent
   (scripted, or a network by its `net:` spec); "Start";
 - Maps: make, edit, save, rename and delete maps (`map_editor`);
+- Replays: the saved matches, newest first, to open or delete (`replay_list`);
 - Settings: theme (and the theme editor), the dot grid, the distance contours, the
   look-ahead camera, the bullets' look (tracer or trail only, the head's size, the trail's
   widths and length), the frame-rate readout, interface scale, the key list.
@@ -25,6 +27,7 @@ from .agents import agent_control
 from .controls import button, switch, tooltip
 from .map_editor import MapEditor
 from .map_form import LABEL_WIDTH, MapForm, draw_fleets, draw_rows
+from .replay_list import ReplayList
 from .shortcuts import shortcut
 from .style import SCALES
 from .text import TEAM_NAMES
@@ -51,6 +54,7 @@ BULLET_SLIDERS = (
         "The trail's length: the bullet's last seconds of flight as the screen shows them",
     ),
 )
+REPLAY_RESTART = "Play this match live"  # Restart's label while a replay is on screen
 # The map settings the New match page shows (the Maps page has every one).
 NEW_MATCH_ROWS = ("field_count", "spawn", "fog", "fog_tracking", "lineup")
 
@@ -104,8 +108,8 @@ class Draft:
 
 class Menu:
     """The menu's state: whether it is open, its page, the New match draft and the map names
-    it offers (both made when the page opens), the Maps page's editor, the page's message,
-    and whether opening it paused the match (closing resumes it)."""
+    it offers (both made when the page opens), the Maps page's editor, the Replays page's
+    list, the page's message, and whether opening it paused the match (closing resumes it)."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -113,6 +117,7 @@ class Menu:
         self.draft: Draft | None = None
         self.map_names: list[str] = []
         self.editor = MapEditor(session)
+        self.replays = ReplayList(session)
         self.paused_by_menu = False
         self.message = ""
 
@@ -132,6 +137,8 @@ class Menu:
             self.map_names = session.maps.names()
         if page == "maps":
             self.editor.open()
+        if page == "replays":
+            self.replays.open()
         self.page, self.message = page, ""
 
     def close(self) -> None:
@@ -149,6 +156,12 @@ class Menu:
             self.message = str(error)
         else:
             self.message = ""
+
+    def save_replay(self) -> None:
+        """Save the match so far as a replay; where it went, or why not, is the page's
+        message."""
+        self.session.save_replay()
+        self.message = self.session.notice
 
     def start_match(self) -> bool:
         """Start the draft's match. A draft no match takes (a bad agent spec, a bad setting)
@@ -196,6 +209,7 @@ class Menu:
             "new match": self._new_match,
             "settings": self._settings,
             "maps": lambda interface: self.editor.draw(interface, self),
+            "replays": lambda interface: self.replays.draw(interface, self),
         }
         page = self.page
         pages[page](interface)
@@ -219,11 +233,16 @@ class Menu:
 
     def _main(self, interface: Interface) -> None:
         session, controls = self.session, interface.controls
+        live = not session.loop.replaying
         self._title("Paused" if self.paused_by_menu else "Menu")
         full = imgui.ImVec2(-1.0, 0.0)
-        entries = (
+        entries = [
             ("resume", "Resume", "Back to the match"),
-            ("restart", "Restart", "Start this match's settings again"),
+            (
+                "restart",
+                "Restart" if live else REPLAY_RESTART,
+                "Start this match's settings again",
+            ),
             ("new match", "New match", "Choose the map, the fleets and the agents"),
             ("maps", "Maps", "Make, edit, rename and delete your maps"),
             ("replays", "Replays", "Watch a saved match"),
@@ -231,12 +250,14 @@ class Menu:
             ("tune", "Tune the game", "Change the ships' handles and the rules as it plays"),
             ("settings", "Settings", "Theme, dot grid, contours, look ahead, interface scale"),
             ("quit", "Quit", "Close the window"),
-        )
+        ]
+        if not live:  # a replay is saved already
+            entries = [entry for entry in entries if entry[0] != "save replay"]
         actions = {
             "resume": self.close,
             "restart": session.restart,
             "replays": session.open_replays,
-            "save replay": session.save_replay,
+            "save replay": self.save_replay,
             "tune": session.toggle_tuning,
             "quit": session.quit,
         }

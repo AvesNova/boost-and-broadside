@@ -226,8 +226,6 @@ def test_the_features_not_ported_say_so(shell):
     for ask in (
         session.toggle_tuning,
         session.toggle_overlays,
-        session.open_replays,
-        session.save_replay,
     ):
         session.notice = ""
         ask()

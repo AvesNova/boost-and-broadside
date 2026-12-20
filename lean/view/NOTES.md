@@ -21,13 +21,14 @@ files below (`tests/test_imports.py` holds this in a fresh interpreter).
 |---|---|
 | `match.py` | `MatchSettings`, `map_game`, `checked_agent`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side; `pilot`, one ship flown; `moment` / `restore` / `change`, the match kept at a tick, played on from it, its agents and pilot changed), `record`. |
 | `maps.py` | `Map`, `DEFAULT` (the game's own), `Maps` (saved maps by name). |
+| `replays.py` | A match saved as its frames: `save`, `load`, `Replays` (the directory of saved replays). The format is in its docstring; Replays, below. |
 | `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. `to_v2(frame)` fills the renderer's snapshot (`play.snapshot`: no zones, no respawns; the shrinking boundary shown at 0 once past it). |
 | `index_map.py` | The one field texture builder: ln n on a grid from `lean.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
 | `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
 | `interface.py` | The video's HUD: top bar, kill feed, minimap card, collision labels, the result card. |
 | `video.py` | Offscreen MP4 + PNG stills: EGL context, `play.render.Renderer`, `marks`, `interface`, ffmpeg. |
 | `live.py` | The entry point of the live window: `play.app.Options`, `Session`, `play.window.Window`; `--offscreen DIR --frames N` renders the session's frames to PNG (a check without a display). |
-| `play/loop.py` | `MatchLoop`: the game runs in a child process ahead of the screen; the window keeps every frame and plays them back (pause, step, x1/4 to x8, scrubber, seek, kill markers). `fly(ship)` and `play(agents)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. |
+| `play/loop.py` | `Playback`: the frames kept and played back (pause, step, x1/4 to x8, scrubber, seek, kill markers), with no game process. `MatchLoop` is the live match on it: the game runs in a child process ahead of the screen. `fly(ship)` and `play(agents)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. `ReplayLoop` is a saved match on it: its frames, whole from the start. |
 | `play/game_process.py` | The game process: `Game` (the match with its bounded history of moments; `branch(tick, agents, pilot)`) and `produce` (the messages both ways, in its docstring). |
 | `play/flight.py` | The pilot's inputs as an action (`INPUTS`, `action`), and the names an action is written with (`stick_name`, `POWER_NAMES`). |
 | `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), `take_control`, `release`, `set_side`, views, themes, camera, selection, the notices of what is not ported. |
@@ -50,12 +51,18 @@ Commands (from the repository root, `PYTHONPATH=.`, `uv run --no-sync`):
         [--seed 0] [--fields 0] [--agent0 SPEC] [--agent1 SPEC] [--no-tracking]
         [--draw-vision] [--view team0] [--theme NAME] [--threads 2] [--fly SHIP]
         [--offscreen DIR --frames N]
+        [--replay FILE] [--replays DIR] [--record]
+    python -m lean.view.video --replay FILE --out DIR [--name STEM] [the drawing flags]
     python -m pytest lean/view -q
 
 `--map` is a map's name (`default`, the game's own, or a saved one); the other match flags go
 over the map: `--ships-per-team` (one number for both teams, or two), `--fields N` (the map's
 `field_count`; 0 plays without fields), `--no-tracking` (no tracking circle). `--fly SHIP`
-starts the match with that ship flown (its index, team 0's ships first).
+starts the match with that ship flown (its index, team 0's ships first). `--replay FILE`
+opens a saved match instead of starting one (also with `--offscreen`), `--replays DIR` is
+where replays are kept (the user's data directory when not given) and `--record` saves every
+live match there by itself (Replays, below). The video's `--replay FILE` draws a saved match
+instead of simulating one.
 
 A self-play video of a checkpoint's averaged weights at 16v16 (`--name B16CR35C` writes
 `B16CR35C-16v16-seed0.mp4` and its stills):
@@ -105,6 +112,10 @@ team's agent: scripted or a typed `net:` spec), the menu's Maps page (every map 
 Save, Rename, Delete, Play) and the Map / mode panel (New map, Restart match, Save map, every
 map setting; a change plays from the next match). Network sides play in the live window as
 in the video (`--agent0`, `--agent1`, or the New match page).
+
+Replays: a match saved from the menu or recorded by itself (`--record`), listed, opened and
+deleted on the menu's Replays page, played back in the same window, and drawn as a video
+(Replays, below).
 
 ## Flying a ship, and changing a side (branching)
 
@@ -156,6 +167,55 @@ network side and with a thinned history).
   the screen a frame or two. Not measured on the laptop, where a 4v4 match simulated in 4-5 s
   per 1,050 ticks (Numbers, below; about 5 ms a tick, before the game's current rules).
 
+## Replays
+
+A replay is the frames a match showed, saved (`replays.py`), not a way to simulate it again:
+a re-simulation goes stale with every change to the game or a model and needs the
+checkpoints, the frames need neither. The window already keeps every frame of a match, so
+saving is writing them out.
+
+- **The file**: one `NAME.npz` (`np.savez_compressed`, read without pickle; no class is
+  pickled, so a file does not depend on a module's path). One array per value of a frame,
+  keyed by its path in the frame's dataclasses (`ships.x` (T, N), `bullets.x` (T, N K),
+  `tick` (T,)); the paths come from walking `dataclasses.fields`, so a field added to a frame
+  is saved without a change to `replays.py`. A value equal on every frame is held once (the
+  fields, a ship's team, the arena's radius); the collision arrays, whose length differs from
+  tick to tick, are joined with an offsets array; a value that is None on some frames has a
+  mask. One `meta` entry (JSON) has the format number, the match's settings
+  (`match.settings_to_json`), the tick count and length, the start (UTC), the game's and the
+  inference's version numbers and source hashes, torch's version, and how each array is held.
+  The fields' index grid (27 MB) is not saved: it is built again from the first frame's
+  fields. Written as `NAME.npz.partial` and renamed when whole.
+- **Reading**: a frame field the file lacks takes its dataclass default and one without a
+  default is refused by name; an array no field takes is ignored; a newer format is refused.
+  A replay whose settings the game no longer takes (a map setting renamed) is refused too,
+  though its frames would still play: see Open.
+- **Where**: `platformdirs.user_data_dir("boost-and-broadside")/replays`, or `--replays DIR`.
+  A name is `<YYYYMMDD-HHMMSS>-<a>v<b>-<side0>-vs-<side1>-seed<k>` (the match's start in local
+  time; `-2`, `-3` when the same match is saved again).
+- **In the window**: the menu's **Save replay** writes every frame received so far (the game
+  runs ahead of the screen, so it may hold more than was shown) and says where; the menu's
+  **Replays** page lists the directory newest first with each replay's length and size, and
+  opens one (Open, or a double click) or deletes it (after a popup asks). A replay plays in
+  the same window on the same playback as a live match (`Session.show` puts either on
+  screen): pause, step, speeds, scrubber, markers, views, selection. The top bar says REPLAY
+  and has no New map or Restart; the menu's Restart reads "Play this match live". Restart,
+  New map and New match leave the replay for a live match of the replay's settings.
+- **Not in a replay**: taking control and changing a side. The old shell forked a live match
+  from the replay's tick there; a replay here has no game state to play on from, so both say
+  that a replay is only watched. Forking would mean saving the game's moments with the frames.
+- **`--record`** (off by default) saves every live match by itself: when the screen reaches
+  the match's end, and when the match is left (another match, a replay, quit) with what was
+  received by then. A match of which no tick was shown is not saved, nor one whose frames are
+  those of its last recording. Recordings are marked in their `meta` and pruned to the newest
+  50 (`replays.KEEP`); a replay saved by hand is never pruned.
+- **Numbers** (the sandbox, 2026-12-20): a whole scripted 4v4 match, 1,558 frames (52 s of
+  play, 8.9 MB of arrays), is a 2.4 MB file, saved in 0.22 s and read in 0.05 s; opening it
+  takes 0.3 to 0.5 s more for the index grid. The first 601 frames of a scripted 16v16:
+  13.2 MB of arrays, a 3.5 MB file, saved in 0.26 s; the first 201 of a 64v64: 17.5 MB,
+  4.6 MB, 0.34 s. At those rates a whole 64v64 match of 2,600 ticks would be about 230 MB of
+  arrays, a 60 MB file and 4 to 5 s to save (not measured).
+
 ## Not ported yet (each says so in the window when asked for)
 
 | Feature | Its reference in `play/` (unchanged, importing the old game, not imported) | What porting takes |
@@ -163,7 +223,6 @@ network side and with a thinned history).
 | Tuning panel ("Ships") | `tuning.py`, `tuning_panel.py` | It retunes the old game's rules and card live; the game's card is derived by `lean.game.tuning`: a new panel over its design inputs, or the web tool's. Large. |
 | The rest of the old sides | `sides.py` | Changing a side is ported (above). Still only there: an agent's sampling temperature (the old fleets card's slider), the list of the local runs' policies to pick from, the warning for an agent trained with another card or lineup, and the decision's inputs kept for the prediction overlays. Its scripted agents (the chaser, Imugi and its doctrines) and its CUDA graph are the old game's. |
 | Prediction overlays (all, including True bullet paths) | `overlays.py`, `predictions.py`, `render/predictions.py`, `interface/overlays.py` | They read the old game and Yemong's heads. The policy here has next-state logits (6 bins per ship), hit logits and value logits: next-state ghosts and the value card could be decoded by running the network for a side in the game process and sending its outputs with each frame; shot path, belief, density, enemy action and dead reckoning have no head. The renderer still takes a `predictions` argument for them. The selection card's readouts (the predicted action, the critic's values) went with the port: src/bnb/play/interface/inspector.py has them. |
-| Replays (save, open) | `replay.py` | The old replays re-simulate the old game; the window keeps every frame of a match in memory instead. Saving the frames would be small. The menu's Replays and Save replay say so. |
 | The frame-time benchmark | `benchmark.py` | It drives the old session's options. |
 | The old maps and modes | `maps.py` | Replaced by `lean.view.maps`; kept for its modes (team deathmatch, frontline) and fixed layouts, which the game does not have yet. |
 
@@ -188,5 +247,9 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 - Porting the features above; each port deletes its reference file (`interface/flying.py`
   is the ported HUD now; `sides.py` stays for what the table lists).
 - Flying: a gamepad map (none existed); whether the view should switch to the pilot's team.
+- Replays: forking a live match from a replay's tick (above); reading a replay whose settings
+  the game no longer takes (play its frames and say that Restart cannot); a save blocks the
+  window while it writes and stacks every frame in memory first (Numbers, under Replays: a
+  whole 64v64 match would hold the window for seconds).
 - Starting a match blocks the window until the game process has dealt it (about 3 s on a
   laptop: the child's imports), as before.

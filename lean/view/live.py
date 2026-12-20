@@ -2,12 +2,15 @@
 
 The entry point over the play shell (`lean.view.play`): `Options` describes the match and
 the look, `Window` opens the desktop window on a `Session`, and `--offscreen DIR --frames N`
-renders the session's frames to PNG files instead (a check without a display).
+renders the session's frames to PNG files instead (a check without a display). `--replay FILE`
+opens a saved match (`lean.view.replays`) instead of starting one, and `--record` saves every
+live match by itself.
 
     PYTHONPATH=. uv run --no-sync python -m lean.view.live [--map NAME]
         [--ships-per-team 4 | --ships-per-team 2 3] [--seed 0] [--fields 0]
         [--agent0 SPEC] [--agent1 SPEC] [--no-tracking] [--draw-vision]
         [--view team0] [--theme NAME] [--fly SHIP] [--offscreen DIR --frames N]
+        [--replay FILE] [--replays DIR] [--record]
 
 SPEC: scripted (default) or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES].
 SHIP: the index of a ship to fly from the deal (team 0's ships first).
@@ -32,7 +35,7 @@ def main(arguments: list[str] | None = None) -> None:
 
         started = time.perf_counter()
         window = Window(options)
-    except ValueError as error:  # an unknown map, a bad size or agent, a match that fails
+    except ValueError as error:  # an unknown map, a bad size or agent, a match or replay that fails
         raise SystemExit(str(error)) from error
     print(f"window open in {time.perf_counter() - started:.1f} s", flush=True)
     window.run()

@@ -7,6 +7,11 @@ OpenGL context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One fr
         --ships-per-team 4 --seeds 0 --out DIR [--no-fields] [--view spectator|0|1]
         [--agent0 SPEC] [--agent1 SPEC] [--name STEM] [--tracking on|off] [--draw-vision]
         [--theme NAME] [--stills T ...]
+    ... python -m lean.view.video --replay FILE --out DIR [--name STEM] [the drawing flags]
+
+`--replay FILE` draws a saved match (`lean.view.replays`) instead of simulating one: the team
+sizes, the seed, the agents and the map are the file's, and the flags that choose a match
+(--seeds, --ships-per-team, --agent0, --agent1, --no-fields, --tracking) are not read.
 
 SPEC: scripted (default) or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES], ema
 by default (lean.eval.store.network_agents); networks run on the CPU at batch 1.
@@ -28,7 +33,8 @@ import torch
 from imgui_bundle import imgui
 
 from . import marks as lean_marks
-from .index_map import IndexGrid
+from . import replays
+from .index_map import IndexGrid, build
 from .interface import Interface, Shown, start
 from .match import SCRIPTED, MatchSettings, record, side_name
 from .play import themes
@@ -268,6 +274,12 @@ def summary(frames: list[Snapshot]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
+    parser.add_argument(
+        "--replay",
+        type=Path,
+        default=None,
+        help="draw this saved match instead of simulating one (the match flags are not read)",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--ships-per-team", type=int, default=4)
     parser.add_argument("--no-fields", action="store_true")
@@ -304,7 +316,7 @@ def main() -> None:
     size = arguments.ships_per_team
     draw_vision = arguments.draw_vision
     agents = (arguments.agent0, arguments.agent1)
-    for seed in arguments.seeds:
+    for seed in arguments.seeds if arguments.replay is None else ():
         started = time.perf_counter()
         game = {"field_count": 0} if arguments.no_fields else {}
         if arguments.tracking == "off":
@@ -327,13 +339,43 @@ def main() -> None:
             f"{time.perf_counter() - started:.0f} s",
             flush=True,
         )
-        print("  " + summary(frames), flush=True)
-        for fraction in arguments.stills:
-            t = min(int(fraction * (len(frames) - 1)), len(frames) - 1)
-            save_png(video.frame(t, final=fraction >= 1.0), arguments.out / f"{stem}_t{t:04d}.png")
-        path = arguments.out / f"{stem}.mp4"
-        encode(video, path)
-        print(f"  wrote {path} in {time.perf_counter() - started:.0f} s", flush=True)
+        write(arguments, video, stem, started)
+    if arguments.replay is not None:
+        replay_video(arguments, view)
+
+
+def write(arguments: argparse.Namespace, video: VideoRenderer, stem: str, started: float) -> None:
+    """Print the match's summary and write its stills and its video as `stem` in --out."""
+    frames = video.frames
+    print("  " + summary(frames), flush=True)
+    for fraction in arguments.stills:
+        t = min(int(fraction * (len(frames) - 1)), len(frames) - 1)
+        save_png(video.frame(t, final=fraction >= 1.0), arguments.out / f"{stem}_t{t:04d}.png")
+    path = arguments.out / f"{stem}.mp4"
+    encode(video, path)
+    print(f"  wrote {path} in {time.perf_counter() - started:.0f} s", flush=True)
+
+
+def replay_video(arguments: argparse.Namespace, view: int) -> None:
+    """The video and the stills of a saved match (`--replay FILE`), named after the file
+    (or `--name`) and titled from the match's settings."""
+    started = time.perf_counter()
+    try:
+        frames, settings, _ = replays.load(arguments.replay)
+    except replays.ReplayError as error:
+        raise SystemExit(str(error)) from error
+    index = build(frames[0].fields, frames[0].arena_radius)
+    first, second = settings.ships_per_team
+    sides = " vs ".join(side_name(spec) for spec in settings.agents)
+    stem = arguments.name or arguments.replay.stem
+    title = f"{arguments.name or sides} {first}v{second}, seed {settings.seed}"
+    video = VideoRenderer(frames, index, view, arguments.theme, title, arguments.draw_vision)
+    print(
+        f"{arguments.replay.name}: {len(frames)} frames, read in "
+        f"{time.perf_counter() - started:.0f} s",
+        flush=True,
+    )
+    write(arguments, video, stem, started)
 
 
 if __name__ == "__main__":
