@@ -1,7 +1,7 @@
 [project]
 name = "bnb"
 version = "0.0.1"
-description = "Boost and Broadside v2: the game and its training stack"
+description = "Boost and Broadside: the game and its training stack"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14,<3.15"
@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Offline tools: `bnb ship-card` writes its charts with matplotlib.
+# Offline tools: the web tool, charts, ratings, screening and backups.
 tools = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -38,18 +38,15 @@ tools = [
     "hf-xet>=1.1",
 ]
 
-# The lean view (lean/view: offscreen replay videos and the live window in v2's look). Also
-# core dependencies today (v2's play shell); listed so the view's needs stay named when the
-# core sheds them. MP4s are encoded with the ffmpeg command line tool.
+# The view (lean/view: offscreen replay videos and the live window). Also core dependencies
+# today (uv.lock records them); listed so the view's needs stay named when the core sheds
+# them. MP4s are encoded with the ffmpeg command line tool.
 view = [
     "glfw>=2.11.0",
     "imgui-bundle>=1.93.0",
     "moderngl>=5.13.0",
     "pillow>=11.0",
 ]
-
-[project.scripts]
-bnb = "bnb.cli:main"
 
 [dependency-groups]
 dev = [
@@ -60,8 +57,8 @@ dev = [
     "pytest-xdist",
     "ruff",
 ]
-# The documentation site (mkdocs.yml); a default group, so `uv sync` installs it and the
-# strict build in tests/docs always runs.
+# The documentation tools. Temporary: there is no site to build until the docs step
+# (mkdocs.yml went with the old docs); the group stays because uv.lock records it.
 docs = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.8.0",
@@ -76,6 +73,12 @@ default-groups = ["dev", "docs"]
 requires = ["uv_build>=0.9,<1"]
 build-backend = "uv_build"
 
+# Temporary until lean/ is renamed to src/bnb: the package is lean/, at the repository root
+# (uv_build's default, src/bnb, no longer exists).
+[tool.uv.build-backend]
+module-name = "lean"
+module-root = ""
+
 [tool.uv.sources]
 torch = { index = "pytorch-cu132" }
 
@@ -86,27 +89,26 @@ explicit = true
 
 [tool.ruff]
 line-length = 100
-# Design-record scripts and the race tests are kept as written.
-extend-exclude = ["docs", "tests/reference"]
-
-[tool.ruff.format]
-# Formatted by the branch that owns them (the kernels and the store: fix/intermittent), so
-# this pass leaves their diffs alone.
-exclude = ["src/bnb/models/yemong/kernels/**", "src/bnb/runtime/store.py"]
+# Design-record scripts are kept as written.
+extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+# Temporary: lean/view/play's reference files still import the deleted bnb package, and
+# their import blocks are sorted with it as first-party. Remove with those files.
+[tool.ruff.lint.isort]
+known-first-party = ["bnb"]
 
 [tool.ruff.lint.per-file-ignores]
 # Design-record scripts under docs/ keep their long table and chart strings.
 "docs/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
-# The suite is lean's (v2's is `pytest tests`, until v2 goes). In parallel, a file's tests in
-# one process; the worker count and the fast tests' time limit are in lean/conftest.py.
+# The suite is lean's. In parallel, a file's tests in one process; the worker count and the
+# fast tests' time limit are in lean/conftest.py.
 testpaths = ["lean"]
 addopts = ["-n", "auto", "--dist", "loadfile"]
 markers = [
-    "gpu: needs a GPU (a CUDA device, or an OpenGL 3.3 context for the play shell)",
     "slow: trains, plays full games, compiles or vmaps a network, or takes more than a few seconds",
 ]

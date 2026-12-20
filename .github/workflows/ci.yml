@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  PYTHONPATH: ".:src"
+  PYTHONPATH: "."
   # One thread per test process: the runner's cores go to pytest's workers.
   OMP_NUM_THREADS: "1"
 

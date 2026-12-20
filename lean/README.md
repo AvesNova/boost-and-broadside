@@ -26,7 +26,7 @@ Where things are written down:
 
 ## Commands
 
-Run from the repository root, each with `uv run --no-sync` in front and `PYTHONPATH=.:src`.
+Run from the repository root, each with `uv run --no-sync` in front and `PYTHONPATH=.`.
 
     pytest -m "not slow" -q                         # the fast tests: about a minute on 4 cores, CPU
     pytest -m slow -q                               # training runs, full games, compiled code, the web tool
