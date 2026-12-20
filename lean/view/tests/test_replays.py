@@ -16,6 +16,7 @@ from lean.game import card, core
 from lean.view import replays
 from lean.view.index_map import build
 from lean.view.match import (
+    LATER_ENTRIES,
     SCRIPTED,
     SETTINGS_ENTRIES,
     Match,
@@ -411,7 +412,7 @@ def test_a_matchs_settings_come_back_from_json_with_a_map_setting_and_a_network_
 ):
     settings = a_match()
     data = settings_to_json(settings)
-    assert set(data) == set(SETTINGS_ENTRIES)
+    assert set(data) == set(SETTINGS_ENTRIES) | set(LATER_ENTRIES)
     assert settings_from_json(json.loads(json.dumps(data))) == settings
     assert settings_from_json(settings_to_json(MatchSettings())) == MatchSettings()
     path = replays.save(tmp_path / "match.npz", frames, settings)  # and through a file

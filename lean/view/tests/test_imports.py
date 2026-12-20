@@ -9,7 +9,8 @@ import sys
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 OLD_GAME = "bnb"
-# What runs: the two entry points, the session, the window, its pages and its panel.
+# What runs: the two entry points, the session, the window, its pages and its panels (the
+# Ships panel with the solver process's module and the saved designs' store).
 RUNNING = (
     "lean.view.live",
     "lean.view.video",
@@ -20,6 +21,10 @@ RUNNING = (
     "lean.view.play.flight",
     "lean.view.play.window",
     "lean.view.play.map_panel",
+    "lean.view.play.ships_panel",
+    "lean.view.play.interface.sliders",
+    "lean.tool.worker",
+    "lean.tool.saved",
     "lean.view.play.interface.interface",
     "lean.view.play.interface.agents",
     "lean.view.play.interface.fleets",
@@ -36,8 +41,6 @@ RUNNING = (
 )
 # The play shell's files of the features not ported yet: they import the old game.
 REFERENCE = (
-    "lean.view.play.tuning",
-    "lean.view.play.tuning_panel",
     "lean.view.play.sides",
     "lean.view.play.benchmark",
     "lean.view.play.maps",
@@ -68,6 +71,9 @@ def test_the_running_view_imports_no_old_game_and_no_reference_file():
     old = sorted(name for name in loaded if name == OLD_GAME or name.startswith(OLD_GAME + "."))
     assert old == []
     assert sorted(loaded & set(REFERENCE)) == []
+    # The window does not load the solver (a solve belongs to the solver process) nor the
+    # web tool's server.
+    assert sorted(loaded & {"lean.tool.design", "lean.tool.app", "fastapi"}) == []
 
 
 def test_every_reference_file_is_still_there():

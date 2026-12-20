@@ -16,6 +16,10 @@ its row with no change here:
 `HELP` adds a tooltip where the name alone does not say enough; a setting without one still
 shows. A form gives back the one match description: `game` (the settings that differ from the
 game's own), `map` and `match`.
+
+A map's ship card (`MatchSettings.card`) is no game setting and has no row: the form carries
+it as it came and `draw_card` shows it as one line with **Clear**; the Ships panel
+(`play.ships_panel`) edits it.
 """
 
 import dataclasses
@@ -26,8 +30,8 @@ from imgui_bundle import imgui
 from lean.game import core
 
 from ...maps import Map
-from ...match import MAP_SETTINGS, SCRIPTED, SPAWN_RULES, MatchSettings
-from .controls import switch, tooltip
+from ...match import MAP_SETTINGS, SCRIPTED, SPAWN_RULES, MatchSettings, tuned_values
+from .controls import button, switch, tooltip
 from .lineups import lineup_row
 from .text import TEAM_NAMES
 
@@ -89,10 +93,12 @@ ROWS = tuple(
 @dataclasses.dataclass
 class MapForm:
     """A map's fleets and settings as widgets hold them: `ships_per_team` (two sizes) and
-    `values`, every MAP_SETTINGS name to its value (a lineup as a list)."""
+    `values`, every MAP_SETTINGS name to its value (a lineup as a list); `card` is the map's
+    ship card as the description holds it, carried and not edited by a row."""
 
     ships_per_team: list[int]
     values: dict
+    card: dict = dataclasses.field(default_factory=dict)
 
     @classmethod
     def of(cls, source: Map | MatchSettings) -> MapForm:
@@ -102,7 +108,7 @@ class MapForm:
         for name, value in values.items():
             if isinstance(value, tuple):
                 values[name] = list(value)
-        return cls(list(source.ships_per_team), values)
+        return cls(list(source.ships_per_team), values, source.card)
 
     def game(self) -> dict:
         """The settings that differ from the game's own, as `MatchSettings.game` holds them."""
@@ -116,11 +122,13 @@ class MapForm:
 
     def map(self, name: str, place: str = "user") -> Map:
         """The form as a map of this name and place; fails saying what is wrong with it."""
-        return Map(name, tuple(self.ships_per_team), self.game(), place)
+        return Map(name, tuple(self.ships_per_team), self.game(), place, self.card)
 
     def match(self, seed: int = 0, agents: tuple[str, str] = (SCRIPTED, SCRIPTED)) -> MatchSettings:
         """A match on the form's map; fails saying what is wrong with it."""
-        return MatchSettings(tuple(self.ships_per_team), seed, tuple(agents), self.game())
+        return MatchSettings(
+            tuple(self.ships_per_team), seed, tuple(agents), self.game(), self.card
+        )
 
 
 def _label(text: str, help: str, width: float) -> None:
@@ -129,6 +137,30 @@ def _label(text: str, help: str, width: float) -> None:
     if help:
         tooltip(help)
     imgui.same_line(width)
+
+
+def card_line(tuned: dict) -> str:
+    """A ship card in one line: the game's own ships, or how many card values differ."""
+    count = tuned_values(tuned)
+    if not count:
+        return "Ships: the game's own"
+    return f"Ships: tuned, {count} value{'' if count == 1 else 's'} differ"
+
+
+def draw_card(interface: Interface, prefix: str, form: MapForm) -> bool:
+    """The form's ship card as one line, with **Clear** (the game's own ships again) when it
+    is tuned. Returns whether it was cleared. Recorded as `<prefix>/card/clear`."""
+    imgui.align_text_to_frame_padding()
+    imgui.text(card_line(form.card))
+    tooltip("The ships' tuning, saved with a map; the Ships panel (F2) edits it")
+    if not form.card:
+        return False
+    imgui.same_line()
+    help = "The game's own ships again"
+    if button(interface.controls, f"{prefix}/card/clear", f"Clear##{prefix} card", help):
+        form.card = {}
+        return True
+    return False
 
 
 def draw_fleets(interface: Interface, prefix: str, form: MapForm) -> bool:

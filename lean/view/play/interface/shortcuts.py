@@ -25,7 +25,7 @@ SHORTCUTS = (
     (imgui.Key.o, "O", "cycle_contours", "contours: off, fields, edge, both, all, zones"),
     (imgui.Key.t, "T", "cycle_theme", "next theme"),
     (imgui.Key.e, "E", "toggle_editor", "theme editor"),
-    (imgui.Key.f2, "F2", "toggle_tuning", "ship editing (not ported yet)"),
+    (imgui.Key.f2, "F2", "toggle_tuning", "ships: the design inputs, live or from the next match"),
     (imgui.Key.f3, "F3", "toggle_map_panel", "map and mode: the map's settings, new map, restart"),
     (imgui.Key.f4, "F4", "toggle_fps", "frame rate: frames per second and frame time"),
     (imgui.Key.left_arrow, "Left", "step_back", "one tick back, while paused"),

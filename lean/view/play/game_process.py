@@ -1,12 +1,19 @@
 """The game process of the live window: the match, played ahead of the screen, that can go
-back to any tick it has played and play on from there with other agents or a flown ship.
+back to any tick it has played and play on from there with other agents, another ship card
+or a flown ship.
 
 `Game` is the match with its history. It keeps a `lean.view.match.Moment` of the ticks it has
-played (the game state, the generator's state, each network side's carry and offset, the agents
-and the flown ship) and the action the pilot gave on each flown tick. `branch(tick, agents,
-pilot)` goes back to `tick`, puts these agents and this pilot in place and drops everything
-after it; a branch that changes nothing plays the same ticks again, which is the test that a
-moment holds all the match consumes.
+played (the game state, the generator's state, each network side's carry and offset, the
+description as of the tick and the flown ship) and the action the pilot gave on each flown
+tick. `branch(tick, settings, pilot)` goes back to `tick`, plays on from there as the
+description `settings` (its agents and its card may differ from the match's:
+`lean.view.match.BRANCHED`) with this pilot, and drops everything after the tick; a branch
+that changes nothing plays the same ticks again, which is the test that a moment holds all
+the match consumes.
+
+The ship card is this process's (`lean.view.match.place`): a tuned match's card is in place
+from its deal, a branch to another card swaps it between two ticks, and going back to a
+moment puts that moment's card back, so the ticks before a retune play again as they went.
 
 The history is bounded in bytes (`HISTORY_BYTES`). While it fits, every tick's moment is kept
 and a branch is immediate. Over the budget the moments are thinned to every 2nd, 4th, ... tick
@@ -14,18 +21,22 @@ and a branch is immediate. Over the budget the moments are thinned to every 2nd,
 plays the ticks between again, the same way they went (the pilot's actions from the record);
 that takes the time of up to `stride - 1` ticks before the branch answers, and the screen
 holds on the tick meanwhile. A branch's own tick always keeps its moment, since the agents
-change there: those moments are counted in the budget but never thinned, so many branches of
-a large match can hold more than the budget.
+or the card change there: those moments are counted in the budget but never thinned, so many
+branches of a large match can hold more than the budget.
 
 `produce` is the process: it deals the match and sends ("deal", (frame, index grid)), then
 plays ahead and sends ("ticks", frames) in batches of BATCH and ("end", None) at the match's
 end, and then waits for commands. It takes the window's commands between ticks:
 
-    ("branch", tick, agents, pilot)   go back to `tick` and play on with these agents and this
-                                      flown ship (None: none). Answer: ("branched", (tick,
-                                      agents, pilot)), then the new ticks; or ("refused",
-                                      (tick, text)) when an agent does not load or the tick or
-                                      the ship is not the match's, with nothing changed.
+    ("branch", tick, settings, pilot) go back to `tick` and play on as this description (a
+                                      MatchSettings: the match's with other agents, another
+                                      card, or neither) with this flown ship (None: none).
+                                      Answer: ("branched", (tick, settings, pilot)), then the
+                                      new ticks; or ("refused", (tick, text)) when an agent
+                                      does not load, the description differs in more than
+                                      its agents and its card, the game cannot fly the card,
+                                      or the tick or the ship is not the match's, with
+                                      nothing changed.
     ("input", tick, row)              the pilot's action [stick, power, fire] for the tick
                                       after `tick`. While a ship is flown the process does not
                                       play ahead: it plays one tick per input and sends it at
@@ -55,10 +66,11 @@ class Refused(ValueError):
 
 class Game:
     """A match and its history. `tick` is the last tick played, `done` whether the game is
-    over there, `pilot` the flown ship, `agents` each team's agent spec; `first` is the
-    deal's frame. `moments` holds the kept ticks' moments, `pinned` the ticks that always keep
-    theirs (the deal and every branch), `flown` the pilot's action by the tick it was given
-    on, `stride` the spacing of the kept ticks and `held` their bytes."""
+    over there, `pilot` the flown ship, `settings` the description as of that tick and
+    `agents` its agent specs; `first` is the deal's frame. `moments` holds the kept ticks'
+    moments, `pinned` the ticks that always keep theirs (the deal and every branch), `flown`
+    the pilot's action by the tick it was given on, `stride` the spacing of the kept ticks
+    and `held` their bytes."""
 
     def __init__(
         self, settings: MatchSettings, pilot: int | None = None, budget: int = HISTORY_BYTES
@@ -89,9 +101,18 @@ class Game:
         return self.match.pilot
 
     @property
+    def settings(self) -> MatchSettings:
+        """The description the match plays as, as of the last tick played."""
+        return self.match.settings
+
+    @property
     def agents(self) -> tuple[str, str]:
         """Each team's agent spec, as of the last tick played."""
         return self.match.settings.agents
+
+    def close(self) -> None:
+        """Let go of the process's ship card (`Match.close`); the game plays no more."""
+        self.match.close()
 
     @property
     def index(self):
@@ -132,28 +153,36 @@ class Game:
         self._keep()
         return frame
 
-    def branch(self, tick: int, agents: tuple[str, str], pilot: int | None) -> None:
-        """Go back to `tick` and play on from there with these agents and this flown ship:
-        every tick after it is dropped. A side whose agent is the one it had at `tick` keeps
-        its carry, so a branch that changes nothing plays the same match again. Fails, with
-        nothing changed (`Refused`), when the tick was not played, the ship is not the match's or
-        an agent does not load."""
+    def branch(self, tick: int, settings: MatchSettings, pilot: int | None) -> None:
+        """Go back to `tick` and play on from there as the description `settings` with this
+        flown ship: every tick after it is dropped. A side whose agent is the one it had at
+        `tick` keeps its carry and a card that is the one in place at `tick` stays, so a
+        branch that changes nothing plays the same match again. Fails, with nothing changed
+        (`Refused`), when the tick was not played, the ship is not the match's, an agent does
+        not load, the description differs in more than its agents and its card, or the game
+        cannot fly the card."""
         match = self.match
         if not 0 <= tick <= match.tick:
             raise Refused(f"tick {tick}: the match has played ticks 0 to {match.tick}")
         base = max(kept for kept in self.moments if kept <= tick)
         try:
-            loaded = match.load(tuple(agents), self.moments[base].agents)
+            match.checked_change(settings)
+            loaded = match.load(settings.agents, self.moments[base].settings.agents)
             match.checked_pilot(pilot)
         except Exception as error:  # whatever a checkpoint's loading raises
             raise Refused(f"{type(error).__name__}: {error}") from error
-        match.restore(self.moments[base])
-        for again in range(base, tick):  # the ticks between, as they went
-            match.advance(self.flown.get(again))
+        latest = match.moment()
+        try:
+            match.restore(self.moments[base])
+            for again in range(base, tick):  # the ticks between, as they went
+                match.advance(self.flown.get(again))
+            match.change(settings, loaded, pilot)
+        except Exception as error:  # a card the game does not build: back to where it was
+            match.restore(latest)
+            raise Refused(f"{type(error).__name__}: {error}") from error
         for kept in [kept for kept in self.moments if kept > tick]:
             self._drop(kept)
         self.flown = {given: row for given, row in self.flown.items() if given < tick}
-        match.change(tuple(agents), loaded, pilot)
         self._keep(pin=True)
 
 
@@ -202,14 +231,14 @@ def produce(settings: MatchSettings, threads: int, out, commands, pilot: int | N
                 if len(batch) == BATCH:
                     flush()
             elif command[0] == "branch":
-                _, tick, agents, flown = command
+                _, tick, wanted, flown = command
                 try:
-                    game.branch(tick, agents, flown)
+                    game.branch(tick, wanted, flown)
                 except Refused as error:  # said; the match plays on as it was
                     out.put(("refused", (tick, str(error))))
                     continue
                 batch, ended = [], False  # the frames not sent yet were all after `tick`
-                out.put(("branched", (tick, game.agents, game.pilot)))
+                out.put(("branched", (tick, game.settings, game.pilot)))
             elif command[0] == "input":
                 _, tick, row = command
                 if game.pilot is not None and tick == game.tick and not game.done:

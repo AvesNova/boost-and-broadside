@@ -1,5 +1,6 @@
 """The match loop on a real game process, without a window: branching, the hold until the
-process answers, a flown ship's one tick per input, a changed side and a refused one.
+process answers, a flown ship's one tick per input, a changed side and a refused one, and
+another ship card from the tick on screen.
 
 The file is slow: every loop spawns a process that imports torch."""
 
@@ -11,7 +12,7 @@ from lean.view.match import SCRIPTED
 from lean.view.play import flight
 from lean.view.play.loop import MatchLoop
 
-from .test_branching import BRANCH, FLOWN, SETTINGS, TICKS, held_action, same
+from .test_branching import BRANCH, FLOWN, SETTINGS, TICKS, held_action, retuned, same
 
 pytestmark = pytest.mark.slow
 
@@ -90,7 +91,7 @@ def test_a_flown_ship_gets_one_tick_per_input_and_release_runs_ahead_again(loop)
     loop.fly(FLOWN)
     received(loop, BRANCH)
     assert loop.pilot == FLOWN and loop.replay.last == BRANCH == loop.position
-    assert loop.wanted == (SETTINGS.agents, FLOWN)
+    assert loop.wanted == (SETTINGS, FLOWN)
     for name in ("left", "snap"):
         loop.inputs[flight.INPUT[name]] = True
     for tick in range(BRANCH, BRANCH + 6):
@@ -128,7 +129,7 @@ def test_a_spec_that_does_not_load_leaves_the_match_and_the_settings_unchanged(l
     frames = list(loop.frames)
     with pytest.raises(ValueError):  # the wrong form: nothing is asked
         loop.play(("net:", SCRIPTED))
-    assert loop.awaiting == 0 and loop.wanted == (SETTINGS.agents, None)
+    assert loop.awaiting == 0 and loop.wanted == (SETTINGS, None)
     loop.seek(BRANCH)
     loop.play((f"net:{tmp_path / 'missing.pt'}", SCRIPTED))
     assert loop.awaiting == 1
@@ -136,7 +137,7 @@ def test_a_spec_that_does_not_load_leaves_the_match_and_the_settings_unchanged(l
         loop.receive(block=True)
     (kind, said), *more = loop.answers
     assert kind == "refused" and "missing.pt" in said and not more
-    assert loop.settings == SETTINGS and loop.wanted == (SETTINGS.agents, None)
+    assert loop.settings == SETTINGS and loop.wanted == (SETTINGS, None)
     assert all(old is new for old, new in zip(frames, loop.frames)) and loop.failure is None
     assert loop.replay.last >= len(frames) - 1
     assert loop.step() and loop.position == BRANCH + 1  # the screen plays the match on
@@ -153,3 +154,41 @@ def test_a_match_dealt_with_a_pilot_waits_for_its_inputs():
         flown.close()
     with pytest.raises(ValueError):
         MatchLoop(SETTINGS, pilot=sum(SETTINGS.ships_per_team))
+
+
+def test_a_live_retune_flies_the_new_card_from_the_tick_on_screen(loop):
+    """Through the game process: the frames up to the tick stay the ones flown, the frames
+    after it fly the new card (the shields, full before, are half of the doubled maximum),
+    and the settings take the card when the process answers."""
+    received(loop, TICKS)
+    before = list(loop.frames[: TICKS + 1])
+    loop.seek(BRANCH)
+    tuned = retuned()
+    loop.retune(tuned.card)
+    assert loop.settings == SETTINGS and loop.awaiting == 1  # until the process answers
+    received(loop, TICKS)
+    assert loop.settings == tuned and loop.wanted == (tuned, None)
+    assert loop.answers == [("branched", BRANCH)]
+    assert all(old is new for old, new in zip(before, loop.frames[: BRANCH + 1]))
+    assert before[BRANCH + 1].ships.shield.max() == pytest.approx(1.0)
+    assert loop.frames[BRANCH + 1].ships.shield.max() == pytest.approx(0.5)
+    loop.seek(BRANCH - 5)  # and back before it, with the game's own card: as it went
+    loop.retune({})
+    received(loop, TICKS)
+    assert loop.settings == SETTINGS
+    assert all(same(*pair) for pair in zip(before, loop.frames[: TICKS + 1], strict=True))
+
+
+def test_a_card_the_game_cannot_fly_is_refused_and_the_match_plays_on(loop):
+    received(loop, TICKS)
+    frames = list(loop.frames)
+    with pytest.raises(ValueError):  # no description takes it: nothing is asked
+        loop.retune({"no-such-type": {}})
+    assert loop.awaiting == 0 and loop.wanted == (SETTINGS, None)
+    loop.seek(BRANCH)
+    loop.retune(retuned("max_lift_coefficient", -1.0).card)
+    while loop.awaiting:
+        loop.receive(block=True)
+    (kind, _), *more = loop.answers
+    assert kind == "refused" and not more and loop.settings == SETTINGS
+    assert all(old is new for old, new in zip(frames, loop.frames)) and loop.failure is None

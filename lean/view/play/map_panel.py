@@ -3,9 +3,10 @@
 From the top: **New map** (the same settings under the next seed, which redraws the fields
 and the spawns), **Restart match** (the same settings and seed) and **Save map** (the menu's
 Maps page, starting from this match); then the map form (`interface.map_form`): ships per
-team and a row per map setting. An edit changes the session's settings for the next match
-(`Session.settings`), so **New map** and **Restart match** are what show it; the match on
-screen plays on as it was dealt. Opens with F3 or the top bar's **Map / mode**.
+team, a row per map setting and the ship card's line. An edit changes the session's settings
+for the next match (`Session.settings`), so **New map** and **Restart match** are what show
+it; the match on screen plays on as it was dealt. Opens with F3 or the top bar's
+**Map / mode**.
 """
 
 import math
@@ -15,7 +16,7 @@ from imgui_bundle import imgui
 
 from .interface.controls import button
 from .interface.layout import MARGIN, TOP_BAR, Rect
-from .interface.map_form import MapForm, draw_fleets, draw_rows
+from .interface.map_form import MapForm, draw_card, draw_fleets, draw_rows
 
 if TYPE_CHECKING:
     from .interface.interface import Interface
@@ -84,6 +85,7 @@ class MapPanel:
             self._buttons(interface)
             changed = draw_fleets(interface, "map", form)
             changed |= draw_rows(interface, "map", form)
+            changed |= draw_card(interface, "map", form)
             if changed:
                 self.apply(session)
             if self.message:

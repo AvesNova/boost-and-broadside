@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from lean.game import tuning
 
-from . import design, session, units
+from . import design, saved, session, units
 
 PAGE = Path(__file__).with_name("index.html")
 # What an unsolvable design raises in the tuning's solve (no solution, no top speed on the grid,
@@ -62,7 +62,7 @@ def index():
     return FileResponse(PAGE, headers={"Cache-Control": "no-store"})
 
 
-SAVED = Path("/home/vizia/avesnova/boost-and-broadside/data/tool-presets")
+SAVED = saved.Saved()  # the saved designs (lean.tool.saved: data/tool-presets)
 
 
 class SavedPreset(BaseModel):
@@ -73,51 +73,45 @@ class SavedPreset(BaseModel):
     state: dict
 
 
-def _safe(name: str) -> str:
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name.strip()).strip(".")[:80]
-
-
 @app.get("/api/saved")
 def saved_list():
     """The saved presets (design.loaded_record: editable, or fixed ships from their stored rows);
     files it cannot read, or without a stored row, are skipped."""
-    SAVED.mkdir(parents=True, exist_ok=True)
-    saved = []
-    for path in sorted(SAVED.glob("*.json")):
+    listed = []
+    for record in SAVED.records():
         try:
-            record = design.loaded_record(json.loads(path.read_text()))
-        except OSError, ValueError, AttributeError:
+            loaded = design.loaded_record(record)
+        except ValueError, AttributeError:
             continue
-        if record is not None:
-            saved.append(record)
-    return dict(saved=saved)
+        if loaded is not None:
+            listed.append(loaded)
+    return dict(saved=listed)
 
 
 @app.post("/api/saved")
 def saved_save(request: SavedPreset):
     """Write the state, the table's version and the solved row to <name>.json (overwrites; the
     page confirms first)."""
-    name = _safe(request.name)
+    name = saved.safe_name(request.name)
     if not name:
         return JSONResponse({"error": "empty name"}, status_code=422)
-    SAVED.mkdir(parents=True, exist_ok=True)
     try:
         record = design.saved_record(
             name, request.state, datetime.datetime.now().isoformat(timespec="seconds")
         )
     except UNSOLVABLE as error:
         return JSONResponse({"error": str(error)}, status_code=422)
-    (SAVED / f"{name}.json").write_text(json.dumps(record, indent=2))
+    SAVED.save(name, record)
     return dict(name=name)
 
 
 @app.delete("/api/saved/{name}")
 def saved_delete(name: str):
-    path = SAVED / f"{_safe(name)}.json"
-    if not path.is_file():
+    try:
+        SAVED.delete(name)
+    except FileNotFoundError, ValueError:
         return JSONResponse({"error": "no such preset"}, status_code=404)
-    path.unlink()
-    return dict(deleted=_safe(name))
+    return dict(deleted=saved.safe_name(name))
 
 
 @app.get("/api/presets")

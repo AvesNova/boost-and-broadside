@@ -79,7 +79,7 @@ fi
 cat >"$WORK/env.sh" <<ENV
 # The lean core's environment on this node (written by lean/tool/node_setup.sh).
 export PATH="\$HOME/.local/bin:\$PATH"
-export PYTHONPATH="$REPO:$REPO/src"
+export PYTHONPATH="$REPO"
 export TORCHINDUCTOR_CACHE_DIR="$CACHE"
 export TRITON_CACHE_DIR="$CACHE/triton"
 export BNB_REPO="$REPO"

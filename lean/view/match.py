@@ -20,13 +20,20 @@ plays the same whether or not anyone reads them.
 One ship may be flown (`Match.pilot`): its side still decides for the whole team (a network
 side's carry moves on as ever) and the pilot's action then replaces that ship's row. A match
 can be kept at a tick and played on from there exactly as it went (`Match.moment`,
-`Match.restore`), and its agents and its pilot can change between ticks (`Match.change`): the
-live window's branching (lean.view.play.game_process).
+`Match.restore`), and its agents, its ship card and its pilot can change between ticks
+(`Match.change`): the live window's branching (lean.view.play.game_process).
+
+A match may tune the ships (`MatchSettings.card`: the card fields that differ from the game's
+own, by ship type). The ship card is the process's (lean.game.card.CARD), so a tuned match
+puts its card in place for as long as it plays (lean.game.tuning.flying) and `Match.close`
+puts the game's own back: one tuned match at a time in a process, and no other match beside
+it (`place`).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
 import pathlib
 from collections.abc import Iterator
 
@@ -36,7 +43,7 @@ from lean import game, scripted
 from lean.contract import State, split_joint
 from lean.eval.evaluator import load_policy
 from lean.eval.store import network_agents
-from lean.game import card, core
+from lean.game import card, core, tuning
 from lean.model import draw_position_offset
 
 from . import predictions
@@ -97,6 +104,119 @@ def map_game(game: dict) -> dict:
     return checked
 
 
+# The card fields no match changes: a bullet lives contract.BULLET_SLOTS ticks, the ring's slot
+# count, and the game refuses a card with another life (lean.game.core `_per_type`).
+FIXED_CARD_FIELDS = ("bullet_life",)
+SAME = 1e-9  # a card value this close to the game's own (relative) is the game's own
+
+
+def map_card(tuned: dict) -> dict:
+    """A match's ship card as the description holds it: {type name: {card field: value}}, the
+    types of card.TYPE_NAMES, the fields of card.CARD_FIELDS a match may change (not
+    FIXED_CARD_FIELDS), each value a finite float (a whole number stands for one). A type
+    that changes no field is left out. Fails naming the type, the field or the value."""
+    if not isinstance(tuned, dict):
+        raise ValueError(f"card {tuned!r}: card fields by ship type")
+    checked = {}
+    for name, fields in tuned.items():
+        if name not in card.TYPE_NAMES:
+            raise ValueError(f"card: {name!r} is not a ship type; one of {card.TYPE_NAMES}")
+        if not isinstance(fields, dict):
+            raise ValueError(f"card of {name}: {fields!r} is not card fields by name")
+        row = {}
+        for field, value in fields.items():
+            if field not in card.CARD_FIELDS:
+                raise ValueError(f"card of {name}: {field!r} is not a card field")
+            if field in FIXED_CARD_FIELDS:
+                raise ValueError(f"card of {name}: {field} is the game's own in every match")
+            if isinstance(value, int) and not isinstance(value, bool):
+                value = float(value)
+            if type(value) is not float or not math.isfinite(value):
+                raise ValueError(f"card of {name}: {field} {value!r} is not a finite number")
+            row[field] = value
+        if row:
+            checked[name] = row
+    return checked
+
+
+@dataclasses.dataclass
+class Placed:
+    """The tuned card in place in this process: the match it is of, the card (as a
+    description holds it), the lean.game.tuning.flying block that holds it and the game's own
+    rows by type, as they were before it. None of the four while the process's card is the
+    game's own."""
+
+    match: object = None
+    tuned: dict = dataclasses.field(default_factory=dict)
+    flying: object = None
+    own: dict | None = None
+
+
+PLACED = Placed()
+
+
+def own_row(name: str) -> dict:
+    """The game's own card row of ship type `name`, also while a match's tuned card is in
+    place in this process (lean.game.tuning.row_of reads the card in place)."""
+    if PLACED.own is not None:
+        return dict(PLACED.own[name])
+    return tuning.row_of(name)
+
+
+def card_differences(name: str, row: dict, own: dict | None = None) -> dict:
+    """The fields of a card row that differ from the game's own row of type `name` (`own`,
+    when the caller has it: `own_row` reads this process's card), as a description's card
+    holds them (`MatchSettings.card[name]`). A value within SAME of the game's is the game's:
+    a solved row comes back a rounding error away."""
+    own = own_row(name) if own is None else own
+    return {
+        field: float(row[field])
+        for field in card.CARD_FIELDS
+        if abs(row[field] - own[field]) > SAME * abs(own[field])
+    }
+
+
+def tuned_values(tuned: dict) -> int:
+    """How many card values a description's card changes, over every type."""
+    return sum(len(fields) for fields in tuned.values())
+
+
+def flown_row(tuned: dict) -> dict:
+    """The one card row a tuned card flies. lean.game.tuning.flying holds one ship type, so
+    this fails when the game has more than one."""
+    if len(card.TYPE_NAMES) != 1:
+        raise ValueError(
+            f"a tuned ship card plays one ship type and the game has {card.TYPE_NAMES} "
+            "(lean.game.tuning.flying holds one row): play the game's own card"
+        )
+    name = card.TYPE_NAMES[0]
+    return {**own_row(name), **tuned.get(name, {})}
+
+
+def place(match: object, tuned: dict) -> None:
+    """Make the process's ship card the game's own with `tuned`'s differences, for `match`
+    ({}: the game's own again). The card is the process's, so one match's at a time: fails
+    while another match's tuned card is in place, whatever `tuned` is, since that match
+    would play this one's card or this one that match's. Fails as `flown_row` does, with
+    the card in place as it was."""
+    if PLACED.match is not None and PLACED.match is not match:
+        raise RuntimeError(
+            "another match's tuned ship card is in place in this process (the card is "
+            "process-global): close that match first (Match.close)"
+        )
+    if tuned == PLACED.tuned:
+        return
+    row = flown_row(tuned) if tuned else None
+    if PLACED.flying is not None:
+        PLACED.flying.__exit__(None, None, None)
+        PLACED.match, PLACED.tuned, PLACED.flying, PLACED.own = None, {}, None, None
+    if row is not None:
+        own = {name: tuning.row_of(name) for name in card.TYPE_NAMES}
+        flying = tuning.flying(row)
+        flying.__enter__()
+        PLACED.match, PLACED.tuned, PLACED.flying, PLACED.own = match, tuned, flying, own
+
+
 def checked_agent(spec: str) -> str:
     """An agent spec as a match takes it: "scripted", or a `net:` spec that names a checkpoint
     and one weights kind (lean.eval.store.network_agents). Fails saying what is wrong with its
@@ -131,16 +251,20 @@ def side_name(spec: str) -> str:
 class MatchSettings:
     """One match, the one description every way of starting one fills (the videos, the live
     window, a saved map): ships per team, the map's game settings (`game`: the GameConfig
-    fields of MAP_SETTINGS that differ from the game's own), the seed, and each team's agent
-    (`agents`: "scripted" or a `net:` spec, team 0 first; `checked_agent`)."""
+    fields of MAP_SETTINGS that differ from the game's own), the seed, each team's agent
+    (`agents`: "scripted" or a `net:` spec, team 0 first; `checked_agent`) and the ships'
+    tuning (`card`: by ship type, the card fields that differ from the game's own row;
+    `map_card`)."""
 
     ships_per_team: tuple[int, int] = (4, 4)
     seed: int = 0
     agents: tuple[str, str] = (SCRIPTED, SCRIPTED)
     game: dict = dataclasses.field(default_factory=dict)
+    card: dict = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "game", map_game(self.game))
+        object.__setattr__(self, "card", map_card(self.card))
         object.__setattr__(self, "ships_per_team", tuple(self.ships_per_team))
         sizes = self.ships_per_team
         whole = all(type(size) is int for size in sizes)
@@ -156,13 +280,24 @@ class MatchSettings:
         """The core game (GameConfig()) with this match's map settings."""
         return dataclasses.replace(core.GameConfig(), **self.game)
 
+    def card_row(self, name: str) -> dict:
+        """The card row ship type `name` flies in this match: the game's own with this
+        match's differences."""
+        return {**own_row(name), **self.card.get(name, {})}
 
+
+# What a match can change between ticks (`Match.change`); the rest of a description is the
+# deal's.
+BRANCHED = ("agents", "card")
 SETTINGS_ENTRIES = ("ships_per_team", "seed", "agents", "game")
+# The entries added since, with what a file written before them means.
+LATER_ENTRIES = {"card": {}}
 
 
 def settings_to_json(settings: MatchSettings) -> dict:
     """A match's settings as JSON holds them (a replay's file): the entries of
-    SETTINGS_ENTRIES, the tuples as lists (the team sizes, the agents, a lineup)."""
+    SETTINGS_ENTRIES and LATER_ENTRIES, the tuples as lists (the team sizes, the agents, a
+    lineup)."""
     game = {
         name: list(value) if isinstance(value, tuple) else value
         for name, value in settings.game.items()
@@ -172,16 +307,17 @@ def settings_to_json(settings: MatchSettings) -> dict:
         "seed": settings.seed,
         "agents": list(settings.agents),
         "game": game,
+        "card": {name: dict(fields) for name, fields in settings.card.items()},
     }
 
 
 def settings_from_json(data: dict) -> MatchSettings:
     """The settings `settings_to_json` wrote; fails saying what is wrong with them (an
     entry it does not know or lacks, a seed that is no whole number, and all that
-    MatchSettings refuses)."""
+    MatchSettings refuses). An entry of LATER_ENTRIES the data lacks takes its value there."""
     if not isinstance(data, dict):
         raise ValueError(f"match settings {data!r}: the entries {SETTINGS_ENTRIES}")
-    unknown = sorted(set(data) - set(SETTINGS_ENTRIES))
+    unknown = sorted(set(data) - set(SETTINGS_ENTRIES) - set(LATER_ENTRIES))
     missing = [name for name in SETTINGS_ENTRIES if name not in data]
     if unknown or missing:
         raise ValueError(
@@ -193,7 +329,8 @@ def settings_from_json(data: dict) -> MatchSettings:
         raise ValueError(f"seed {seed!r}: a whole number")
     if not isinstance(sizes, list) or not isinstance(agents, list) or not isinstance(game, dict):
         raise ValueError(f"match settings {data!r}: two lists and the game's settings")
-    return MatchSettings(tuple(sizes), seed, tuple(agents), game)
+    later = {name: data.get(name, value) for name, value in LATER_ENTRIES.items()}
+    return MatchSettings(tuple(sizes), seed, tuple(agents), game, **later)
 
 
 @dataclasses.dataclass
@@ -232,26 +369,21 @@ def seated(loaded: tuple, slots: int, generator: torch.Generator) -> NetworkSide
     )
 
 
-def network_side(spec: str, slots: int, generator: torch.Generator) -> NetworkSide:
-    """The network side of one `net:` spec on the CPU, with a zero carry for `slots` ships and
-    a position offset drawn from `generator`."""
-    return seated(load_side(spec), slots, generator)
-
-
 NEUTRAL = (0, 0, 0)  # an action row [stick, power, fire] that flies straight, coasting, no shot
 
 
 @dataclasses.dataclass(frozen=True)
 class Moment:
     """A match at one tick, with all it takes to play on from there exactly as it went: the
-    game state, the generator's state, each team's agent spec and its network side (the
-    weights, the carry and the offset as of this tick; None for a scripted side), the flown
-    ship and whether the game is over. The tensors are the match's own, never changed in
-    place (every tick makes new ones), so keeping a moment copies only the generator's state."""
+    game state (its ship constants with it), the generator's state, the description as of
+    this tick (its agents and its card: `BRANCHED`), each team's network side (the weights,
+    the carry and the offset as of this tick; None for a scripted side), the flown ship and
+    whether the game is over. The tensors are the match's own, never changed in place (every
+    tick makes new ones), so keeping a moment copies only the generator's state."""
 
     state: object
     generator: torch.Tensor
-    agents: tuple[str, str]
+    settings: MatchSettings
     sides: tuple[NetworkSide | None, ...]
     pilot: int | None
     done: bool
@@ -274,7 +406,10 @@ class Match:
     fields. `pilot` is the flown ship (its index among the ships, team 0 first; None: every
     ship is its side's); `done` says the game is over; `tick` counts the ticks played.
     `decided` holds each network side's outputs of the last tick decided (None for a
-    scripted side and before the first), which the tick's frame carries."""
+    scripted side and before the first), which the tick's frame carries.
+
+    A match whose description tunes the ships holds the process's ship card from its deal
+    until `close` (`place`); `settings` is the description as the match plays it now."""
 
     def __init__(self, settings: MatchSettings, pilot: int | None = None) -> None:
         self.settings = settings
@@ -282,20 +417,34 @@ class Match:
         self.generator = torch.Generator().manual_seed(settings.seed)
         sizes = settings.ships_per_team
         self.slots = sum(sizes)
-        self.state = game.deal(
-            self.config, 1, self.slots, torch.tensor([list(sizes)]), self.generator, "cpu"
-        )
-        self.agent = scripted.ScriptedConfig()
-        self.sides: list[NetworkSide | None] = [
-            None if spec == SCRIPTED else network_side(spec, self.slots, self.generator)
-            for spec in settings.agents
-        ]
-        self.fields: Fields = fields_of(self.state)
-        self.index: IndexGrid = build(self.fields, self.config.arena_radius)
-        self.ship_slots = torch.nonzero(self.state.exists[0])[:, 0]  # a ship's slot, by index
-        self.pilot = self.checked_pilot(pilot)
+        # The policies first: one is built under the game's own card (`load`). Loading draws
+        # nothing from the generator; the sides are seated after the deal, team 0 first.
+        loaded = [None if spec == SCRIPTED else load_side(spec) for spec in settings.agents]
+        place(self, settings.card)
+        try:
+            self.state = game.deal(
+                self.config, 1, self.slots, torch.tensor([list(sizes)]), self.generator, "cpu"
+            )
+            self.agent = scripted.ScriptedConfig()
+            self.sides: list[NetworkSide | None] = [
+                None if side is None else seated(side, self.slots, self.generator)
+                for side in loaded
+            ]
+            self.fields: Fields = fields_of(self.state)
+            self.index: IndexGrid = build(self.fields, self.config.arena_radius)
+            self.ship_slots = torch.nonzero(self.state.exists[0])[:, 0]  # a ship's slot, by index
+            self.pilot = self.checked_pilot(pilot)
+        except BaseException:
+            self.close()
+            raise
         self.done = False
         self.decided: list[Heads | None] = [None, None]
+
+    def close(self) -> None:
+        """Put the game's own ship card back, when this match's tuned one is in place. The
+        match plays no more after it."""
+        if PLACED.match is self:
+            place(self, {})
 
     @property
     def tick(self) -> int:
@@ -388,49 +537,107 @@ class Match:
         return Moment(
             self.state,
             self.generator.get_state(),
-            self.settings.agents,
+            self.settings,
             sides,
             self.pilot,
             self.done,
         )
 
     def restore(self, moment: Moment) -> None:
-        """Go back to a moment of this match: from here it plays exactly as it did then."""
+        """Go back to a moment of this match: from here it plays exactly as it did then,
+        under the ship card it had then."""
+        place(self, moment.settings.card)
         self.state, self.done, self.pilot = moment.state, moment.done, moment.pilot
         self.generator.set_state(moment.generator)
         self.sides = [None if side is None else dataclasses.replace(side) for side in moment.sides]
-        self.settings = dataclasses.replace(self.settings, agents=moment.agents)
+        self.settings = moment.settings
+
+    def checked_change(self, settings: MatchSettings) -> MatchSettings:
+        """A description this match can play on as: its own but for the entries of BRANCHED,
+        with a card the game can fly (`flown_row`). Fails naming what else differs."""
+        fixed = [
+            field.name
+            for field in dataclasses.fields(MatchSettings)
+            if field.name not in BRANCHED
+            and getattr(settings, field.name) != getattr(self.settings, field.name)
+        ]
+        if fixed:
+            raise ValueError(f"{fixed} are the deal's: a match changes only {BRANCHED}")
+        if settings.card:
+            flown_row(settings.card)
+        return settings
 
     def load(self, agents: tuple[str, str], current: tuple[str, str] | None = None) -> dict:
-        """The policies `change(agents, ...)` needs, by team: one per network side whose spec
-        differs from `current` (the match's agents now, when not given). Fails, with nothing
-        changed, when a spec is malformed or does not load."""
+        """The policies `change` needs for these agents, by team: one per network side whose
+        spec differs from `current` (the match's agents now, when not given). Fails, with
+        nothing changed, when a spec is malformed or does not load.
+
+        A policy is built under the game's own card, which this lifts the match's tuned one
+        for: a state critic's scales read the process's card when the first one is built
+        and are kept (lean.model.state_critic.lineup_scales)."""
         current = self.settings.agents if current is None else current
         if len(agents) != len(current):
             raise ValueError(f"agents {agents}: one per team")
-        return {
-            team: load_side(checked_agent(spec))
+        joining = {
+            team: checked_agent(spec)
             for team, spec in enumerate(agents)
             if spec != SCRIPTED and spec != current[team]
         }
+        if not joining:
+            return {}
+        tuned = PLACED.tuned if PLACED.match is self else {}
+        place(self, {})
+        try:
+            return {team: load_side(spec) for team, spec in joining.items()}
+        finally:
+            place(self, tuned)
 
-    def change(self, agents: tuple[str, str], loaded: dict, pilot: int | None) -> None:
-        """From this tick on, these agents play and this ship is flown (None: none). A side
-        whose spec stays keeps its carry; a network side that joins (`loaded`: its policy,
-        from `load`) starts from a zero carry, its position offset drawn from the match's
-        generator, team 0 first."""
+    def retune(self, tuned: dict) -> None:
+        """From this tick on the ships fly this card: it goes in place and the state's ship
+        constants are built again from it, as the sandbox swaps a ship's card in flight
+        (lean.sandbox.world.World.set_player_type). Positions, speeds and all else are kept;
+        a store or a shield above its new maximum comes down to it. Fails with nothing
+        changed when the game cannot build the card."""
+        before = self.settings.card
+        place(self, tuned)
+        try:
+            constants = core.ship_constants(self.config, self.state.type)
+        except BaseException:
+            place(self, before)
+            raise
+        state = self.state.replace(constants=constants)
+        self.state = state.replace(
+            energy=torch.minimum(state.energy, torch.as_tensor(constants["max_energy"])),
+            shield=torch.minimum(state.shield, torch.as_tensor(constants["max_shield"])),
+        )
+        self.settings = dataclasses.replace(self.settings, card=tuned)
+
+    def change(self, settings: MatchSettings, loaded: dict, pilot: int | None) -> None:
+        """From this tick on the match plays as `settings` (`checked_change`: its agents and
+        its card may differ) and this ship is flown (None: none). A card that differs goes
+        in place first (`retune`). A side whose spec stays keeps its carry; a network side
+        that joins (`loaded`: its policy, from `load`) starts from a zero carry, its position
+        offset drawn from the match's generator, team 0 first. A description that differs in
+        nothing changes nothing: the match plays on as it would have."""
         pilot = self.checked_pilot(pilot)
-        for team, spec in enumerate(agents):
+        settings = self.checked_change(settings)
+        if settings.card != self.settings.card:
+            self.retune(settings.card)
+        for team, spec in enumerate(settings.agents):
             if spec == self.settings.agents[team]:
                 continue
             self.sides[team] = (
                 None if spec == SCRIPTED else seated(loaded[team], self.slots, self.generator)
             )
-        self.settings = dataclasses.replace(self.settings, agents=tuple(agents))
+        self.settings = settings
         self.pilot = pilot
 
 
 def record(settings: MatchSettings) -> tuple[list[Snapshot], IndexGrid]:
-    """A whole match's snapshots and its index texture."""
+    """A whole match's snapshots and its index texture. The process's ship card is the
+    game's own again afterwards, also when the match fails."""
     match = Match(settings)
-    return list(match.snapshots()), match.index
+    try:
+        return list(match.snapshots()), match.index
+    finally:
+        match.close()

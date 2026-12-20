@@ -1,7 +1,7 @@
 """The top bar, always shown, one row: the menu button, the view selector, the overlays
 button and its submenu (`overlays`: the prediction overlays), the true-size switch, the dot
 grid's pattern and the distance contours' shapes, the Map / mode panel's button, the Ships
-button (the tuning panel, not ported yet), New map and Restart on the left; the objective
+button (`play.ships_panel`), New map and Restart on the left; the objective
 and the clock in the middle; the speed controls on the right (pause or play, a tick while
 paused, x1/4 to x8), and left of them, when it is on, the frame-rate readout
 (`frame_rate`: frames per second, the smoothed frame time and the longest frame of the last
@@ -139,8 +139,10 @@ def draw(interface: Interface, layout: Layout) -> None:
         controls,
         "ship panel",
         "Ships",
-        "Ship editing (not ported yet)",
+        "The Ships panel: the ships' design inputs, solved to a card that plays from the next "
+        "match, or live from the tick on screen",
         shortcut("toggle_tuning"),
+        active=session.ships_panel.open,
     ):
         session.toggle_tuning()
     if not loop.replaying:

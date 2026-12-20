@@ -6,7 +6,7 @@ It computes nothing itself: the server calls the game's own code (`lean.game.tun
 
 ```bash
 uv sync --extra tools        # fastapi, uvicorn, websockets
-PYTHONPATH=.:src uv run --no-sync python -m lean.tool [--port 8000]
+PYTHONPATH=. uv run --no-sync python -m lean.tool [--port 8000]
 ```
 
 Open http://127.0.0.1:8000/. The page loads nothing from the network: the charts are PNGs the
@@ -75,6 +75,11 @@ server draws with matplotlib (author 2026-11-24: matplotlib is the one charting 
     a fixed ship (its stored row, flown and charted as saved; the sliders show what the row
     measures, `tuning.design_of`, and cannot move). Files without a stored row (the old
     format) or unreadable are not listed.
+    The files are kept by `lean/tool/saved.py` (`Saved`: list, find, save, delete), in
+    `data/tool-presets` beside the repository (the repository's parent holds `data/`),
+    found from the package's place; the live window's Ships panel
+    (`lean/view/play/ships_panel.py`) saves and loads the same documents through the same
+    store.
   - **Charts.** The doghouse and the sustained turn (rate and radius against speed, the preset
     dotted), drawn by `docs/rewrite/sections/turns/doghouse.py` (`doghouse_figure`,
     `sustained_figure`), the same code as the committed PNGs: `POST /api/doghouse.png`,
@@ -138,6 +143,18 @@ imported, since `tuning.row_of` inside `flying` reads the design. Tests: `lean/t
   12 ticks; a contact makes it CONTACTED and it flies on): orange up to its contact, red from the contact on, all
   orange for a miss. Shots count real bullets (the step's `fired`; ghosts are not shots), hits the game's
   `shot_outcome` of those bullets (first contact with the enemy). "True size" draws the hit and core circles with a heading triangle (sandbox too).
+
+## The solver as a process (`worker.py`)
+
+`worker.serve(connection)` is the design solver for a front end that is not the web page:
+the live window's Ships panel (`lean/view/play/ships_panel.py`; lean/view/NOTES.md, "The
+ships' tuning"). It sends once what `/api/presets` returns (the inputs per profile, the
+profiles, the units) with the table versions and the game's own rows, then answers a design
+to solve (`design.solve`, then `design.ship`: its row, what it flies, its warnings), a row to
+measure (`tuning.design_of`), a design to save (`design.saved_record`) and a saved document
+to load (`design.loaded_record`). One request at a time, the newest first: a request that
+arrives during a solve cancels it, as a new message on `/api/solve` does. No physics and no
+second copy of the solve: every answer is `lean.tool.design`'s.
 
 ## Step profile and node setup (2026-11-30)
 

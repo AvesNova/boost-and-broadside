@@ -221,14 +221,6 @@ def test_the_maps_page_and_the_map_panel_draw_a_row_for_every_map_setting(shell)
     assert {"start", "seed", "agent0", "agent1", "ships"} <= shell.controls("new match")
 
 
-def test_the_features_not_ported_say_so(shell):
-    session = shell.session
-    for ask in (session.toggle_tuning,):
-        session.notice = ""
-        ask()
-        assert "not ported" in session.notice
-
-
 def test_a_ship_is_flown_with_the_keys_held_and_released_to_its_side(shell):
     """Take control at the tick on screen, a few ticks with a full left turn held, release:
     the camera follows and zooms in, the flying HUD and the Release controls draw, the held

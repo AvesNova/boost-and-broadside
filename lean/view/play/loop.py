@@ -15,14 +15,15 @@ When the screen catches up with the game, it holds on the last tick received.
 `ReplayLoop` is a saved match (`lean.view.replays`): the playback of its frames, whole from
 the start, with nothing behind it to branch.
 
-Changing who plays is a branch (`MatchLoop.fly`, `MatchLoop.play`): the window asks the game
-process to go back to the tick on screen and play on from there with other agents or a flown
-ship. The screen holds on that tick until the process answers; on its answer every frame
-after the tick is dropped (the frames, the timeline's events, the counts) and the new ones
-follow. After a seek back, a branch therefore replaces everything that was played after the
-tick on screen: that is intended, it is how a match is played again from a moment with
-another side or by hand. A branch the process refuses (an agent that does not load) leaves the
-match as it was.
+Changing who plays, or what the ships fly, is a branch (`MatchLoop.fly`, `MatchLoop.play`,
+`MatchLoop.retune`): the window asks the game process to go back to the tick on screen and
+play on from there with other agents, another ship card or a flown ship. The screen holds on
+that tick until the process answers; on its answer every frame after the tick is dropped (the
+frames, the timeline's events, the counts) and the new ones follow. After a seek back, a
+branch therefore replaces everything that was played after the tick on screen: that is
+intended, it is how a match is played again from a moment with another side, other ships or
+by hand. A branch the process refuses (an agent that does not load, a card the game cannot
+fly) leaves the match as it was.
 
 While a ship is flown (`pilot`) the game does not run ahead: each time the screen needs the
 next tick the loop sends the pilot's action (`flight.action` of the held `inputs`) and the
@@ -105,9 +106,9 @@ class Playback:
 
     What only a live match changes reads the same here, so the session and the interface
     ask one kind of loop: `pilot` (the flown ship: None), `inputs` (the flight inputs held
-    now, which the interface fills each frame), `wanted` (the agents and the pilot asked
-    for), `awaiting` (the branches not answered yet: 0) and `answers` (what was said to them:
-    none). `replaying` says the match is a saved one.
+    now, which the interface fills each frame), `wanted` (the description and the pilot
+    asked for), `awaiting` (the branches not answered yet: 0) and `answers` (what was said to
+    them: none). `replaying` says the match is a saved one.
     """
 
     replaying = False
@@ -132,7 +133,7 @@ class Playback:
         self._keep(frames)
         self.pilot: int | None = None
         self.inputs = np.zeros(len(flight.INPUTS), bool)
-        self.wanted: tuple[tuple[str, str], int | None] = (settings.agents, None)
+        self.wanted: tuple[MatchSettings, int | None] = (settings, None)
         self.awaiting = 0
         self.answers: list[tuple[str, object]] = []
         self.owed = False  # a single step waits for its tick
@@ -281,12 +282,13 @@ class MatchLoop(Playback):
     """One live match, shown from the frames its game process sends.
 
     `settings` is the match as it plays now (a branch that changes a side changes its
-    `agents`); `index` comes with the deal. `finished`: the game process has sent the whole
-    match; `failure`: why it stopped early, if it did.
+    `agents`, one that retunes the ships its `card`); `index` comes with the deal.
+    `finished`: the game process has sent the whole match; `failure`: why it stopped early,
+    if it did.
 
     `pilot` is the flown ship as the game process plays it (None: none) and `inputs` the
     flight inputs held now (bool, in `flight.INPUTS` order; the interface fills them each
-    frame). `wanted` is the agents and the pilot last asked for, which become `settings.agents`
+    frame). `wanted` is the description and the pilot last asked for, which become `settings`
     and `pilot` when the process answers; `awaiting` counts the branches not answered yet (the
     screen holds meanwhile) and `answers` collects what the process said to each, ("branched",
     tick) or ("refused", text), for the session to read and clear.
@@ -311,7 +313,7 @@ class MatchLoop(Playback):
         frame, index = payload
         super().__init__(settings, [frame], index)
         self.pilot = pilot
-        self.wanted = (settings.agents, pilot)
+        self.wanted = (settings, pilot)
         self.asked = -1  # the tick the pilot's last action was sent for
 
     # The game process -----------------------------------------------------------------------
@@ -332,15 +334,15 @@ class MatchLoop(Playback):
                 except queue.Empty:
                     return STOPPED
 
-    def _branched(self, tick: int, agents: tuple[str, str], pilot: int | None) -> None:
+    def _branched(self, tick: int, settings: MatchSettings, pilot: int | None) -> None:
         """The game process went back to `tick`: drop every frame after it, and take the
-        agents and the pilot it plays on with."""
+        description and the pilot it plays on with."""
         del self.frames[tick + 1 :], self.shown[tick + 1 :]
         self.replay.events = [event for event in self.replay.events if event.tick <= tick]
         self.replay.last = tick
         if self.position > tick:
             self._show(tick)
-        self.settings = dataclasses.replace(self.settings, agents=tuple(agents))
+        self.settings = settings
         self.pilot = pilot
         self.finished, self.asked = False, -1
 
@@ -367,7 +369,7 @@ class MatchLoop(Playback):
                 if kind == "failed":
                     self.awaiting = 0  # the process is gone: nothing will answer
             if not self.awaiting:
-                self.wanted = (self.settings.agents, self.pilot)
+                self.wanted = (self.settings, self.pilot)
             block = False
 
     def _branch(self) -> None:
@@ -389,7 +391,17 @@ class MatchLoop(Playback):
         played after the tick on screen is replaced. A network side that joins starts from a
         zero carry. Fails, with nothing asked, for a spec of the wrong form; a spec that does
         not load is refused by the game process (`answers`) and the match stays as it was."""
-        self.wanted = (tuple(checked_agent(spec) for spec in agents), self.wanted[1])
+        agents = tuple(checked_agent(spec) for spec in agents)
+        self.wanted = (dataclasses.replace(self.wanted[0], agents=agents), self.wanted[1])
+        self._branch()
+
+    def retune(self, card: dict) -> None:
+        """From the tick on screen, the ships fly this card (`MatchSettings.card`: by ship
+        type, the fields that differ from the game's own; {}: the game's own). A branch: what
+        was played after the tick on screen is replaced; the ticks up to it stay as they were
+        flown. Fails, with nothing asked, for a card no description takes; one the game
+        cannot fly is refused by the game process (`answers`)."""
+        self.wanted = (dataclasses.replace(self.wanted[0], card=card), self.wanted[1])
         self._branch()
 
     def close(self) -> None:

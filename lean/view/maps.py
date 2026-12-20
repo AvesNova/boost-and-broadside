@@ -15,9 +15,12 @@ There are three places a map comes from (`Map.place`):
   the code.
 
 A saved map's name is lowercase words joined by hyphens ("big-sky"), unique over both places,
-so a name always means one map. A file holds `ships_per_team` and `game` and nothing else: a
-setting the game gains later (a mode, fixed spawn points) becomes one more `game` field, and
-the files written before it keep reading.
+so a name always means one map. A file holds `ships_per_team` and `game`: a setting the game
+gains later (a mode, fixed spawn points) becomes one more `game` field, and the files written
+before it keep reading. A map that tunes the ships also holds `card`, the description's ship
+card (`lean.view.match.map_card`: by ship type, the card fields that differ from the game's
+own), inline; it is not a game setting and no row of the map form edits it (the live window's
+Ships panel does).
 """
 
 import dataclasses
@@ -27,7 +30,7 @@ import re
 
 import platformdirs
 
-from .match import SCRIPTED, MatchSettings, map_game
+from .match import SCRIPTED, MatchSettings, map_card, map_game
 
 USER = pathlib.Path(platformdirs.user_config_dir("boost-and-broadside")) / "maps"
 PROJECT = pathlib.Path(__file__).resolve().parent / "data" / "maps"
@@ -38,18 +41,20 @@ PLACE_LABELS = {"code": "the game's own", "user": "yours", "project": "in the pr
 
 @dataclasses.dataclass(frozen=True)
 class Map:
-    """A map: its name, ships per team, its game settings (as MatchSettings.game) and where
-    it comes from."""
+    """A map: its name, ships per team, its game settings (as MatchSettings.game), where it
+    comes from and its ship card (as MatchSettings.card; {}: the game's own ships)."""
 
     name: str
     ships_per_team: tuple[int, int] = (4, 4)
     game: dict = dataclasses.field(default_factory=dict)
     place: str = "user"
+    card: dict = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         checked = self.match()  # MatchSettings' checks and forms, at the map's making
         object.__setattr__(self, "ships_per_team", checked.ships_per_team)
         object.__setattr__(self, "game", checked.game)
+        object.__setattr__(self, "card", checked.card)
 
     @property
     def saved(self) -> bool:
@@ -58,12 +63,12 @@ class Map:
 
     def match(self, seed: int = 0, agents: tuple[str, str] = (SCRIPTED, SCRIPTED)) -> MatchSettings:
         """A match on this map."""
-        return MatchSettings(tuple(self.ships_per_team), seed, agents, dict(self.game))
+        return MatchSettings(tuple(self.ships_per_team), seed, agents, dict(self.game), self.card)
 
     @classmethod
     def of_match(cls, name: str, settings: MatchSettings, place: str = "user") -> Map:
         """The map a match is played on, under a name."""
-        return cls(name, settings.ships_per_team, dict(settings.game), place)
+        return cls(name, settings.ships_per_team, dict(settings.game), place, settings.card)
 
     def renamed(self, name: str, place: str | None = None) -> Map:
         """The same map under another name (and in another place)."""
@@ -75,23 +80,28 @@ RESERVED = {DEFAULT.name}
 
 
 def to_json(game_map: Map) -> dict:
-    """A map's file: its fleets and its game settings (a lineup as a list)."""
+    """A map's file: its fleets, its game settings (a lineup as a list) and, when it tunes
+    the ships, its card."""
     game = {
         name: list(value) if isinstance(value, tuple) else value
         for name, value in game_map.game.items()
     }
-    return {"ships_per_team": list(game_map.ships_per_team), "game": game}
+    data = {"ships_per_team": list(game_map.ships_per_team), "game": game}
+    if game_map.card:
+        data["card"] = {name: dict(fields) for name, fields in game_map.card.items()}
+    return data
 
 
 def from_json(name: str, data: dict, place: str) -> Map:
     """The map of a file's contents; fails saying what is wrong with them."""
-    unknown = sorted(set(data) - {"ships_per_team", "game"})
+    unknown = sorted(set(data) - {"ships_per_team", "game", "card"})
     if unknown:
-        raise ValueError(f"unknown entries {unknown}: a map holds ships_per_team and game")
+        raise ValueError(f"unknown entries {unknown}: a map holds ships_per_team, game and card")
     sizes = data["ships_per_team"]
     if not (isinstance(sizes, list) and all(type(size) is int for size in sizes)):
         raise ValueError(f"ships_per_team {sizes!r}: two whole numbers")
-    return Map(name, tuple(sizes), map_game(data.get("game", {})), place)
+    game, card = map_game(data.get("game", {})), map_card(data.get("card", {}))
+    return Map(name, tuple(sizes), game, place, card)
 
 
 class Maps:

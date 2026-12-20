@@ -45,9 +45,11 @@ _PRESET_STALL: dict[str, float] = {}  # preset -> its stall speed at the game's 
 def inputs(preset: str, profile: str | None = None) -> list[dict]:
     """The page's sliders, in the profile's table order (default the preset's own profile):
     name, label, unit, kind, group, method (how it sets the card), readout (shown, not moved),
-    source (provenance), value
-    and reference (the preset's), low, high."""
-    reference = tuning.reference(preset, profile)
+    relative (the range is multiples of the reference: a logarithmic slider), source
+    (provenance), value and reference (the preset's), low, high."""
+    # By the profile's name: tuning.reference keeps one reference per (preset, profile) as
+    # given, so the preset's own profile asked for as None would be solved a second time.
+    reference = tuning.reference(preset, _profile(preset, profile))
     out = []
     for spec in reference.inputs:
         value = reference.design[spec.name]
@@ -63,6 +65,7 @@ def inputs(preset: str, profile: str | None = None) -> list[dict]:
                 method=spec.method,
                 sets=spec.sets,
                 readout=spec.readout,
+                relative=spec.relative,
                 source=spec.source,
                 value=value,
                 reference=value,

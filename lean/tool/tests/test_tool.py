@@ -330,8 +330,9 @@ def test_saved_presets_store_their_row_and_load_editable_or_fixed(tmp_path, monk
     import json
 
     from lean.tool import app as server
+    from lean.tool.saved import Saved
 
-    monkeypatch.setattr(server, "SAVED", tmp_path)
+    monkeypatch.setattr(server, "SAVED", Saved(tmp_path))
     client = TestClient(app)
     state = {"preset": "p51d", "values": {"g_limit": 7.0}, "time_scale": 2.0, "units": "game"}
     assert client.post("/api/saved", json={"name": "seven", "state": state}).status_code == 200

@@ -471,8 +471,8 @@ def test_a_network_sides_branch_replays_its_frames_with_their_predictions(checkp
     branch = TICKS // 2
     moment = played_game.moments[branch]
     names = {field.name for field in dataclasses.fields(moment)}
-    assert names == {"state", "generator", "agents", "sides", "pilot", "done"}
-    played_game.branch(branch, settings.agents, None)
+    assert names == {"state", "generator", "settings", "sides", "pilot", "done"}
+    played_game.branch(branch, settings, None)
     again = [played_game.step() for _ in range(TICKS - branch)]
     for frame, before in zip(again, frames[branch + 1 :], strict=True):
         assert same_values(without_predictions(frame), without_predictions(before))

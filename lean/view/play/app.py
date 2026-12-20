@@ -12,9 +12,9 @@ through ImGui's input state, which the window (or a test) fills, so the same cod
 window and an offscreen test. The interface's controls call the session's methods
 (`toggle_pause`, `select`, `take_control`, `set_side`, `new_match`, ...).
 
-Flying a ship and changing a team's agent during a match are branches of the match loop
-(`loop.MatchLoop.fly`, `play`): the match plays on from the tick on screen, so after a seek
-back they replace what was played after it.
+Flying a ship, changing a team's agent and retuning the ships during a match are branches
+of the match loop (`loop.MatchLoop.fly`, `play`, `retune`): the match plays on from the tick
+on screen, so after a seek back they replace what was played after it.
 
 A saved match (`lean.view.replays`) plays in the same session: `open_replay` shows its frames
 on a `loop.ReplayLoop`, `save_replay` writes the frames of the match on screen, and with
@@ -24,7 +24,9 @@ The prediction overlays (`overlays`) read the frames the loop holds: the session
 the viewer's choices (`Session.overlays`) and hands the renderer and the selection card the
 arrays of the overlays on (`overlay_arrays`, `overlay_drawing`).
 
-Not ported yet, saying so when asked for (lean/view/NOTES.md): the tuning panel.
+The Ships panel (`ships_panel`) edits the description's ship card: a solved design becomes
+the session's settings for the next match and, with its Live switch on, a branch of the
+match on screen (`Session.retune`, `loop.MatchLoop.retune`).
 """
 
 import dataclasses
@@ -60,6 +62,7 @@ from .render.overlay import outline_table
 from .render.predictions import OverlayDrawing, overlay_drawing
 from .render.renderer import SPECTATOR, Renderer
 from .selection import Selection, shown_ships
+from .ships_panel import ShipsPanel
 from .theme_editor import ThemeEditor
 from .trails import Trails
 
@@ -127,9 +130,9 @@ class Options:
         return {name: value for name, value in flags.items() if value is not None}
 
     def settings(self, maps: Maps | None = None) -> MatchSettings:
-        """The match these options describe: the map's fleets and game settings (`Maps.find`),
-        with the flags given over them. Fails naming the maps for an unknown name, or saying
-        what is wrong with a size or an agent."""
+        """The match these options describe: the map's fleets, game settings and ship card
+        (`Maps.find`), with the flags given over them. Fails naming the maps for an unknown
+        name, or saying what is wrong with a size or an agent."""
         game_map = (Maps() if maps is None else maps).find(self.map)
         sizes = game_map.ships_per_team
         if self.ships_per_team is not None:
@@ -142,7 +145,7 @@ class Options:
             game["field_count"] = self.fields
         if not self.tracking:
             game["fog_tracking"] = False
-        return MatchSettings(sizes, self.seed, (self.agent0, self.agent1), game)
+        return MatchSettings(sizes, self.seed, (self.agent0, self.agent1), game, game_map.card)
 
 
 class Session:
@@ -183,6 +186,7 @@ class Session:
         self.theme = dataclasses.replace(self.original, **options.look_overrides())
         self.editor = ThemeEditor(self.library)
         self.map_panel = MapPanel()
+        self.ships_panel = ShipsPanel()
         self.scale = options.scale
         self.draw_vision = options.draw_vision
         self.overlays = OverlaySettings(set(options.overlays), options.overlay_side, options.truth)
@@ -281,15 +285,28 @@ class Session:
         self.last_shot[loop.current.ships.fired] = now
         self.feed += [(now, event) for event in events if event.kind == "kill"]
 
-    # Not ported yet -------------------------------------------------------------------------
-
-    def not_ported(self, feature: str) -> None:
-        """Say that a feature of the old play shell is not here yet."""
-        self.say(f"{feature}: not ported yet (lean/view/NOTES.md)")
+    # The ships' tuning ----------------------------------------------------------------------
 
     def toggle_tuning(self) -> None:
-        """The tuning panel ("Ships")."""
-        self.not_ported("The tuning panel")
+        """Show or hide the Ships panel (the first showing starts its solver process)."""
+        self.ships_panel.toggle()
+
+    def retune(self, card: dict) -> bool:
+        """From the tick on screen, the ships fly this card (`MatchSettings.card`; {}: the
+        game's own). A branch (`MatchLoop.retune`): after a seek back, what was played after
+        the tick on screen is replaced. Returns False, with a notice, in a replay or for a
+        card no description takes; a card the game cannot fly is refused by the game process
+        a moment later (a notice, the match as it was). The next match's card is the
+        session's settings', which the Ships panel sets."""
+        if self.watched_only("Retuning the ships"):
+            return False
+        try:
+            if card != self.loop.wanted[0].card:
+                self.loop.retune(card)
+        except ValueError as error:
+            self.say(f"Ships: {error}")
+            return False
+        return True
 
     # Replays ----------------------------------------------------------------------------------
 
@@ -401,10 +418,10 @@ class Session:
         screen."""
         if self.watched_only("Changing a side"):
             return False
-        agents = list(self.loop.wanted[0])
+        agents = list(self.loop.wanted[0].agents)
         try:
             agents[team] = checked_agent(spec)
-            if tuple(agents) != self.loop.wanted[0]:
+            if tuple(agents) != self.loop.wanted[0].agents:
                 self.loop.play(tuple(agents))
         except ValueError as error:
             self.say(f"{TEAM_NAMES[team]}: {error}")
@@ -655,6 +672,7 @@ class Session:
         loop.advance(elapsed)
         self.record()
         self._answers()
+        self.ships_panel.update(self)
         if loop.failure is not None:  # said once
             self.say(f"the match stopped: {loop.failure}")
             loop.failure = None
@@ -819,10 +837,11 @@ class Session:
         )
 
     def close(self) -> None:
-        """Record the match (`--record`), stop the game process and release the session's
-        ImGui context."""
+        """Record the match (`--record`), stop the game process and the Ships panel's solver
+        and release the session's ImGui context."""
         self.record(leaving=True)
         self.loop.close()
+        self.ships_panel.close()
         imgui.destroy_context(self.imgui_context)
 
     def file_theme(self) -> themes.Theme:

@@ -2,7 +2,7 @@
 
 - the main page (the pause menu, which pauses the match): resume, restart (in a replay:
   play its match live), new match, maps, replays, save replay (a live match's frames so far;
-  not shown in a replay), tuning (not ported yet: it says so), settings, quit;
+  not shown in a replay), tune the ships (the Ships panel), settings, quit;
 - New match: its draft is a match description being edited (`Draft`, a
   `lean.view.match.MatchSettings` in the making): the map (the game's own and the saved ones,
   `lean.view.maps`; choosing one loads its ships per team and settings), ships per team, the
@@ -26,7 +26,7 @@ from ..render.bullets import STYLES as BULLET_STYLES
 from .agents import agent_control
 from .controls import button, switch, tooltip
 from .map_editor import MapEditor
-from .map_form import LABEL_WIDTH, MapForm, draw_fleets, draw_rows
+from .map_form import LABEL_WIDTH, MapForm, draw_card, draw_fleets, draw_rows
 from .replay_list import ReplayList
 from .shortcuts import shortcut
 from .style import SCALES
@@ -72,8 +72,8 @@ class Draft:
 
     @classmethod
     def of(cls, settings: MatchSettings, maps: Maps) -> Draft:
-        """The draft of a match: its settings, on the first map that is its fleets and game
-        settings, if any is."""
+        """The draft of a match: its settings, on the first map that is its fleets, game
+        settings and ship card, if any is."""
         draft = cls(MapForm.of(settings), settings.seed, list(settings.agents))
         for name in maps.names():
             game_map = maps.find(name)
@@ -85,8 +85,10 @@ class Draft:
     def on(self, game_map: Map) -> bool:
         """Whether the form is this map as it is saved."""
         form = self.form
-        return tuple(form.ships_per_team) == game_map.ships_per_team and form.game() == dict(
-            game_map.game
+        return (
+            tuple(form.ships_per_team) == game_map.ships_per_team
+            and form.game() == dict(game_map.game)
+            and form.card == game_map.card
         )
 
     @property
@@ -156,6 +158,12 @@ class Menu:
             self.message = str(error)
         else:
             self.message = ""
+
+    def tune(self) -> None:
+        """Show the Ships panel and close the menu."""
+        if not self.session.ships_panel.open:
+            self.session.toggle_tuning()
+        self.close()
 
     def save_replay(self) -> None:
         """Save the match so far as a replay; where it went, or why not, is the page's
@@ -247,7 +255,7 @@ class Menu:
             ("maps", "Maps", "Make, edit, rename and delete your maps"),
             ("replays", "Replays", "Watch a saved match"),
             ("save replay", "Save replay", "Save this match so far as a replay"),
-            ("tune", "Tune the game", "Change the ships' handles and the rules as it plays"),
+            ("tune", "Tune the ships", "The Ships panel: the ships' design inputs"),
             ("settings", "Settings", "Theme, dot grid, contours, look ahead, interface scale"),
             ("quit", "Quit", "Close the window"),
         ]
@@ -258,7 +266,7 @@ class Menu:
             "restart": session.restart,
             "replays": session.open_replays,
             "save replay": self.save_replay,
-            "tune": session.toggle_tuning,
+            "tune": self.tune,
             "quit": session.quit,
         }
         for key, label, help in entries:
@@ -303,6 +311,7 @@ class Menu:
         imgui.end_group()
         draw_fleets(interface, "new match", draft.form)
         draw_rows(interface, "new match", draft.form, NEW_MATCH_ROWS)
+        draw_card(interface, "new match", draft.form)
         label("Seed")
         imgui.set_next_item_width(120.0 * scale)
         _, draft.seed = imgui.input_int("##seed", draft.seed)

@@ -1,5 +1,5 @@
 """The game process's match without a process (`game_process.Game`): going back to a tick, a
-flown ship, a changed side, and the bounded history."""
+flown ship, a changed side, another ship card, and the bounded history."""
 
 import dataclasses
 
@@ -8,7 +8,8 @@ import pytest
 import torch
 
 from lean.contract import FIRES
-from lean.view.match import NEUTRAL, SCRIPTED, MatchSettings
+from lean.game import card
+from lean.view.match import NEUTRAL, PLACED, SCRIPTED, MatchSettings, own_row
 from lean.view.play import flight
 from lean.view.play.game_process import Game, Refused
 
@@ -67,7 +68,7 @@ def test_a_branch_that_changes_nothing_plays_the_same_frames_again(unbranched):
     game, frames = played(SETTINGS)
     assert all(same(*pair) for pair in zip(frames, unbranched, strict=True))
     assert sorted(game.moments) == list(range(TICKS + 1))  # within the budget: every tick kept
-    game.branch(BRANCH, SETTINGS.agents, None)
+    game.branch(BRANCH, SETTINGS, None)
     assert game.tick == BRANCH == max(game.moments) and BRANCH in game.pinned
     again = [game.step() for _ in range(TICKS - BRANCH)]
     assert all(same(*pair) for pair in zip(again, unbranched[BRANCH + 1 :], strict=True))
@@ -82,7 +83,7 @@ def test_a_thinned_history_branches_between_its_kept_ticks_to_the_same_frames(un
     assert all(tick % game.stride == 0 for tick in game.moments)
     assert all(same(*pair) for pair in zip(frames, unbranched, strict=True))
     tick = next(tick for tick in range(BRANCH, TICKS) if tick not in game.moments)
-    game.branch(tick, SETTINGS.agents, None)
+    game.branch(tick, SETTINGS, None)
     assert game.tick == tick and tick in game.pinned
     again = [game.step() for _ in range(TICKS - tick)]
     assert all(same(*pair) for pair in zip(again, unbranched[tick + 1 :], strict=True))
@@ -94,7 +95,7 @@ def test_a_network_sides_match_branches_to_the_same_frames(checkpoint):
     settings = dataclasses.replace(SETTINGS, agents=(checkpoint, SCRIPTED))
     game, frames = played(settings)
     assert game.moments[BRANCH].sides[0].carry.abs().sum() > 0.0  # a carry that has moved on
-    game.branch(BRANCH, settings.agents, None)
+    game.branch(BRANCH, settings, None)
     again = [game.step() for _ in range(TICKS - BRANCH)]
     assert all(same(*pair) for pair in zip(again, frames[BRANCH + 1 :], strict=True))
     assert not all(same(*pair) for pair in zip(again, played(SETTINGS)[1][BRANCH + 1 :]))
@@ -102,7 +103,7 @@ def test_a_network_sides_match_branches_to_the_same_frames(checkpoint):
 
 def test_a_pilots_input_replaces_only_the_flown_ships_action(unbranched):
     game, _ = played(SETTINGS, BRANCH)
-    game.branch(BRANCH, SETTINGS.agents, FLOWN)
+    game.branch(BRANCH, SETTINGS, FLOWN)
     row = held_action()
     frame = game.step(row)
     others = np.arange(len(frame.ships.x)) != FLOWN
@@ -116,7 +117,7 @@ def test_a_pilots_input_replaces_only_the_flown_ships_action(unbranched):
 
 def test_a_held_full_turn_turns_the_flown_ship_away_from_the_unflown_match(unbranched):
     game, _ = played(SETTINGS, BRANCH)
-    game.branch(BRANCH, SETTINGS.agents, FLOWN)
+    game.branch(BRANCH, SETTINGS, FLOWN)
     frames = [game.step(held_action()) for _ in range(TICKS - BRANCH)]
     flown, unflown = frames[-1].ships, unbranched[TICKS].ships
     assert flown.alive[FLOWN] and unflown.alive[FLOWN]
@@ -133,10 +134,10 @@ def test_a_flown_ship_with_no_input_given_flies_neutral():
 
 def test_releasing_at_the_tick_control_was_taken_plays_the_unflown_match(unbranched):
     game, _ = played(SETTINGS, BRANCH)
-    game.branch(BRANCH, SETTINGS.agents, FLOWN)
+    game.branch(BRANCH, SETTINGS, FLOWN)
     for _ in range(5):
         game.step(held_action())
-    game.branch(BRANCH, SETTINGS.agents, None)
+    game.branch(BRANCH, SETTINGS, None)
     assert game.pilot is None and game.flown == {}
     again = [game.step() for _ in range(TICKS - BRANCH)]
     assert all(same(*pair) for pair in zip(again, unbranched[BRANCH + 1 :], strict=True))
@@ -145,10 +146,10 @@ def test_releasing_at_the_tick_control_was_taken_plays_the_unflown_match(unbranc
 def test_releasing_returns_the_ship_to_its_sides_agent():
     """After a release the flown ship's row is what its side decides, whatever input comes."""
     game, _ = played(SETTINGS, BRANCH)
-    game.branch(BRANCH, SETTINGS.agents, FLOWN)
+    game.branch(BRANCH, SETTINGS, FLOWN)
     for _ in range(5):
         game.step(held_action())
-    game.branch(game.tick, SETTINGS.agents, None)
+    game.branch(game.tick, SETTINGS, None)
     assert game.pilot is None
     match = game.match
     before = match.moment()
@@ -164,7 +165,7 @@ def test_releasing_returns_the_ship_to_its_sides_agent():
 def test_a_side_changed_at_a_tick_plays_the_new_agent_from_a_zero_carry(unbranched, checkpoint):
     game, _ = played(SETTINGS)
     agents = (checkpoint, SCRIPTED)
-    game.branch(BRANCH, agents, None)
+    game.branch(BRANCH, dataclasses.replace(SETTINGS, agents=agents), None)
     assert game.agents == agents and game.tick == BRANCH
     joined = game.match.sides[0].carry
     assert not joined.any() and game.match.sides[1] is None
@@ -173,7 +174,7 @@ def test_a_side_changed_at_a_tick_plays_the_new_agent_from_a_zero_carry(unbranch
     team = unbranched[0].ships.team == 0
     theirs = [frame.ships.action[team] for frame in unbranched[BRANCH + 1 :]]
     assert not np.array_equal([frame.ships.action[team] for frame in again], theirs)
-    game.branch(BRANCH, SETTINGS.agents, None)  # and back: the scripted side plays it again
+    game.branch(BRANCH, SETTINGS, None)  # and back: the scripted side plays it again
     assert game.agents == SETTINGS.agents and game.match.sides == [None, None]
 
 
@@ -182,12 +183,129 @@ def test_a_spec_that_does_not_load_leaves_the_game_as_it_was(unbranched, tmp_pat
     kept = dict(game.moments)
     for agents, pilot, tick in (
         ((f"net:{tmp_path / 'missing.pt'}", SCRIPTED), None, BRANCH),
-        ((SCRIPTED, "net:"), None, BRANCH),
         (SETTINGS.agents, sum(SETTINGS.ships_per_team), BRANCH),
         (SETTINGS.agents, None, game.tick + 1),
     ):
         with pytest.raises(Refused):
-            game.branch(tick, agents, pilot)
-        assert (game.tick, game.agents, game.pilot) == (BRANCH + 5, SETTINGS.agents, None)
+            game.branch(tick, dataclasses.replace(SETTINGS, agents=agents), pilot)
+        assert (game.tick, game.settings, game.pilot) == (BRANCH + 5, SETTINGS, None)
         assert game.moments == kept
+    assert same(game.step(), unbranched[BRANCH + 6])
+
+
+# Another ship card from a tick --------------------------------------------------------------
+
+
+def retuned(field: str = "max_shield", factor: float = 2.0) -> MatchSettings:
+    """SETTINGS with one card field of the game's one ship type times `factor`."""
+    name = card.TYPE_NAMES[0]
+    return dataclasses.replace(SETTINGS, card={name: {field: factor * own_row(name)[field]}})
+
+
+def flown_value(game: Game, constant: str) -> float:
+    """A ship constant as the game's state holds it now (the largest over the ships)."""
+    return float(torch.as_tensor(game.match.state.constants[constant]).max())
+
+
+@pytest.fixture
+def closing():
+    """Games to close at the test's end: a tuned one holds the process's ship card."""
+    games = []
+    yield games.append
+    for game in games:
+        game.close()
+    assert PLACED.match is None
+
+
+def test_a_retune_at_a_tick_flies_the_new_card_from_there_and_leaves_the_ticks_before(
+    unbranched, closing
+):
+    game, frames = played(SETTINGS)
+    closing(game)
+    before = dict(game.moments)
+    tuned = retuned()
+    shield = tuned.card[card.TYPE_NAMES[0]]["max_shield"]
+    assert flown_value(game, "max_shield") == pytest.approx(shield / 2.0)
+    game.branch(BRANCH, tuned, None)
+    assert game.settings == tuned and game.tick == BRANCH and BRANCH in game.pinned
+    assert flown_value(game, "max_shield") == pytest.approx(shield)
+    assert card.CARD["max_shield"] == (shield,)  # in place for the ticks to come
+    assert all(game.moments[tick] is before[tick] for tick in range(BRANCH))
+    assert game.moments[BRANCH].settings == tuned != before[BRANCH].settings
+    again = [game.step() for _ in range(TICKS - BRANCH)]
+    # The shields were full and stay as they were: half of the new maximum.
+    assert unbranched[BRANCH + 1].ships.shield.max() == pytest.approx(1.0)
+    assert again[0].ships.shield.max() == pytest.approx(0.5)
+    assert not any(same(*pair) for pair in zip(again, unbranched[BRANCH + 1 :], strict=True))
+    game.branch(BRANCH, SETTINGS, None)  # the game's own again, from the same tick
+    assert card.CARD["max_shield"] == (shield / 2.0,) and PLACED.match is None
+    assert flown_value(game, "max_shield") == pytest.approx(shield / 2.0)
+
+
+def test_a_smaller_maximum_brings_a_fuller_shield_down_to_it(closing):
+    game, _ = played(SETTINGS, BRANCH)
+    closing(game)
+    tuned = retuned(factor=0.25)
+    game.branch(BRANCH, tuned, None)
+    shield = tuned.card[card.TYPE_NAMES[0]]["max_shield"]
+    assert float(game.match.state.shield.max()) == pytest.approx(shield)
+
+
+def test_branching_back_before_a_retune_replays_the_match_as_it_went(unbranched, closing):
+    """A moment remembers its card: going back to a tick puts the card of that tick in place,
+    whatever card the match flies by now."""
+    game, _ = played(SETTINGS)
+    closing(game)
+    first, second = retuned(factor=2.0), retuned("vision_ahead", 0.5)
+    game.branch(BRANCH, first, None)
+    flown = [game.step() for _ in range(TICKS - BRANCH)]
+    later = BRANCH + 10
+    game.branch(later, second, None)
+    assert flown_value(game, "max_shield") != first.card[card.TYPE_NAMES[0]]["max_shield"]
+    [game.step() for _ in range(TICKS - later)]
+    between = BRANCH + 5  # under the first card: it plays the first card's ticks again
+    game.branch(between, game.moments[between].settings, None)
+    name = card.TYPE_NAMES[0]
+    assert game.settings == first
+    assert card.CARD["vision_ahead"] == (own_row(name)["vision_ahead"],)  # the second is gone
+    again = [game.step() for _ in range(TICKS - between)]
+    assert all(same(*pair) for pair in zip(again, flown[between - BRANCH :], strict=True))
+    early = BRANCH - 5  # before any retune: the game's own card, the unbranched match
+    game.branch(early, game.moments[early].settings, None)
+    assert game.settings == SETTINGS and PLACED.match is None
+    again = [game.step() for _ in range(TICKS - early)]
+    assert all(same(*pair) for pair in zip(again, unbranched[early + 1 :], strict=True))
+
+
+def test_a_thinned_history_replays_a_retuned_match_between_its_kept_ticks(closing):
+    budget = 4 * Game(SETTINGS).moments[0].size()
+    game, _ = played(SETTINGS, BRANCH, budget=budget)
+    closing(game)
+    tuned = retuned()
+    game.branch(BRANCH, tuned, None)
+    flown = [game.step() for _ in range(TICKS - BRANCH)]
+    assert game.stride > 1
+    tick = next(tick for tick in range(BRANCH + 1, TICKS) if tick not in game.moments)
+    game.branch(tick, tuned, None)
+    again = [game.step() for _ in range(TICKS - tick)]
+    assert all(same(*pair) for pair in zip(again, flown[tick - BRANCH :], strict=True))
+
+
+def test_a_description_the_match_cannot_play_on_as_leaves_the_game_as_it_was(unbranched, closing):
+    """Only the agents and the card change between ticks; a card the game does not build is
+    refused with the card in place as it was."""
+    game, _ = played(SETTINGS, BRANCH + 5)
+    closing(game)
+    kept = dict(game.moments)
+    name = card.TYPE_NAMES[0]
+    for wanted in (
+        dataclasses.replace(SETTINGS, seed=SETTINGS.seed + 1),
+        dataclasses.replace(SETTINGS, ships_per_team=(3, 3)),
+        dataclasses.replace(SETTINGS, game={}),
+        dataclasses.replace(SETTINGS, card={name: {"max_lift_coefficient": -1.0}}),
+    ):
+        with pytest.raises(Refused):
+            game.branch(BRANCH, wanted, None)
+        assert (game.tick, game.settings, game.pilot) == (BRANCH + 5, SETTINGS, None)
+        assert game.moments == kept and PLACED.match is None
     assert same(game.step(), unbranched[BRANCH + 6])

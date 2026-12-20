@@ -2,11 +2,13 @@
 
 A dropdown chooses what the form starts from: this match (its settings, the Map / mode
 panel's changes included), the game's own map, or a saved map. The form is the map form
-(`map_form`): ships per team and a row per map setting. Below it, the name and where the map
-is saved (yours, in the user's configuration directory; or the project's, tracked in git),
-and **Save** (a new map, or the chosen saved map again when the name is its own: editing it,
-and moving it when the place changed), **Rename**, **Delete** (after a popup asks) and
-**Play** (a new match on the form, saved or not, with the current match's seed and agents).
+(`map_form`): ships per team and a row per map setting, then the map's ship card in one line
+("Ships: tuned, N values differ", with **Clear**; the Ships panel edits it). Below it, the
+name and where the map is saved (yours, in the user's configuration directory; or the
+project's, tracked in git), and **Save** (a new map, or the chosen saved map again when the
+name is its own: editing it, and moving it when the place changed), **Rename**, **Delete**
+(after a popup asks) and **Play** (a new match on the form, saved or not, with the current
+match's seed and agents).
 A saved map shows on the New match page and starts with `--map NAME`.
 
 The page's actions (`choose`, `save`, `rename`, `delete`, `play`) are plain methods, so a
@@ -19,7 +21,7 @@ from imgui_bundle import imgui
 
 from ...maps import DEFAULT, PLACE_LABELS, PLACES, Map
 from .controls import button
-from .map_form import LABEL_WIDTH, MapForm, draw_fleets, draw_rows
+from .map_form import LABEL_WIDTH, MapForm, draw_card, draw_fleets, draw_rows
 
 if TYPE_CHECKING:
     from .interface import Interface
@@ -139,6 +141,7 @@ class MapEditor:
         imgui.separator()
         draw_fleets(interface, "maps", self.form)
         draw_rows(interface, "maps", self.form)
+        draw_card(interface, "maps", self.form)
         imgui.separator()
         label("Name")
         imgui.set_next_item_width(-1.0)

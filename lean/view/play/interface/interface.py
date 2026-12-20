@@ -112,6 +112,7 @@ class Interface:
         self.menu.draw(self)
         self._editor()
         session.map_panel.draw(self)
+        session.ships_panel.draw(self)
         self._keys()
         self._notice(layout)
         self._battlefield()
@@ -148,7 +149,7 @@ class Interface:
 
     def _notice(self, layout: Layout) -> None:
         """A passing notice (a match that did not start, an agent that did not load, a
-        feature not ported yet), inside its rectangle under the top bar."""
+        branch the game refused), inside its rectangle under the top bar."""
         session = self.session
         if not session.notice or session.clock > session.notice_until:
             return

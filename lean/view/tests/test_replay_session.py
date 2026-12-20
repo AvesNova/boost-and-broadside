@@ -220,7 +220,7 @@ def test_a_replay_shows_its_state_and_is_watched_not_played(shell, saved):
         session.notice = ""
         ask()
         assert "replay" in session.notice
-        assert loop.awaiting == 0 and loop.wanted == (tiny().agents, None) and loop.pilot is None
+        assert loop.awaiting == 0 and loop.wanted == (tiny(), None) and loop.pilot is None
     session.notice = ""
     assert not session.set_side(0, NETWORK) and "replay" in session.notice
     assert session.loop is loop and loop.settings == session.settings == tiny()
