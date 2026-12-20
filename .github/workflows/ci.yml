@@ -2,7 +2,11 @@
 #
 # lint:  ruff check and ruff format --check, at the versions in uv.lock.
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
-# slow:  pytest -m slow: training runs, full games, compiled code, the web tool's server.
+# slow:  pytest -m slow: training runs, full games, compiled code (an hour: a compile takes
+#        about 10 minutes on a CPU).
+# tool:  the web tool's server tests, alone and in one process. Its solves give up after
+#        BNB_SOLVE_TIME_LIMIT seconds (4 by default, a laptop's pace) and several tests time
+#        them, so beside the compiles on a shared runner they fail on speed alone.
 #
 # render: the live window's full UI drawn without a GPU or a display (Mesa's software OpenGL
 #        through EGL), 30 frames; the last one is uploaded to look at.
@@ -71,8 +75,10 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest -m slow
-        run: uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
+      - name: pytest -m slow (the web tool's server tests run in the tool job)
+        run: >
+          uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
+          --ignore=lean/tool/tests/test_tool.py --ignore=lean/tool/tests/test_units.py
       - name: Slowest tests
         if: always()
         run: uv run --no-sync python .github/scripts/slowest.py reports/slow.xml >> "$GITHUB_STEP_SUMMARY"
@@ -81,6 +87,27 @@ jobs:
         with:
           name: junit-slow
           path: reports/slow.xml
+
+  tool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: "4"
+      BNB_SOLVE_TIME_LIMIT: "60"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (uv.lock, all extras)
+        run: uv sync --locked --all-extras
+      - name: pytest lean/tool -m slow, one process
+        run: >
+          uv run --no-sync pytest lean/tool/tests/test_tool.py lean/tool/tests/test_units.py
+          -m slow -n 0 -q --durations=15 --junitxml=reports/tool.xml
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: junit-tool
+          path: reports/tool.xml
 
   render:
     runs-on: ubuntu-latest
