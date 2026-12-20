@@ -50,6 +50,16 @@ def test_ratings_upload_store_snapshots_not_live_files(tmp_path):
     store.close()
 
 
+def test_queue_videos_and_analysis_are_sources(tmp_path):
+    (tmp_path / "runs").mkdir()
+    make(tmp_path / "queue" / "runner.sh", age=1000.0)
+    make(tmp_path / "queue" / "jobs" / "001-train.sh", age=1000.0)
+    make(tmp_path / "videos" / "2026-12-19" / "game.mp4", age=1000.0)
+    make(tmp_path / "analysis" / "seeds.py", age=1000.0)
+    prefixes = {source.prefix for source in hf_backup.sources(tmp_path)}
+    assert prefixes == {"queue", "queue/jobs", "videos/2026-12-19", "analysis"}
+
+
 def test_scan_withholds_secrets_and_personal_data_only(tmp_path):
     lines = {
         "clean.log": "torch==2.15.0 nvidia-cufft==11.3.3.83 driver 595.112.07 at 127.0.0.1\n",

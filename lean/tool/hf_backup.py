@@ -10,7 +10,9 @@ Sources, under the data folder (default: the `data` folder next to the repositor
   the SQLite backup API into `cache/hf-backup/` first, so a store that a collector is writing is
   uploaded as a consistent snapshot, never as a half-checkpointed file;
 - `archive/`, at `archive/...`;
-- `remote/` (run folders pulled from rented machines), each subfolder at `remote/...`.
+- `remote/` (run folders pulled from rented machines), each subfolder at `remote/...`;
+- `queue/` (job scripts and their logs), `videos/` and `analysis/`, each subfolder and the
+  loose files at `queue/...`, `videos/...` and `analysis/...`.
 
 Each source is one `HfApi.upload_folder` call; files the repository already holds with the same
 content are skipped (same size, then the same sha256 for LFS files or the same git blob sha1 for
@@ -199,6 +201,8 @@ def sources(data: pathlib.Path) -> list[Source]:
         found.append(stores)
     found += children(data / "archive", "archive")
     found += children(data / "remote", "remote")
+    for name in ("queue", "videos", "analysis"):
+        found += children(data / name, name)
     return [source for source in found if source.folder.is_dir()]
 
 
