@@ -57,6 +57,10 @@ jobs:
       - name: Software OpenGL (the view's offscreen frame test skips without EGL)
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
       - name: pytest -m "not slow"
+        # A shared runner is two to three times slower than a desk machine and varies from run
+        # to run, so the fast tests' time limit (10 s by default, lean/conftest.py) is 30 s here.
+        env:
+          BNB_FAST_TEST_LIMIT: "30"
         run: uv run --no-sync pytest -m "not slow" -q --durations=25 --junitxml=reports/fast.xml
       - name: Slowest tests
         if: always()

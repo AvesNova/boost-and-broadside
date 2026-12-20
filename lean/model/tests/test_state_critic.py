@@ -406,6 +406,7 @@ def test_a_ships_value_moves_when_another_living_ship_moves_relative_to_it():
     torch.testing.assert_close(value(dead_moved), base)
 
 
+@pytest.mark.slow
 def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
     """From the model's start (the output layer orthogonal with gain 0.01), 60 Adam steps at
     the learner's rate under bf16 autocast fit a value that depends on the state (the living
