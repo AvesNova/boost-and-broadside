@@ -4,6 +4,9 @@
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
 # slow:  pytest -m slow: training runs, full games, compiled code, the web tool's server.
 #
+# render: the live window's full UI drawn without a GPU or a display (Mesa's software OpenGL
+#        through EGL), 30 frames; the last one is uploaded to look at.
+#
 # pytest runs in parallel by default (pyproject.toml's addopts, lean/conftest.py); tests that
 # need a GPU skip. Each test job uploads a JUnit report and lists its slowest tests in the
 # run's summary.
@@ -47,6 +50,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
+      - name: Software OpenGL (the view's offscreen frame test skips without EGL)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
       - name: pytest -m "not slow"
         run: uv run --no-sync pytest -m "not slow" -q --durations=25 --junitxml=reports/fast.xml
       - name: Slowest tests
@@ -76,3 +81,34 @@ jobs:
         with:
           name: junit-slow
           path: reports/slow.xml
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (uv.lock, all extras)
+        run: uv sync --locked --all-extras
+      - name: Software OpenGL
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
+      - name: The live window, offscreen
+        env:
+          OMP_NUM_THREADS: "2"
+        run: >
+          uv run --no-sync python -m lean.view.live --ships-per-team 4 --seed 0
+          --offscreen frames --frames 30
+      - name: Every frame was written and the last is not blank
+        run: |
+          test "$(ls frames/*.png | wc -l)" -eq 30
+          uv run --no-sync python - <<'PY'
+          from PIL import Image
+
+          colours = Image.open("frames/frame_0029.png").convert("RGB").getcolors(maxcolors=1 << 24)
+          assert len(colours) > 50, f"the frame holds {len(colours)} colours: a blank render?"
+          PY
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: live-window-frame
+          path: frames/frame_0029.png

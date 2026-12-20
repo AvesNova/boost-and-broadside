@@ -57,6 +57,7 @@ def test_ships_read_the_card_and_the_state():
         assert not ships.tracked[team][ships.team == team].any()
 
 
+@pytest.mark.slow
 def test_bullets_keep_every_slot_and_only_real_ones_are_active():
     config = core.GameConfig()
     states, outs = played(config, ticks=300)
@@ -108,6 +109,7 @@ def test_index_grid_is_the_games_medium():
     np.testing.assert_allclose(grid.values[rows[0], rows[1]], expected[0].numpy(), atol=1e-6)
 
 
+@pytest.mark.slow
 def test_a_whole_match_records_its_deaths():
     frames, _ = record(MatchSettings(ships_per_team=(1, 1), seed=0, fields=False))
     deaths = sum(int(frame.events.died.sum()) for frame in frames)
