@@ -211,11 +211,11 @@ class LeanSession(app.Session):
 
     def start(self, setup, pilot=None, whole=False, realtime=None, sides=None) -> bool:
         options = self.options
+        game = {} if setup.config.num_fields != 0 else {"field_count": 0}
+        if not options.tracking:
+            game["fog_tracking"] = False
         settings = MatchSettings(
-            ships_per_team=(setup.config.ships_per_team,) * 2,
-            seed=setup.seed,
-            fields=setup.config.num_fields != 0,
-            tracking=options.tracking,
+            ships_per_team=(setup.config.ships_per_team,) * 2, seed=setup.seed, game=game
         )
         if self.loop is not None:
             self.loop.process.terminate()

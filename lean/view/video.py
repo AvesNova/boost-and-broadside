@@ -317,13 +317,10 @@ def main() -> None:
     agents = (arguments.agent0, arguments.agent1)
     for seed in arguments.seeds:
         started = time.perf_counter()
-        settings = MatchSettings(
-            ships_per_team=(size, size),
-            seed=seed,
-            fields=not arguments.no_fields,
-            tracking=arguments.tracking == "on",
-            agents=agents,
-        )
+        game = {"field_count": 0} if arguments.no_fields else {}
+        if arguments.tracking == "off":
+            game["fog_tracking"] = False
+        settings = MatchSettings(ships_per_team=(size, size), seed=seed, agents=agents, game=game)
         frames, index = record(settings)
         grid = IndexGrid(origin=index.origin, texel=index.texel, size=index.size)
         if arguments.name is not None:

@@ -23,7 +23,7 @@ from lean import game, scripted
 from lean.contract import split_joint
 from lean.eval.evaluator import load_policy
 from lean.eval.store import network_agents
-from lean.game import core
+from lean.game import card, core
 from lean.model import draw_position_offset
 from lean.model.agent import network, network_step
 
@@ -33,25 +33,77 @@ from .snapshot import Fields, Snapshot, fields_of, snapshot
 SCRIPTED = "scripted"
 
 
+# The GameConfig fields a map sets: the place (the arena and its boundary, the fields), the
+# spawn rule, the lineup and the fog. Every other field is the game's own (flight, damage, the
+# observation) and no match changes it.
+SPAWN_RULES = ("mixed", "sides")  # GameConfig.spawn (lean.game.core `_spawn_places`)
+MAP_SETTINGS = (
+    "arena_radius",
+    "zone_shrink_speed",
+    "boundary_ramp_width",
+    "spawn",
+    "lineup",
+    "field_count",
+    "field_count_minimum",
+    "field_disc_fraction",
+    "field_radius_median",
+    "field_radius_log_sigma",
+    "field_radius_min",
+    "field_radius_max",
+    "field_band_width",
+    "field_high_share",
+    "field_strong_share",
+    "fog",
+    "fog_tracking",
+)
+
+
+def map_game(game: dict) -> dict:
+    """A map's game settings as GameConfig takes them: the fields of MAP_SETTINGS only, each
+    of its GameConfig default's type (a lineup read from JSON is a list; a whole number stands
+    for a float). Fails naming a field no map sets or a value of another type."""
+    defaults = core.GameConfig()
+    checked = {}
+    for name, value in game.items():
+        if name not in MAP_SETTINGS:
+            raise ValueError(f"{name!r} is not a map setting; one of {MAP_SETTINGS}")
+        kind = type(getattr(defaults, name))
+        if kind is tuple and isinstance(value, list | tuple):
+            value = tuple(value)
+        elif kind is float and isinstance(value, int) and not isinstance(value, bool):
+            value = float(value)
+        if type(value) is not kind:
+            raise ValueError(f"{name}: {value!r} is not a {kind.__name__}")
+        checked[name] = value
+    unknown = [name for name in checked.get("lineup", ()) if name not in card.TYPE_NAMES]
+    if unknown or checked.get("lineup") == ():
+        raise ValueError(f"lineup {checked['lineup']}: ship types of {card.TYPE_NAMES}")
+    if checked.get("spawn", SPAWN_RULES[0]) not in SPAWN_RULES:
+        raise ValueError(f"spawn rule {checked['spawn']!r}: one of {SPAWN_RULES}")
+    return checked
+
+
 @dataclasses.dataclass(frozen=True)
 class MatchSettings:
-    """One match: ships per team, seed, fields on or off, the tracking circle on or off, and
-    each team's agent (`agents`: "scripted" or a `net:` spec, team 0 first)."""
+    """One match, the one description every way of starting one fills (the videos, the live
+    window, a saved map): ships per team, the map's game settings (`game`: the GameConfig
+    fields of MAP_SETTINGS that differ from the game's own), the seed, and each team's agent
+    (`agents`: "scripted" or a `net:` spec, team 0 first)."""
 
     ships_per_team: tuple[int, int] = (4, 4)
     seed: int = 0
-    fields: bool = True
-    tracking: bool = True
     agents: tuple[str, str] = (SCRIPTED, SCRIPTED)
+    game: dict = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "game", map_game(self.game))
+        object.__setattr__(self, "ships_per_team", tuple(self.ships_per_team))
+        if len(self.ships_per_team) != 2 or min(self.ships_per_team) < 1:
+            raise ValueError(f"ships per team {self.ships_per_team}: two teams of at least 1")
 
     def game_config(self) -> core.GameConfig:
-        """The core game (GameConfig()) with this match's switches."""
-        config = core.GameConfig()
-        if not self.fields:
-            config = dataclasses.replace(config, field_count=0)
-        if not self.tracking:
-            config = dataclasses.replace(config, fog_tracking=False)
-        return config
+        """The core game (GameConfig()) with this match's map settings."""
+        return dataclasses.replace(core.GameConfig(), **self.game)
 
 
 @dataclasses.dataclass
