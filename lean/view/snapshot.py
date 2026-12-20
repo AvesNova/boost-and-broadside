@@ -6,6 +6,10 @@ and `to_v2`, which fills the play shell's render snapshot (`lean.view.play.snaps
 changes when the game steps on. What the render snapshot has no place for (the sight egg's
 three reaches, the tracking circle, collisions, kills, the result) stays here, for
 `lean.view.marks` and the interfaces.
+
+A frame also carries what each side knows and predicts (`Predictions`, a `Side` per team),
+filled by `lean.view.predictions` where the game runs: plain numpy, so the window draws the
+prediction overlays (`lean.view.play.overlays`) without the model, at any tick it holds.
 """
 
 from __future__ import annotations
@@ -114,6 +118,120 @@ class Events:
 
 
 @dataclasses.dataclass(frozen=True)
+class Hidden:
+    """(N,) per ship: the enemies a team has a sighting of and does not see on this tick.
+    shown: the ship is one (the other team's, seen at least once, not seen dead, out of sight
+    now). x, y (m), heading (rad): a pose of it (where the team last saw it, or where its
+    dead reckoning puts it now); age: the seconds since the team saw it. Rows not shown are
+    zero."""
+
+    shown: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    heading: np.ndarray
+    age: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class Actions:
+    """(N, ...) per ship: a 42-way joint action distribution as its three marginals, stick
+    (N, STICKS), power (N, POWERS) and fire (N, FIRES) (lean.contract's levels), float32.
+    shown (N,): the rows the head is trained on; the others are zero."""
+
+    shown: np.ndarray
+    stick: np.ndarray
+    power: np.ndarray
+    fire: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class NextState:
+    """The next-state head at the longest horizon the network has. ticks: () that horizon
+    in ticks. columns (C,): the head's column names (ModelConfig.motion_columns). change and
+    spread (N, C): the expectation and the standard deviation of each column's categorical,
+    in the column's units. x, y (m), heading (rad): the pose `ticks` after the state the
+    network read, the head's target turned back into the world: the ship's dead reckoning
+    plus the expected along and across, its constant turn plus the expected heading change.
+    sigma (N,): the position's spread, metres per axis (the root mean square of the along
+    and the across spreads). The rows are `Heads.observed`; the others are zero."""
+
+    ticks: np.ndarray
+    columns: np.ndarray
+    change: np.ndarray
+    spread: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    heading: np.ndarray
+    sigma: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class Critic:
+    """The critic's value per level: levels (L,) the level names
+    (ModelConfig.value_level_names), values (N, L) float32 in the critic's units, decoded
+    with the checkpoint's own support (LearnConfig.value_range); zero outside `Heads.own`."""
+
+    levels: np.ndarray
+    values: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class Heads:
+    """(N, ...) per ship: a network side's outputs on the tick that led to this frame, as
+    `Ships.action` is the action of that tick. The network read the state before the tick
+    (the frame before this one) and these are its predictions from there, decoded to plain
+    numbers. own (N,): its living ships then; observed (N,): the rows it saw, its own and the
+    living enemies in its sight (the rows the auxiliary heads are trained on).
+
+    policy: its action distribution for its own ships (the action sampled from it is this
+    frame's `Ships.action`). next_state: see `NextState`. hit (N, 3): the outcome of the
+    bullet the ship emits on the tick (missed, hit an enemy, hit a team-mate; observed rows).
+    incoming (N, 3): what hits the ship on the tick (none, a bullet, a collision) and damage
+    (N,): the expected shield points of a hit, given one (observed rows). seen (N,): the
+    probability that the ship is in a living enemy's sight after the tick (own rows; the
+    truth is this frame's `Ships.visible` for the other team).
+    value: the critic, or None when the view cannot decode it (the checkpoint's value range
+    is not known) or cannot give the critic its inputs. enemy_action: the enemy-action head's
+    distribution for the enemies in sight, or None for a network without the head."""
+
+    own: np.ndarray
+    observed: np.ndarray
+    policy: Actions
+    next_state: NextState
+    hit: np.ndarray
+    incoming: np.ndarray
+    damage: np.ndarray
+    seen: np.ndarray
+    value: Critic | None = None
+    enemy_action: Actions | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Side:
+    """What one team knows and predicts. last_seen: its hidden enemies where it last saw
+    them (the game's own record, core.enemy_view), of this frame's state; None without fog.
+    dead_reckoning: the same enemies where the scripted agent's dead reckoning puts them now
+    (lean.scripted.opponent.dead_reckon); None for a network side and without fog. heads: a
+    network side's outputs (`Heads`); None for a scripted side and at a deal."""
+
+    last_seen: Hidden | None = None
+    dead_reckoning: Hidden | None = None
+    heads: Heads | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Predictions:
+    """Each team's `Side` (None for a side with nothing: a scripted side without fog)."""
+
+    team0: Side | None = None
+    team1: Side | None = None
+
+    def of(self, team: int) -> Side | None:
+        """The side of `team` (0 or 1)."""
+        return (self.team0, self.team1)[team]
+
+
+@dataclasses.dataclass(frozen=True)
 class Snapshot:
     """One tick of one environment. tick: ticks into the episode; clock and episode_length (the
     longest possible game, core.longest_game_ticks) in seconds. arena_radius: the zone's radius
@@ -123,7 +241,9 @@ class Snapshot:
     maximum (m). fogged: the game hides what each team
     cannot see; tracking: the tracking circle is on (GameConfig.fog_tracking). result: -1 while
     playing, 0 or 1 the winning team, 2 a draw. log_index_per_level: ln n per field level;
-    stall_angle: the angle of attack the trails scale their vortices by (rad)."""
+    stall_angle: the angle of attack the trails scale their vortices by (rad). predictions:
+    what each side knows and predicts (`Predictions`), or None for a snapshot made without
+    them."""
 
     ships: Ships
     bullets: Bullets
@@ -143,6 +263,7 @@ class Snapshot:
     log_index_per_level: float
     stall_angle: float
     type_names: tuple[str, ...]
+    predictions: Predictions | None = None
 
 
 def sight_egg(frame: Snapshot) -> tuple[float, float, float]:
@@ -321,10 +442,12 @@ def snapshot(
     step_out: StepOut | None = None,
     previous: State | None = None,
     fields: Fields | None = None,
+    predictions: Predictions | None = None,
 ) -> Snapshot:
     """The snapshot of one environment of `state`. step_out and previous: the tick that led to
     it and the state before it (its deaths, kills and collisions); None at a deal. fields: the
-    episode's fields when already taken (they are fixed within an episode)."""
+    episode's fields when already taken (they are fixed within an episode). predictions: what
+    each side knows and predicts (lean.view.predictions), carried as given."""
     exists = state.exists[environment]
     ships = _ships(config, state, environment, exists)
     if step_out is None or previous is None:
@@ -358,6 +481,7 @@ def snapshot(
         log_index_per_level=card.LN_SQRT2,
         stall_angle=float(torch.as_tensor(state.constants["stall"]).flatten()[0]),
         type_names=tuple(TYPE_LABELS.get(name, name) for name in card.TYPE_NAMES),
+        predictions=predictions,
     )
 
 

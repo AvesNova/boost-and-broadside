@@ -22,6 +22,7 @@ files below (`tests/test_imports.py` holds this in a fresh interpreter).
 | `match.py` | `MatchSettings`, `map_game`, `checked_agent`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side; `pilot`, one ship flown; `moment` / `restore` / `change`, the match kept at a tick, played on from it, its agents and pilot changed), `record`. |
 | `maps.py` | `Map`, `DEFAULT` (the game's own), `Maps` (saved maps by name). |
 | `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. `to_v2(frame)` fills the renderer's snapshot (`play.snapshot`: no zones, no respawns; the shrinking boundary shown at 0 once past it). |
+| `predictions.py` | What each side knows and predicts, made where the game runs and put on every frame as numpy (`snapshot.Predictions`): a network side's full pass (`network_decision`) and its heads decoded with the model's own supports, each team's last sighting of the enemies it does not see, a scripted side's dead reckoning of them. Prediction overlays, below. |
 | `index_map.py` | The one field texture builder: ln n on a grid from `lean.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
 | `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
 | `interface.py` | The video's HUD: top bar, kill feed, minimap card, collision labels, the result card. |
@@ -30,6 +31,7 @@ files below (`tests/test_imports.py` holds this in a fresh interpreter).
 | `play/loop.py` | `MatchLoop`: the game runs in a child process ahead of the screen; the window keeps every frame and plays them back (pause, step, x1/4 to x8, scrubber, seek, kill markers). `fly(ship)` and `play(agents)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. |
 | `play/game_process.py` | The game process: `Game` (the match with its bounded history of moments; `branch(tick, agents, pilot)`) and `produce` (the messages both ways, in its docstring). |
 | `play/flight.py` | The pilot's inputs as an action (`INPUTS`, `action`), and the names an action is written with (`stick_name`, `POWER_NAMES`). |
+| `play/overlays.py` | The prediction overlays on the window's side: the table of them (`OVERLAYS`), the viewer's choices, and `Reading`, what they read from the frames with a tick on screen (which are offered, whose arrays, the bullet paths ahead, the ghosts). `render/predictions.py` turns the arrays into drawing tables, `interface/overlays.py` is the top bar's popup, and the selection card (`interface/inspector.py`) has the readouts. |
 | `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), `take_control`, `release`, `set_side`, views, themes, camera, selection, the notices of what is not ported. |
 | `play/map_panel.py` | The Map / mode panel: New map, Restart match, Save map and the map form on the session's settings; an edit plays from the next match. |
 | `play/interface/` | The cards and the menu. `agents.py` is a team's agent control (scripted, or a typed `net:` spec), shared by the New match page and the fleets card; `flying.py` the flying HUD; `shortcuts.py` the shortcuts and the flight keys. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
@@ -56,6 +58,9 @@ Commands (from the repository root, `PYTHONPATH=.`, `uv run --no-sync`):
 over the map: `--ships-per-team` (one number for both teams, or two), `--fields N` (the map's
 `field_count`; 0 plays without fields), `--no-tracking` (no tracking circle). `--fly SHIP`
 starts the match with that ship flown (its index, team 0's ships first).
+`--overlays NAME ...` turns prediction overlays on at the start (the names of
+`play.overlays.OVERLAYS`), `--overlay-side 0|1` picks whose arrays they draw and `--truth`
+draws the truth beside them.
 
 A self-play video of a checkpoint's averaged weights at 16v16 (`--name B16CR35C` writes
 `B16CR35C-16v16-seed0.mp4` and its stills):
@@ -75,10 +80,14 @@ set `PYGLFW_LIBRARY_VARIANT=x11`.
 `net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]` (lean.eval.store.network_agents;
 ema, the averaged weights, by default; one weights kind per side). A network side is loaded by
 `lean.eval.evaluator.load_policy` (the evaluator's own loader: the checkpoint's model config,
-`nearest` applied, its bf16 setting) and stepped as the evaluation runner steps its seats:
-`lean.model.agent.network_step` on the team's `lean.game.observe` view, the recurrent carry
-starting at zero at the deal and carried tick to tick, one position offset per game drawn for
-the network's `offset_span`, the joint action sampled from the logits (the match's generator).
+`nearest` applied, its bf16 setting) and stepped as the evaluation runner steps its seats, on
+the team's `lean.game.observe` view, the recurrent carry starting at zero at the deal and
+carried tick to tick, one position offset per game drawn for the network's `offset_span`, the
+joint action sampled from the logits (the match's generator). The step is one full pass of
+the policy (`predictions.full_step`: `Policy.sequence` over the one tick), which gives
+`lean.model.agent.network_step`'s joint action, logits and carry bit for bit on the CPU and
+the auxiliary heads with them (`tests/test_predictions.py` holds it for the default model and
+seven variations, and that a match's frames are the acting step's).
 On the CPU (bf16 only applies on a GPU, as in the runner), batch 1, `--threads` torch threads
 (4 by default: at batch 1 more threads contend; 16 on the laptop was several times slower).
 Check: B16CR35C's averaged weights against the scripted yardstick at 4v4, seed 0, won on both
@@ -104,7 +113,8 @@ page (map, ships per team, field count, spawn rule, fog and tracking, lineup, se
 team's agent: scripted or a typed `net:` spec), the menu's Maps page (every map setting;
 Save, Rename, Delete, Play) and the Map / mode panel (New map, Restart match, Save map, every
 map setting; a change plays from the next match). Network sides play in the live window as
-in the video (`--agent0`, `--agent1`, or the New match page).
+in the video (`--agent0`, `--agent1`, or the New match page). The prediction overlays (the
+top bar's Overlays button, or `--overlays`; their own section below).
 
 ## Flying a ship, and changing a side (branching)
 
@@ -156,13 +166,70 @@ network side and with a thinned history).
   the screen a frame or two. Not measured on the laptop, where a 4v4 match simulated in 4-5 s
   per 1,050 ticks (Numbers, below; about 5 ms a tick, before the game's current rules).
 
+## Prediction overlays
+
+What each side knows and predicts is computed in the game process on every tick, decoded
+there to plain numbers and carried by the frame (`snapshot.Predictions`: a `Side` per team),
+whether or not an overlay is on. So a toggle never changes the match, scrubbing shows the
+predictions of any tick, and whatever saves the frames keeps them. An overlay is offered
+when the frames on screen hold its arrays (`play.overlays.Reading.offered`).
+
+Timing: a frame's `Heads` are the network's outputs on the tick that led to it (it read the
+state of the frame before), as `Ships.action` is that tick's action. With tick p on screen
+the ghosts and the state readouts read frame p + 1's heads, what the side predicts from the
+state on screen (at the last frame received, and always while a ship is flown, frame p's,
+one tick old); the two action readouts read frame p's own heads, the decision behind the
+action the card shows. A team's memory is of the frame's own state.
+
+| Overlay | Offered | What feeds it |
+|---|---|---|
+| True bullet paths | always | No game code: a bullet keeps its slot while it flies, so its path is its positions in the later frames the window holds; past the last frame, straight on from its velocity (approximate: a bullet slows about 3% a tick, so after 11 ticks the straight line is about 70 m too long, and it does not bend in a field). |
+| Next-state ghosts | a network side | The `next_state` head at the network's longest horizon: each column's expectation and spread over the model's own bins (`Policy.next_state_centres`), turned back into a world pose by inverting the target (`predictions.next_state_pose`: dead reckoning plus the along and across columns in the ship's frame, constant turn plus the heading column), for the rows the head trains on (the side's living ships and the living enemies in its sight). The sigma circle is the root mean square of the along and across spreads. Truth: the frame at the ghost's tick. |
+| Last seen | fog on, either kind of side | The game's own record (`core.enemy_view`: seen once, not seen dead, ticks since seen above 0), opacity by age (`FADE_SECONDS`). Replaces the old belief ghosts: there is no belief head. |
+| Dead reckoning | fog on, a scripted side | The scripted agent's own call (`scripted.opponent.dead_reckon` of the enemy view by the time since seen), opacity by age, a line back to the last sighting. |
+| Policy (card) | a network side | The marginals of its joint action distribution (stick, power, fire) for the selected ship of its own, the action taken outlined. |
+| Value (card) | a network side whose value decodes | `value_logits` decoded per level (`lean.model.value.decode_value`) in the critic's units. There is no win-probability head, so no outcome meters. |
+| Shot outcome (card) | a network side | The `hit` head: P(enemy), P(team-mate) for the bullet of the tick. Replaces the old shot path's readout; there is no path head, so no path. |
+| Incoming hit (card) | a network side | The `incoming` head's P(bullet), P(collision) and the `damage` head's expected damage of a hit. |
+| Seen by the enemy (card) | a network side | The `seen` head for its own ships; with the truth, the frame's own sight test. |
+| Enemy action (card) | a network with `enemy_action_head` | Its marginals for the selected enemy in sight, the action taken outlined. |
+
+Dropped with their settings, for want of a head: the predicted shot path, the belief ghosts'
+sigma circles, the density cells (and the triangle pass that only drew them), the four-way
+outcome meters.
+
+The critic's values need the checkpoint's value range, which `lean.eval.evaluator.load_policy`
+does not return: `predictions.checkpoint_value_support` reads the checkpoint's `learn_config`
+through `lean.train.checkpoint_learn_config` (the trainer's own reading of a saved learn
+config) and builds `lean.learn.returns.value_support` on the model's bins. That loads the
+checkpoint file a second time when a side is seated. When the learn config does not rebuild,
+or its critic levels are not the model's, no value is carried and the Value overlay is not
+offered for that side.
+
+Critics that read more than the observation (`predictions.critic_inputs`): the privileged
+critic and the state critic get their records from the true state by the model's own
+functions (`privileged_record`, `state_critic_record`), and the policy logits and the carry
+stay the acting step's (tested). A state critic sized for fewer ship slots or field slots than
+the match has, and the opponent-win-rate critic (its input is the league's estimate, which a
+match here does not have), step with `acting_only` and carry no value.
+
+Cost at 4v4 (the sandbox's 4 shared cores, 2 threads, the default model, 2026-12-20, two
+runs of 400 ticks, medians, the first with other jobs on the machine): the acting step 4.6 to
+6.0 ms a network side a tick, the full pass 4.2 to 5.8 ms (never slower than the acting step
+in a run), the full pass with its decode 4.8 to 6.9 ms, so 0.2 to 0.8 ms more than the
+acting step; the two teams' memory 0.2 to 0.3 ms a tick, 0.65 to 1.1 ms when a scripted
+side's dead reckoning is made too. A frame's arrays grow from 5,696 B to 7,764 B
+(a network against the scripted agent: 1,796 B in 25 arrays for the network side, 272 B in 10
+for the scripted one), 9,288 B (two networks) or 6,240 B (two scripted sides); pickled, as it
+crosses to the window, from 8,068 B to 11,576 B, 13,683 B or 9,354 B. The arrays are per ship,
+so the bytes grow with the ship count.
+
 ## Not ported yet (each says so in the window when asked for)
 
 | Feature | Its reference in `play/` (unchanged, importing the old game, not imported) | What porting takes |
 |---|---|---|
 | Tuning panel ("Ships") | `tuning.py`, `tuning_panel.py` | It retunes the old game's rules and card live; the game's card is derived by `lean.game.tuning`: a new panel over its design inputs, or the web tool's. Large. |
-| The rest of the old sides | `sides.py` | Changing a side is ported (above). Still only there: an agent's sampling temperature (the old fleets card's slider), the list of the local runs' policies to pick from, the warning for an agent trained with another card or lineup, and the decision's inputs kept for the prediction overlays. Its scripted agents (the chaser, Imugi and its doctrines) and its CUDA graph are the old game's. |
-| Prediction overlays (all, including True bullet paths) | `overlays.py`, `predictions.py`, `render/predictions.py`, `interface/overlays.py` | They read the old game and Yemong's heads. The policy here has next-state logits (6 bins per ship), hit logits and value logits: next-state ghosts and the value card could be decoded by running the network for a side in the game process and sending its outputs with each frame; shot path, belief, density, enemy action and dead reckoning have no head. The renderer still takes a `predictions` argument for them. The selection card's readouts (the predicted action, the critic's values) went with the port: src/bnb/play/interface/inspector.py has them. |
+| The rest of the old sides | `sides.py` | Changing a side is ported (above). Still only there: an agent's sampling temperature (the old fleets card's slider), the list of the local runs' policies to pick from, and the warning for an agent trained with another card or lineup. Its scripted agents (the chaser, Imugi and its doctrines) and its CUDA graph are the old game's. |
 | Replays (save, open) | `replay.py` | The old replays re-simulate the old game; the window keeps every frame of a match in memory instead. Saving the frames would be small. The menu's Replays and Save replay say so. |
 | The frame-time benchmark | `benchmark.py` | It drives the old session's options. |
 | The old maps and modes | `maps.py` | Replaced by `lean.view.maps`; kept for its modes (team deathmatch, frontline) and fixed layouts, which the game does not have yet. |
@@ -188,5 +255,8 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 - Porting the features above; each port deletes its reference file (`interface/flying.py`
   is the ported HUD now; `sides.py` stays for what the table lists).
 - Flying: a gamepad map (none existed); whether the view should switch to the pilot's team.
+- Prediction overlays: the bullet paths past the last frame ignore the bullet's slowing
+  and the fields; the overlays draw in a team's fogged view too (the old shell's did); the
+  optional horizon heads (fate, horizon incoming, damage and shield) have no readout.
 - Starting a match blocks the window until the game process has dealt it (about 3 s on a
   laptop: the child's imports), as before.

@@ -4,12 +4,18 @@ Each team is a side: the default scripted agent (ScriptedConfig(), the yardstick
 network from an agent spec `net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]`
 (lean.eval.store.network_agents, ema by default). A network side is loaded and stepped as the
 evaluation runner plays its seats: the policy from lean.eval.evaluator.load_policy (the
-checkpoint's model config, `nearest` applied), run through lean.model.agent.network_step on
-the team's view (lean.game.observe), its recurrent carry zeroed at the deal and carried from
-tick to tick, a position offset drawn once per game (scaled by the network's offset_span),
-the joint action sampled from its logits. The scripted agent decides for every ship in one
-call; each team's ships take their own side's moves. The game half of the tick is
-lean.game.tick.
+checkpoint's model config, `nearest` applied), run on the team's view (lean.game.observe),
+its recurrent carry zeroed at the deal and carried from tick to tick, a position offset
+drawn once per game (scaled by the network's offset_span), the joint action sampled from its
+logits. The step is the policy's full pass (lean.view.predictions.network_decision), which
+gives lean.model.agent.network_step's joint action, logits and carry and the other heads
+with them. The scripted agent decides for every ship in one call; each team's ships take
+their own side's moves. The game half of the tick is lean.game.tick.
+
+Every frame carries what each side knows and predicts (lean.view.snapshot.Predictions): a
+network side's outputs of the tick that led to it, and each team's memory of the enemies it
+does not see. They are outputs, not state: nothing of them is in a `Moment`, and the match
+plays the same whether or not anyone reads them.
 
 One ship may be flown (`Match.pilot`): its side still decides for the whole team (a network
 side's carry moves on as ever) and the pilot's action then replaces that ship's row. A match
@@ -32,10 +38,10 @@ from lean.eval.evaluator import load_policy
 from lean.eval.store import network_agents
 from lean.game import card, core
 from lean.model import draw_position_offset
-from lean.model.agent import network, network_step
 
+from . import predictions
 from .index_map import IndexGrid, build
-from .snapshot import Fields, Snapshot, fields_of, snapshot
+from .snapshot import Fields, Heads, Predictions, Snapshot, fields_of, snapshot
 
 SCRIPTED = "scripted"
 WEIGHTS = ("live", "ema", "uniform")  # a network side's weights kinds (lean.learn's checkpoint)
@@ -153,31 +159,37 @@ class MatchSettings:
 
 @dataclasses.dataclass
 class NetworkSide:
-    """A team played by a network: the Network (weights and precision), its policy config,
-    its recurrent carry and its position offset for this game."""
+    """A team played by a network: its policy (the weights, in eval mode) and precision, its
+    policy config, its recurrent carry and its position offset for this game, and the
+    critic's support its values are decoded with (None: not known, no values shown)."""
 
-    network: object
+    policy: object
+    bf16: bool
     config: object
     carry: torch.Tensor
     offset: torch.Tensor
+    support: object = None
 
 
 def load_side(spec: str) -> tuple:
     """The policy of one `net:` spec (a single weights kind) on the CPU and its bf16 setting,
-    as lean.eval.evaluator.load_policy gives them. Fails when the spec does not load."""
+    as lean.eval.evaluator.load_policy gives them, and the critic's support from the
+    checkpoint's learn config (lean.view.predictions.checkpoint_value_support; None when it
+    is not known). Fails when the spec does not load."""
     agents = network_agents(spec)
     if len(agents) != 1:
         raise ValueError(f"{spec!r}: one weights kind per side, not {len(agents)}")
-    return load_policy(agents[0], "cpu")
+    policy, bf16 = load_policy(agents[0], "cpu")
+    return policy, bf16, predictions.checkpoint_value_support(agents[0].checkpoint, policy.config)
 
 
 def seated(loaded: tuple, slots: int, generator: torch.Generator) -> NetworkSide:
     """A loaded policy (`load_side`) as a side: a zero carry for `slots` ships and a position
     offset drawn from `generator`."""
-    policy, bf16 = loaded
+    policy, bf16, support = loaded
     offset = draw_position_offset(policy.config, 1, generator, "cpu")
     return NetworkSide(
-        network(policy, bf16), policy.config, policy.initial_carry(1, slots, "cpu"), offset
+        policy, bf16, policy.config, policy.initial_carry(1, slots, "cpu"), offset, support
     )
 
 
@@ -221,7 +233,9 @@ class Match:
     """One game on the CPU. `snapshots()` yields the deal's snapshot, then one per tick to
     the end (the last carries the result); `index` is the deal's index texture for the
     fields. `pilot` is the flown ship (its index among the ships, team 0 first; None: every
-    ship is its side's); `done` says the game is over; `tick` counts the ticks played."""
+    ship is its side's); `done` says the game is over; `tick` counts the ticks played.
+    `decided` holds each network side's outputs of the last tick decided (None for a
+    scripted side and before the first), which the tick's frame carries."""
 
     def __init__(self, settings: MatchSettings, pilot: int | None = None) -> None:
         self.settings = settings
@@ -242,6 +256,7 @@ class Match:
         self.ship_slots = torch.nonzero(self.state.exists[0])[:, 0]  # a ship's slot, by index
         self.pilot = self.checked_pilot(pilot)
         self.done = False
+        self.decided: list[Heads | None] = [None, None]
 
     @property
     def tick(self) -> int:
@@ -256,8 +271,10 @@ class Match:
 
     def decide(self, state, flown: tuple[int, int, int] | None = None) -> torch.Tensor:
         """(1, N, 3) the tick's moves: each team's ships from its own side, and the flown
-        ship's row replaced by `flown` ([stick, power, fire]; NEUTRAL when not given)."""
+        ship's row replaced by `flown` ([stick, power, fire]; NEUTRAL when not given). Each
+        network side's outputs of the tick are left in `decided`."""
         action = torch.zeros((1, self.slots, 3), dtype=torch.long)
+        self.decided = [None, None]
         if any(side is None for side in self.sides):
             uniforms = scripted.draw_uniforms(1, self.slots, self.generator, "cpu")
             action, _ = scripted.decide(self.agent, state, None, None, uniforms)
@@ -265,7 +282,9 @@ class Match:
             if side is None:
                 continue
             view = game.observe(self.config, state, team)
-            step = network_step(side.network, view, side.carry, side.offset, self.generator)
+            step, self.decided[team] = predictions.network_decision(
+                side, view, state, team, self.generator
+            )
             side.carry = step.carry
             mine = (state.team == team)[..., None]
             action = torch.where(mine, split_joint(step.joint), action)
@@ -286,15 +305,34 @@ class Match:
         return previous, out
 
     @torch.no_grad()
+    def known(self, decided: list[Heads | None]) -> Predictions | None:
+        """What each side knows and predicts, for the frame of the state as it is: each
+        team's memory of this state and `decided`, the network sides' outputs of the tick
+        that led here."""
+        scripted_sides = tuple(side is None for side in self.sides)
+        return predictions.predictions(self.state, scripted_sides, decided)
+
+    @torch.no_grad()
     def frame(self) -> Snapshot:
-        """The snapshot of the state as it is, without a tick's events (the deal's)."""
-        return snapshot(self.config, self.state, fields=self.fields)
+        """The snapshot of the state as it is, without a tick's events or a network side's
+        outputs (the deal's)."""
+        return snapshot(
+            self.config,
+            self.state,
+            fields=self.fields,
+            predictions=self.known([None, None]),
+        )
 
     def step(self, flown: tuple[int, int, int] | None = None) -> Snapshot:
         """Play one tick and return its snapshot."""
         previous, out = self.advance(flown)
         return snapshot(
-            self.config, self.state, step_out=out, previous=previous, fields=self.fields
+            self.config,
+            self.state,
+            step_out=out,
+            previous=previous,
+            fields=self.fields,
+            predictions=self.known(self.decided),
         )
 
     def snapshots(self) -> Iterator[Snapshot]:

@@ -1,5 +1,5 @@
 """The top bar, always shown, one row: the menu button, the view selector, the overlays
-button (prediction overlays are not ported yet: it says so), the true-size switch, the dot
+button and its submenu (`overlays`: the prediction overlays), the true-size switch, the dot
 grid's pattern and the distance contours' shapes, the Map / mode panel's button, the Ships
 button (the tuning panel, not ported yet), New map and Restart on the left; the objective
 and the clock in the middle; the speed controls on the right (pause or play, a tick while
@@ -19,6 +19,7 @@ from imgui_bundle import imgui
 
 from ..loop import TIME_SCALE_LABELS, TIME_SCALES
 from ..selection import Selection
+from . import overlays
 from .cards import window
 from .controls import button, icon_button, menu_icon, pause_icon, play_icon, step_icon, tooltip, u32
 from .inspector import ROLE_NAMES
@@ -89,8 +90,7 @@ def draw(interface: Interface, layout: Layout) -> None:
         if view:
             imgui.pop_style_color()
     imgui.same_line(0.0, 14.0 * scale)
-    if button(controls, "overlays", "Overlays", "Draw what the agents predict (not ported yet)"):
-        session.toggle_overlays()
+    overlays.draw_button(interface)
     imgui.same_line(0.0, 2.0 * scale)
     if button(
         controls,
