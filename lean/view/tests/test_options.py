@@ -40,6 +40,11 @@ def test_the_smoke_checks_flags_parse_to_a_four_against_four(tmp_path):
     assert (options.offscreen, options.frames) == (frames, 30)
 
 
+def test_the_fly_flag_names_the_ship_flown_from_the_deal():
+    assert parsed().fly is None
+    assert parsed("--fly", "3").fly == 3
+
+
 def test_one_size_is_both_teams_and_two_are_each_teams(tmp_path):
     maps = stores(tmp_path)
     assert parsed("--ships-per-team", "3").settings(maps).ships_per_team == (3, 3)

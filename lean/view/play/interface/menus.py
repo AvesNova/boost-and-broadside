@@ -21,6 +21,7 @@ from imgui_bundle import imgui
 from ...maps import Map, Maps
 from ...match import SCRIPTED, MatchSettings
 from ..render.bullets import STYLES as BULLET_STYLES
+from .agents import agent_control
 from .controls import button, switch, tooltip
 from .map_editor import MapEditor
 from .map_form import LABEL_WIDTH, MapForm, draw_fleets, draw_rows
@@ -52,9 +53,6 @@ BULLET_SLIDERS = (
 )
 # The map settings the New match page shows (the Maps page has every one).
 NEW_MATCH_ROWS = ("field_count", "spawn", "fog", "fog_tracking", "lineup")
-NETWORK = "network"  # the agent dropdown's entry for a `net:` spec
-NETWORK_PREFIX = "net:"
-AGENT_HINT = "net:CHECKPOINT[:live|ema|uniform]"
 
 
 @dataclasses.dataclass
@@ -102,19 +100,6 @@ class Draft:
     def settings(self) -> MatchSettings:
         """The match of the draft; fails saying what is wrong with it."""
         return self.form.match(self.seed, tuple(spec.strip() for spec in self.agents))
-
-
-def agent_kind(spec: str) -> str:
-    """The agent dropdown's entry for a spec: scripted, or a network."""
-    return SCRIPTED if spec == SCRIPTED else NETWORK
-
-
-def agent_of_kind(kind: str, spec: str) -> str:
-    """The spec after the dropdown chose `kind`: scripted, or the network spec typed so far
-    (its prefix alone to begin with)."""
-    if kind == SCRIPTED:
-        return SCRIPTED
-    return spec if spec.startswith(NETWORK_PREFIX) else NETWORK_PREFIX
 
 
 class Menu:
@@ -315,30 +300,16 @@ class Menu:
             self.page = "main"
 
     def _agent(self, interface: Interface, team: int) -> None:
-        """A team's agent: a dropdown (scripted, or a network) and, for a network, its
-        `net:` spec in a text box. Recorded as `new match/agent<team>`,
+        """A team's agent (`agents.agent_control`), recorded as `new match/agent<team>`,
         `new match/agent<team>/<kind>` and `new match/agent<team>/spec`."""
-        controls, draft, scale = interface.controls, self.draft, self.session.scale
-        name = f"new match/agent{team}"
-        kind = agent_kind(draft.agents[team])
-        imgui.set_next_item_width(110.0 * scale)
-        opened = imgui.begin_combo(f"##{name}", kind)
-        controls.record(name)
-        tooltip(f"Who plays {TEAM_NAMES[team]}: the scripted agent, or a trained network")
-        if opened:
-            for choice in (SCRIPTED, NETWORK):
-                if imgui.selectable(choice, choice == kind)[0]:
-                    draft.agents[team] = agent_of_kind(choice, draft.agents[team])
-                controls.record(f"{name}/{choice}")
-            imgui.end_combo()
-        if kind == NETWORK:
-            imgui.same_line()
-            imgui.set_next_item_width(-1.0)
-            _, draft.agents[team] = imgui.input_text_with_hint(
-                f"##{name} spec", AGENT_HINT, draft.agents[team]
-            )
-            controls.record(f"{name}/spec")
-            tooltip("net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]")
+        draft = self.draft
+        draft.agents[team], _ = agent_control(
+            interface.controls,
+            f"new match/agent{team}",
+            team,
+            draft.agents[team],
+            110.0 * self.session.scale,
+        )
 
     def _choices(
         self,

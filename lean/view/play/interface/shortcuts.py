@@ -1,8 +1,8 @@
-"""The keyboard: optional shortcuts for on-screen controls.
+"""The keyboard: optional shortcuts for on-screen controls, and the keys that fly a ship.
 
 Every shortcut names a `Session` method and appears in its control's tooltip; `KEYS` is
-the reference the key list (F1) shows. Flying a ship is not ported yet, so there are no
-flight keys (C says so).
+the reference the key list (F1) shows. `FLIGHT_KEYS` are the keys of each flight input
+(`lean.view.play.flight.INPUTS`, which says what each does to the flown ship's action).
 """
 
 from imgui_bundle import imgui
@@ -18,7 +18,7 @@ SHORTCUTS = (
     (imgui.Key.keypad_subtract, "-", "slower", "slower"),
     (imgui.Key.v, "V", "cycle_view", "next view: spectator, team 0, team 1"),
     (imgui.Key.f, "F", "toggle_follow", "follow the selected ship"),
-    (imgui.Key.c, "C", "toggle_control", "fly the selected ship (not ported yet)"),
+    (imgui.Key.c, "C", "toggle_control", "take control of the selected ship, or release it"),
     (imgui.Key.home, "Home", "fit", "fit the arena in the view"),
     (imgui.Key.z, "Z", "toggle_true_size", "ships at their true size, or never too small to see"),
     (imgui.Key.g, "G", "cycle_grid", "dot grid: off, square, triangle, hex"),
@@ -34,7 +34,22 @@ SHORTCUTS = (
 )
 LABELS = {method: label for _, label, method, _ in SHORTCUTS}
 
+# The flight keys: each flight input (lean.view.play.flight.INPUTS) and the keys that hold it.
+FLIGHT_KEYS = {
+    "dive": (imgui.Key.w,),
+    "climb": (imgui.Key.s,),
+    "left": (imgui.Key.a,),
+    "right": (imgui.Key.d,),
+    "snap": (imgui.Key.left_shift, imgui.Key.right_shift),
+    "sustain": (imgui.Key.left_ctrl, imgui.Key.right_ctrl),
+    "fire": (imgui.Key.space,),
+}
+
 KEYS = (
+    ("W / S", "dive (faster) / climb (slower); neither: coast, while flying"),
+    ("A / D", "turn left / right (Max)"),
+    ("Shift / Ctrl", "Snap / Sustain turn"),
+    ("Space", "fire"),
     ("click", "select a ship or a field"),
     ("drag / wheel", "pan / zoom"),
 ) + tuple(

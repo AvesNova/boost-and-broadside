@@ -7,9 +7,10 @@ renders the session's frames to PNG files instead (a check without a display).
     PYTHONPATH=. uv run --no-sync python -m lean.view.live [--map NAME]
         [--ships-per-team 4 | --ships-per-team 2 3] [--seed 0] [--fields 0]
         [--agent0 SPEC] [--agent1 SPEC] [--no-tracking] [--draw-vision]
-        [--view team0] [--theme NAME] [--offscreen DIR --frames N]
+        [--view team0] [--theme NAME] [--fly SHIP] [--offscreen DIR --frames N]
 
 SPEC: scripted (default) or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES].
+SHIP: the index of a ship to fly from the deal (team 0's ships first).
 See lean/view/NOTES.md.
 """
 

@@ -10,6 +10,12 @@ tick to tick, a position offset drawn once per game (scaled by the network's off
 the joint action sampled from its logits. The scripted agent decides for every ship in one
 call; each team's ships take their own side's moves. The game half of the tick is
 lean.game.tick.
+
+One ship may be flown (`Match.pilot`): its side still decides for the whole team (a network
+side's carry moves on as ever) and the pilot's action then replaces that ship's row. A match
+can be kept at a tick and played on from there exactly as it went (`Match.moment`,
+`Match.restore`), and its agents and its pilot can change between ticks (`Match.change`): the
+live window's branching (lean.view.play.game_process).
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ from collections.abc import Iterator
 import torch
 
 from lean import game, scripted
-from lean.contract import split_joint
+from lean.contract import State, split_joint
 from lean.eval.evaluator import load_policy
 from lean.eval.store import network_agents
 from lean.game import card, core
@@ -156,25 +162,68 @@ class NetworkSide:
     offset: torch.Tensor
 
 
-def network_side(spec: str, slots: int, generator: torch.Generator) -> NetworkSide:
-    """The network side of one `net:` spec (a single weights kind) on the CPU, with a zero
-    carry for `slots` ships and a position offset drawn from `generator`."""
+def load_side(spec: str) -> tuple:
+    """The policy of one `net:` spec (a single weights kind) on the CPU and its bf16 setting,
+    as lean.eval.evaluator.load_policy gives them. Fails when the spec does not load."""
     agents = network_agents(spec)
     if len(agents) != 1:
         raise ValueError(f"{spec!r}: one weights kind per side, not {len(agents)}")
-    policy, bf16 = load_policy(agents[0], "cpu")
+    return load_policy(agents[0], "cpu")
+
+
+def seated(loaded: tuple, slots: int, generator: torch.Generator) -> NetworkSide:
+    """A loaded policy (`load_side`) as a side: a zero carry for `slots` ships and a position
+    offset drawn from `generator`."""
+    policy, bf16 = loaded
     offset = draw_position_offset(policy.config, 1, generator, "cpu")
     return NetworkSide(
         network(policy, bf16), policy.config, policy.initial_carry(1, slots, "cpu"), offset
     )
 
 
+def network_side(spec: str, slots: int, generator: torch.Generator) -> NetworkSide:
+    """The network side of one `net:` spec on the CPU, with a zero carry for `slots` ships and
+    a position offset drawn from `generator`."""
+    return seated(load_side(spec), slots, generator)
+
+
+NEUTRAL = (0, 0, 0)  # an action row [stick, power, fire] that flies straight, coasting, no shot
+
+
+@dataclasses.dataclass(frozen=True)
+class Moment:
+    """A match at one tick, with all it takes to play on from there exactly as it went: the
+    game state, the generator's state, each team's agent spec and its network side (the
+    weights, the carry and the offset as of this tick; None for a scripted side), the flown
+    ship and whether the game is over. The tensors are the match's own, never changed in
+    place (every tick makes new ones), so keeping a moment copies only the generator's state."""
+
+    state: object
+    generator: torch.Tensor
+    agents: tuple[str, str]
+    sides: tuple[NetworkSide | None, ...]
+    pilot: int | None
+    done: bool
+
+    def size(self) -> int:
+        """The bytes this moment holds: the state's tensors, the generator's state and each
+        network side's carry (the weights and the game's constants are shared)."""
+        tensors = [
+            value
+            for value in (getattr(self.state, field.name) for field in dataclasses.fields(State))
+            if isinstance(value, torch.Tensor)
+        ]
+        tensors += [self.generator, *(side.carry for side in self.sides if side is not None)]
+        return sum(tensor.numel() * tensor.element_size() for tensor in tensors)
+
+
 class Match:
     """One game on the CPU. `snapshots()` yields the deal's snapshot, then one per tick to
     the end (the last carries the result); `index` is the deal's index texture for the
-    fields."""
+    fields. `pilot` is the flown ship (its index among the ships, team 0 first; None: every
+    ship is its side's); `done` says the game is over; `tick` counts the ticks played."""
 
-    def __init__(self, settings: MatchSettings) -> None:
+    def __init__(self, settings: MatchSettings, pilot: int | None = None) -> None:
         self.settings = settings
         self.config = settings.game_config()
         self.generator = torch.Generator().manual_seed(settings.seed)
@@ -190,9 +239,24 @@ class Match:
         ]
         self.fields: Fields = fields_of(self.state)
         self.index: IndexGrid = build(self.fields, self.config.arena_radius)
+        self.ship_slots = torch.nonzero(self.state.exists[0])[:, 0]  # a ship's slot, by index
+        self.pilot = self.checked_pilot(pilot)
+        self.done = False
 
-    def decide(self, state) -> torch.Tensor:
-        """(1, N, 3) the tick's moves: each team's ships from its own side."""
+    @property
+    def tick(self) -> int:
+        """The ticks played so far."""
+        return int(self.state.tick[0])
+
+    def checked_pilot(self, pilot: int | None) -> int | None:
+        """A flown ship as the match takes it: None, or the index of one of its ships."""
+        if pilot is not None and not 0 <= pilot < len(self.ship_slots):
+            raise ValueError(f"ship {pilot}: the match has ships 0 to {len(self.ship_slots) - 1}")
+        return pilot
+
+    def decide(self, state, flown: tuple[int, int, int] | None = None) -> torch.Tensor:
+        """(1, N, 3) the tick's moves: each team's ships from its own side, and the flown
+        ship's row replaced by `flown` ([stick, power, fire]; NEUTRAL when not given)."""
         action = torch.zeros((1, self.slots, 3), dtype=torch.long)
         if any(side is None for side in self.sides):
             uniforms = scripted.draw_uniforms(1, self.slots, self.generator, "cpu")
@@ -205,21 +269,88 @@ class Match:
             side.carry = step.carry
             mine = (state.team == team)[..., None]
             action = torch.where(mine, split_joint(step.joint), action)
+        if self.pilot is not None:
+            action = action.clone()
+            row = NEUTRAL if flown is None else flown
+            action[0, self.ship_slots[self.pilot]] = torch.tensor(row, dtype=torch.long)
         return action
 
     @torch.no_grad()
+    def advance(self, flown: tuple[int, int, int] | None = None) -> tuple:
+        """Play one tick (`flown`: the pilot's action, when a ship is flown). Returns the
+        state before it and the tick's StepOut, for a snapshot."""
+        previous = self.state
+        action = self.decide(previous, flown)
+        self.state, out = game.tick(self.config, previous, action, self.generator)
+        self.done = bool(out.done[0])
+        return previous, out
+
+    @torch.no_grad()
+    def frame(self) -> Snapshot:
+        """The snapshot of the state as it is, without a tick's events (the deal's)."""
+        return snapshot(self.config, self.state, fields=self.fields)
+
+    def step(self, flown: tuple[int, int, int] | None = None) -> Snapshot:
+        """Play one tick and return its snapshot."""
+        previous, out = self.advance(flown)
+        return snapshot(
+            self.config, self.state, step_out=out, previous=previous, fields=self.fields
+        )
+
     def snapshots(self) -> Iterator[Snapshot]:
         """The deal, then every tick until the game ends."""
-        config, state = self.config, self.state
-        yield snapshot(config, state, fields=self.fields)
-        while True:
-            action = self.decide(state)
-            previous = state
-            state, out = game.tick(config, state, action, self.generator)
-            self.state = state
-            yield snapshot(config, state, step_out=out, previous=previous, fields=self.fields)
-            if bool(out.done[0]):
-                return
+        yield self.frame()
+        while not self.done:
+            yield self.step()
+
+    # Going back, and changing who plays ---------------------------------------------------
+
+    def moment(self) -> Moment:
+        """The match as it is now, to `restore` later."""
+        sides = tuple(None if side is None else dataclasses.replace(side) for side in self.sides)
+        return Moment(
+            self.state,
+            self.generator.get_state(),
+            self.settings.agents,
+            sides,
+            self.pilot,
+            self.done,
+        )
+
+    def restore(self, moment: Moment) -> None:
+        """Go back to a moment of this match: from here it plays exactly as it did then."""
+        self.state, self.done, self.pilot = moment.state, moment.done, moment.pilot
+        self.generator.set_state(moment.generator)
+        self.sides = [None if side is None else dataclasses.replace(side) for side in moment.sides]
+        self.settings = dataclasses.replace(self.settings, agents=moment.agents)
+
+    def load(self, agents: tuple[str, str], current: tuple[str, str] | None = None) -> dict:
+        """The policies `change(agents, ...)` needs, by team: one per network side whose spec
+        differs from `current` (the match's agents now, when not given). Fails, with nothing
+        changed, when a spec is malformed or does not load."""
+        current = self.settings.agents if current is None else current
+        if len(agents) != len(current):
+            raise ValueError(f"agents {agents}: one per team")
+        return {
+            team: load_side(checked_agent(spec))
+            for team, spec in enumerate(agents)
+            if spec != SCRIPTED and spec != current[team]
+        }
+
+    def change(self, agents: tuple[str, str], loaded: dict, pilot: int | None) -> None:
+        """From this tick on, these agents play and this ship is flown (None: none). A side
+        whose spec stays keeps its carry; a network side that joins (`loaded`: its policy,
+        from `load`) starts from a zero carry, its position offset drawn from the match's
+        generator, team 0 first."""
+        pilot = self.checked_pilot(pilot)
+        for team, spec in enumerate(agents):
+            if spec == self.settings.agents[team]:
+                continue
+            self.sides[team] = (
+                None if spec == SCRIPTED else seated(loaded[team], self.slots, self.generator)
+            )
+        self.settings = dataclasses.replace(self.settings, agents=tuple(agents))
+        self.pilot = pilot
 
 
 def record(settings: MatchSettings) -> tuple[list[Snapshot], IndexGrid]:

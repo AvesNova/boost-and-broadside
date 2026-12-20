@@ -1,14 +1,15 @@
 """The flying HUD (bottom centre, while the player flies a ship): minimal and in the
 game's style, with no card behind it. The ship's name, its shield and energy as bars in
-the ring's colours, the power (reverse, coast, boost) and the stick (three levels each
-way) the keys are giving, the respawn wait while it is dead, and "Release"."""
+the ring's colours, the power (climb, coast, dive) and the stick (Sustain, Max and Snap each
+way) the keys are giving, "dead" once the ship is, and "Release"."""
 
 from typing import TYPE_CHECKING
 
 from imgui_bundle import imgui
 
-from bnb.controllers.human import human_action
+from lean.contract import POWERS, STICKS
 
+from .. import flight
 from . import cards
 from .controls import bar, button, u32
 from .shortcuts import shortcut
@@ -18,8 +19,9 @@ if TYPE_CHECKING:
     from .interface import Interface
     from .layout import Layout
 
-POWER_LABELS = ("reverse", "coast", "boost")
-POWER_ORDER = (2, 0, 1)  # the action's power index of each label
+POWER_ORDER = (flight.CLIMB, flight.COAST, flight.DIVE)  # the power row, slowest first
+assert sorted(POWER_ORDER) == list(range(POWERS))
+TURNS = sorted(flight.turn(stick) for stick in range(STICKS))  # the stick row, left to right
 
 
 def draw(interface: Interface, layout: Layout) -> None:
@@ -60,16 +62,14 @@ def draw(interface: Interface, layout: Layout) -> None:
             )
             y += line + 4.0 * scale
     else:
-        draw_list.add_text(
-            imgui.ImVec2(left, y), text, f"respawn in {ships.respawn_wait[ship]:.1f} s"
-        )
+        draw_list.add_text(imgui.ImVec2(left, y), text, "dead")
 
     # The power and the stick the keys give now.
-    action = human_action(loop.inputs)
-    power, stick = int(action.power), int(action.stick)
+    stick, power, _ = flight.action(loop.inputs)
     x = left + 52.0 * scale + bar_width + 26.0 * scale
     y = origin.y + line + 6.0 * scale
-    for label, index in zip(POWER_LABELS, POWER_ORDER, strict=True):
+    for index in POWER_ORDER:
+        label = flight.POWER_NAMES[index]
         on = power == index
         draw_list.add_text(imgui.ImVec2(x, y), text if on else muted, label)
         if on:
@@ -83,12 +83,11 @@ def draw(interface: Interface, layout: Layout) -> None:
         x += imgui.calc_text_size(label).x + 10.0 * scale
     x = left + 52.0 * scale + bar_width + 26.0 * scale
     y += line + 6.0 * scale
-    level = (stick + 1) // 2
-    signed = 0 if stick == 0 else (level if stick % 2 else -level)  # right positive
+    signed = flight.turn(stick)  # right positive
     cell, gap = 11.0 * scale, 3.0 * scale
-    for position in range(-3, 4):
+    for column, position in enumerate(TURNS):
         on = position != 0 and (0 < position <= signed or signed <= position < 0)
-        corner = imgui.ImVec2(x + (position + 3) * (cell + gap), y + 0.5 * (line - cell))
+        corner = imgui.ImVec2(x + column * (cell + gap), y + 0.5 * (line - cell))
         colour = team_colour if on else (text if position == 0 else track)
         size = cell if position else 0.45 * cell
         offset = 0.5 * (cell - size)
@@ -98,7 +97,8 @@ def draw(interface: Interface, layout: Layout) -> None:
             colour,
             2.0 * scale,
         )
-    draw_list.add_text(imgui.ImVec2(x + 7 * (cell + gap) + 6.0 * scale, y), muted, "stick")
+    label = "stick" if stick == 0 else flight.stick_name(stick)
+    draw_list.add_text(imgui.ImVec2(x + len(TURNS) * (cell + gap) + 6.0 * scale, y), muted, label)
 
     release = imgui.calc_text_size("Release").x + 2 * imgui.get_style().frame_padding.x
     imgui.set_cursor_screen_pos(

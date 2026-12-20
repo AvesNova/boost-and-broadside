@@ -14,6 +14,7 @@ import torch
 
 from lean.view.maps import DEFAULT, Map, Maps
 from lean.view.match import MAP_SETTINGS, SCRIPTED, MatchSettings
+from lean.view.play import flight
 
 WIDTH, HEIGHT = 1280, 900
 
@@ -66,6 +67,24 @@ def shell(tmp_path_factory):
     yield Shell(app, session, target, options, session.loop.settings, ships)
     session.close()
     context.release()
+
+
+def answered(loop, last: int = 0) -> None:
+    """Wait until the game process has answered every branch and sent tick `last`."""
+    while loop.awaiting or (loop.replay.last < last and not loop.finished):
+        loop.receive(block=True)
+
+
+def fresh_checkpoint(directory) -> str:
+    """The `net:` spec of a fresh untrained network's checkpoint in `directory`."""
+    from lean import model
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    policy = model.Policy(model.ModelConfig())
+    path = directory / "net.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+    return f"net:{path}:ema"
 
 
 def other_than(settings: MatchSettings) -> MatchSettings:
@@ -153,15 +172,9 @@ def test_a_match_that_cannot_start_leaves_the_current_one_playing(shell):
 
 def test_a_network_side_named_in_the_settings_plays_in_the_session(shell, tmp_path):
     """An agent spec reaches the game process: a fresh checkpoint's network plays team 0."""
-    from lean import model
-    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
-
-    torch.manual_seed(0)
-    policy = model.Policy(model.ModelConfig())
-    path = tmp_path / "net.pt"
-    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
     session = shell.session
-    settings = MatchSettings((1, 2), 0, (f"net:{path}:ema", SCRIPTED), {"field_count": 0})
+    spec = fresh_checkpoint(tmp_path)
+    settings = MatchSettings((1, 2), 0, (spec, SCRIPTED), {"field_count": 0})
     assert session.new_match(settings)
     loop = session.loop
     assert loop.sides == settings.agents
@@ -213,11 +226,119 @@ def test_the_features_not_ported_say_so(shell):
     for ask in (
         session.toggle_tuning,
         session.toggle_overlays,
-        session.toggle_control,
-        lambda: session.take_control(0),
         session.open_replays,
         session.save_replay,
     ):
         session.notice = ""
         ask()
         assert "not ported" in session.notice
+
+
+def test_a_ship_is_flown_with_the_keys_held_and_released_to_its_side(shell):
+    """Take control at the tick on screen, a few ticks with a full left turn held, release:
+    the camera follows and zooms in, the flying HUD and the Release controls draw, the held
+    keys are the flown ship's action, and the ship is its side's again after."""
+    from imgui_bundle import imgui
+
+    from lean.view.play.interface import shortcuts
+
+    session = shell.session
+    assert session.new_match(MatchSettings((2, 2), 3, game={"field_count": 0}))
+    loop, ship = session.loop, 1
+    answered(loop, 12)
+    session.seek(6)
+    session.select(shell.app.Selection("ship", ship))
+    shell.draw()
+    assert "take control" in shell.controls("selection") and not shell.controls("flying")
+    start = loop.position  # the tick on screen when control is taken
+    assert 0 < start < loop.replay.last
+    fitted = session.camera.metres_per_pixel
+    session.toggle_control()  # the C key's method
+    assert loop.awaiting == 1 and session.following == ship
+    assert session.camera.metres_per_pixel == fitted / shell.app.FLYING_ZOOM
+    answered(loop)
+    assert loop.pilot == ship and loop.replay.last == start == loop.position
+    io = imgui.get_io()
+    keys = [shortcuts.FLIGHT_KEYS[name][0] for name in ("left", "snap")]
+    for key in keys:
+        io.add_key_event(key, True)
+    held = [name in ("left", "snap") for name in flight.INPUTS]
+    for _ in range(40):  # frames, until a few flown ticks are on screen
+        shell.draw()
+        answered(loop, loop.asked + 1)
+        if loop.position >= start + 5:
+            break
+    assert loop.position >= start + 5 and list(loop.inputs) == held
+    # The first flown tick was asked for before the interface had read the keys.
+    rows = [tuple(frame.ships.action[ship]) for frame in loop.frames[start + 2 :]]
+    assert rows and set(rows) == {flight.action(held)}
+    assert {"release"} <= shell.controls("flying") and "release" in shell.controls("selection")
+    assert session.interface.layout().flying_hud is not None
+    for key in keys:
+        io.add_key_event(key, False)
+    shell.draw()
+    assert not loop.inputs.any()
+    flown = loop.position
+    session.toggle_control()  # the same key releases
+    answered(loop, flown + 10)
+    assert loop.pilot is None and session.following is None and loop.replay.last >= flown + 10
+    shell.draw(2)
+    assert not shell.controls("flying") and "take control" in shell.controls("selection")
+    session.select(None)
+
+
+def test_a_dead_ship_or_one_at_the_matchs_last_tick_is_not_taken(shell):
+    session = shell.session
+    assert session.new_match(MatchSettings((2, 2), 3, game={"field_count": 0}))
+    loop = session.loop
+    while not loop.finished:
+        loop.receive(block=True)
+    session.seek(loop.replay.last)
+    dead = np.flatnonzero(~loop.frames[loop.position].ships.alive)
+    assert len(dead)  # the match ended: a ship died
+    alive = np.flatnonzero(loop.frames[loop.position].ships.alive)
+    for ship in (int(dead[0]), *(int(ship) for ship in alive[:1])):  # nor one at the last tick
+        session.notice = ""
+        session.take_control(ship)
+        assert session.notice and loop.awaiting == 0 and loop.wanted[1] is None
+    died = next(event.tick for event in loop.replay.events if event.kind == "kill")
+    session.seek(died)
+    session.notice = ""
+    session.take_control(int(np.flatnonzero(~loop.frames[died].ships.alive)[0]))
+    assert "dead" in session.notice and loop.awaiting == 0 and loop.wanted[1] is None
+
+
+def test_a_side_changed_in_the_fleets_card_plays_from_the_tick_on_screen(shell, tmp_path):
+    """The session's settings follow the match's agents, so a restart plays them; a spec that
+    does not load, or of the wrong form, is a notice and nothing changes."""
+    session = shell.session
+    settings = MatchSettings((2, 2), 3, game={"field_count": 0})
+    assert session.new_match(settings)
+    loop, tick = session.loop, 5
+    answered(loop, 4 * tick)
+    session.seek(tick)
+    before = list(loop.frames[: tick + 1])
+    spec = fresh_checkpoint(tmp_path)
+    assert session.set_side(0, spec)
+    answered(loop, 2 * tick)
+    shell.draw()
+    changed = dataclasses.replace(settings, agents=(spec, SCRIPTED))
+    assert loop.settings == changed == session.settings
+    assert all(old is new for old, new in zip(before, loop.frames))
+    assert {"team0", "team1"} <= shell.controls("fleet")
+    assert shell.controls("fleet/team0") == {"agent"} == shell.controls("fleet/team1")
+    assert "fleet/team0/agent/spec" in session.interface.controls.current  # a network: its box
+    assert "fleet/team1/agent/spec" not in session.interface.controls.current
+    session.notice = ""
+    assert not session.set_side(1, "net:")  # the wrong form: said, nothing asked
+    assert session.notice and loop.awaiting == 0
+    session.notice = ""
+    assert session.set_side(1, f"net:{tmp_path / 'missing.pt'}")  # asked, then refused
+    answered(loop)
+    shell.draw()
+    assert "missing.pt" in session.notice and loop.settings == changed == session.settings
+    assert session.restart() and session.loop.settings == changed  # the agents on screen
+    assert session.set_side(0, SCRIPTED)
+    answered(session.loop)
+    shell.draw()
+    assert session.settings == settings == session.loop.settings

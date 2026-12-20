@@ -11,7 +11,7 @@ from lean.view.match import MAP_SETTINGS, SCRIPTED, SPAWN_RULES, MatchSettings
 
 pytest.importorskip("imgui_bundle")
 
-from lean.view.play.interface import map_form, menus  # noqa: E402
+from lean.view.play.interface import agents, map_form, menus  # noqa: E402
 from lean.view.play.interface.map_editor import THIS_MATCH, MapEditor  # noqa: E402
 from lean.view.play.interface.map_form import MapForm  # noqa: E402
 
@@ -132,11 +132,11 @@ def test_the_drafts_match_is_its_form_its_seed_and_its_agents(tmp_path):
 
 
 def test_the_agent_dropdown_keeps_a_typed_network_spec():
-    assert menus.agent_kind(SCRIPTED) == SCRIPTED and menus.agent_kind(NETWORK) == menus.NETWORK
-    assert menus.agent_of_kind(menus.NETWORK, NETWORK) == NETWORK
-    assert menus.agent_of_kind(SCRIPTED, NETWORK) == SCRIPTED
-    started = menus.agent_of_kind(menus.NETWORK, SCRIPTED)
-    assert menus.agent_kind(started) == menus.NETWORK
+    assert agents.agent_kind(SCRIPTED) == SCRIPTED and agents.agent_kind(NETWORK) == agents.NETWORK
+    assert agents.agent_of_kind(agents.NETWORK, NETWORK) == NETWORK
+    assert agents.agent_of_kind(SCRIPTED, NETWORK) == SCRIPTED
+    started = agents.agent_of_kind(agents.NETWORK, SCRIPTED)
+    assert agents.agent_kind(started) == agents.NETWORK
     with pytest.raises(ValueError):  # a network chosen and no checkpoint typed yet
         MatchSettings(agents=(SCRIPTED, started))
 

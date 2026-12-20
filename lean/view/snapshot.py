@@ -32,7 +32,9 @@ class Ships:
     visible (2, N): team T sees ship n (its own ships always; with fog off every ship).
     in_sight (2, N): team T sees ship n by the sight egg alone (no tracking circle, no
     reveal). tracked (2, N): team T held ship n on this tick, so on the next it holds it with
-    the tracking circle (core.tracked_by_enemy; False for its own ships)."""
+    the tracking circle (core.tracked_by_enemy; False for its own ships). action (N, 3) int8:
+    the ship's [stick, power, fire] chosen on the tick that led here, which the next tick
+    applies (State.pending; neutral at a deal; the levels are lean.contract's)."""
 
     x: np.ndarray
     y: np.ndarray
@@ -54,6 +56,7 @@ class Ships:
     visible: np.ndarray
     in_sight: np.ndarray
     tracked: np.ndarray
+    action: np.ndarray
 
 
 @dataclasses.dataclass(frozen=True)
@@ -207,6 +210,7 @@ def _ships(config: core.GameConfig, state: State, environment: int, exists: torc
         visible=take(visible),
         in_sight=take(sight),
         tracked=take(held),
+        action=numpy(state.pending[environment][exists]).astype(np.int8),
     )
 
 

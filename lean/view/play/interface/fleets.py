@@ -1,8 +1,11 @@
 """The fleets card (left): one section per team, headed by the team's agent (the match
 settings' `agents`: the scripted agent, or a network's short name), with a row per ship: its
-type, shield and energy bars, and alive or dead. The teams may differ in size. Clicking a row
-selects its ship. The card is wide enough for the longest ship name (`width`), whose column
-both teams share, so their bars line up."""
+type, shield and energy bars, and alive or dead ("you" on the ship the player flies). The
+teams may differ in size. Clicking a row selects its ship. A team's agent is changed in its
+heading, with the New match page's control (`agents.agent_control`): choosing scripted, or
+Enter on a typed `net:` spec, plays it from the tick on screen (`Session.set_side`); a spec
+that does not load stays in the box to be corrected. The card is wide enough for the longest
+ship name (`width`), whose column both teams share, so their bars line up."""
 
 from typing import TYPE_CHECKING
 
@@ -12,7 +15,8 @@ from imgui_bundle import imgui
 from ...match import side_name
 from ..selection import Selection
 from . import cards
-from .controls import bar, right_edge, tooltip, u32
+from .agents import agent_control, agent_kind
+from .controls import bar, right_edge, u32
 from .layout import FLEETS_WIDTH
 from .text import TEAM_NAMES, ship_name
 
@@ -22,12 +26,37 @@ if TYPE_CHECKING:
 
 BAR_WIDTH = 46.0
 BAR_HEIGHT = 6.0
-STATES = ("alive", "dead")  # what a row's last column reads
+STATES = ("alive", "dead", "you")  # what a row's last column reads ("you": the flown ship)
+AGENT_WIDTH = 150.0  # the agent dropdown, pixels at scale 1
 
 
 def side_label(loop, team: int) -> str:
     """A team's agent as the card and the selection card name it."""
     return side_name(loop.sides[team])
+
+
+def side_control(interface: Interface, team: int) -> None:
+    """A team's agent control in its heading. The dropdown shows the agent playing; a spec
+    typed or chosen is kept in `interface.typed_sides` until the match plays it, so one the
+    game process refuses is still there to correct."""
+    session = interface.session
+    loop = session.loop
+    playing = loop.sides[team]
+    typed = interface.typed_sides[team]
+    if typed is not None and typed.strip() == playing:
+        typed = None  # the match plays it now
+    spec, entered = agent_control(
+        interface.controls,
+        f"fleet/team{team}/agent",
+        team,
+        playing if typed is None else typed,
+        AGENT_WIDTH * session.scale,
+        preview=side_label(loop, team) if typed is None else agent_kind(typed),
+        inline=False,
+    )
+    if entered:
+        session.set_side(team, spec.strip())
+    interface.typed_sides[team] = None if spec == playing else spec
 
 
 def draw(interface: Interface, layout: Layout) -> None:
@@ -60,11 +89,8 @@ def draw(interface: Interface, layout: Layout) -> None:
         imgui.align_text_to_frame_padding()
         imgui.text(TEAM_NAMES[team])
         imgui.pop_font()
-        label = side_label(loop, team)
-        imgui.same_line(max(right - imgui.calc_text_size(label).x, 0.0))
-        imgui.align_text_to_frame_padding()
-        imgui.text_disabled(label)
-        tooltip(f"{TEAM_NAMES[team]}'s agent: {loop.sides[team]}")
+        imgui.same_line(max(right - AGENT_WIDTH * scale, 0.0))
+        side_control(interface, team)
         flags = imgui.TableFlags_.sizing_fixed_fit | imgui.TableFlags_.no_pad_outer_x
         if imgui.begin_table(f"team {team}", 4, flags):
             # As wide as the longest name of either team, so both teams' bars line up.
@@ -106,7 +132,10 @@ def draw(interface: Interface, layout: Layout) -> None:
                     )
                     imgui.dummy(imgui.ImVec2(width, line))
                 imgui.table_next_column()
-                imgui.text_disabled(STATES[0] if alive else STATES[1])
+                if loop.pilot == index and alive:
+                    imgui.text(STATES[2])
+                else:
+                    imgui.text_disabled(STATES[0] if alive else STATES[1])
             imgui.end_table()
         if team == 0:
             imgui.spacing()
@@ -124,9 +153,9 @@ def name_width(ships) -> float:
 def width(interface: Interface) -> float:
     """The fleets card's width at interface scale 1: FLEETS_WIDTH, or wider so that a row
     holds its ship's whole name (the type's and the slot's) beside the bars and the state,
-    and a team's heading its agent's name."""
+    and a team's heading its agent's dropdown."""
     session = interface.session
-    loop, ships, scale = session.loop, session.frame.ships, session.scale
+    ships, scale = session.frame.ships, session.scale
     style = imgui.get_style()
 
     def text(value: str) -> float:
@@ -140,8 +169,10 @@ def width(interface: Interface) -> float:
         + 3.0 * 2.0 * style.cell_padding.x  # between the four columns
         + padding
     )
-    heading = max(
-        imgui.get_frame_height() + text(f"{name}  {side_label(loop, team)}") + padding
-        for team, name in enumerate(TEAM_NAMES)
+    heading = (
+        imgui.get_frame_height()
+        + max(text(f"{name}  ") for name in TEAM_NAMES)
+        + AGENT_WIDTH * scale
+        + padding
     )
     return max(FLEETS_WIDTH, row / scale, heading / scale)

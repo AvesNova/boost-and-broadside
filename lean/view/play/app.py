@@ -10,10 +10,14 @@ the game's marks (`lean.view.marks`: sight eggs, tracking circles, deaths, colli
 the minimap, and then draws the interface (`interface`). All input reaches the session
 through ImGui's input state, which the window (or a test) fills, so the same code serves a
 window and an offscreen test. The interface's controls call the session's methods
-(`toggle_pause`, `select`, `new_match`, ...).
+(`toggle_pause`, `select`, `take_control`, `set_side`, `new_match`, ...).
+
+Flying a ship and changing a team's agent during a match are branches of the match loop
+(`loop.MatchLoop.fly`, `play`): the match plays on from the tick on screen, so after a seek
+back they replace what was played after it.
 
 Not ported yet, each saying so when asked for (lean/view/NOTES.md): the tuning panel, the
-prediction overlays, flying a ship, replays.
+prediction overlays, replays.
 """
 
 import dataclasses
@@ -26,7 +30,7 @@ from imgui_bundle import imgui
 
 from .. import marks
 from ..maps import DEFAULT, Maps
-from ..match import SCRIPTED, MatchSettings
+from ..match import SCRIPTED, MatchSettings, checked_agent
 from ..snapshot import sight_egg
 from . import themes
 from .camera import Camera, LookAhead
@@ -34,6 +38,7 @@ from .frame_rate import FrameRate
 from .interface.interface import Interface
 from .interface.kill_feed import FEED_SECONDS
 from .interface.style import load_fonts
+from .interface.text import TEAM_NAMES, ship_name
 from .loop import TIME_SCALES, MatchEvent, MatchLoop
 from .map_panel import MapPanel
 from .png import write_png
@@ -51,6 +56,7 @@ from .trails import Trails
 VIEWS = ("spectator", "team0", "team1")
 FRAME_SECONDS = 1.0 / 60.0  # the offscreen runner's clock
 NOTICE_SECONDS = 6.0  # a notice stays this long (display time)
+FLYING_ZOOM = 3.0  # taking control zooms in to at most this multiple of the fitted view
 SEEK_BEFORE_MARKER = 3.0  # seconds before an event a marker seeks to
 
 
@@ -72,6 +78,7 @@ class Options:
     seed: int = 0
     agent0: str = SCRIPTED  # team 0's agent: scripted, or net:CHECKPOINT[:live|ema|uniform]
     agent1: str = SCRIPTED  # team 1's agent
+    fly: int | None = None  # start flying this ship (its index, team 0's ships first)
     tracking: bool = True  # --no-tracking plays without the tracking circle
     draw_vision: bool = False  # draw each ship's sight egg, and the tracking circles
     view: Literal["spectator", "team0", "team1"] = "spectator"
@@ -177,7 +184,7 @@ class Session:
         self.loop: MatchLoop | None = None
         self.settings: MatchSettings | None = None
         try:
-            if not self.start(options.settings(self.maps)):
+            if not self.start(options.settings(self.maps), pilot=options.fly):
                 raise ValueError(self.notice)
         except BaseException:
             imgui.destroy_context(self.imgui_context)
@@ -186,12 +193,13 @@ class Session:
 
     # Matches ----------------------------------------------------------------------------------
 
-    def start(self, settings: MatchSettings) -> bool:
+    def start(self, settings: MatchSettings, pilot: int | None = None) -> bool:
         """Play this match in place of the current one: a new game process, map, trails and
-        feed, nothing selected, the arena fitted in the view. Returns False, with a notice,
-        when the match does not start (the current one then plays on)."""
+        feed, nothing selected, the arena fitted in the view (`pilot`: this ship flown from
+        the deal, followed and zoomed in on). Returns False, with a notice, when the match
+        does not start (the current one then plays on)."""
         try:
-            loop = MatchLoop(settings, self.options.threads)
+            loop = MatchLoop(settings, self.options.threads, pilot)
         except ValueError as error:
             self.say(str(error))
             return False
@@ -206,9 +214,13 @@ class Session:
         self.feed = []
         self.last_shot = np.full(ships, -np.inf)
         self.selection, self.following = None, None
+        self.interface.typed_sides = [None, None]
         self.renderer.set_map(frame, loop.index)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(loop.frames[0])
         self.camera.fit(frame.arena_radius)
+        if pilot is not None:
+            self.follow(pilot)
+            self.camera.zoom_in_to(FLYING_ZOOM)
         return True
 
     def new_match(self, settings: MatchSettings) -> bool:
@@ -248,14 +260,6 @@ class Session:
         """The prediction overlays."""
         self.not_ported("Prediction overlays")
 
-    def take_control(self, ship: int) -> None:
-        """Flying a ship."""
-        self.not_ported("Flying a ship")
-
-    def toggle_control(self) -> None:
-        """Flying the selected ship (the C key)."""
-        self.not_ported("Flying a ship")
-
     def open_replays(self) -> None:
         """Watching a saved match."""
         self.not_ported("Replays")
@@ -263,6 +267,68 @@ class Session:
     def save_replay(self) -> None:
         """Saving the match as a replay."""
         self.not_ported("Saving a replay")
+
+    # Flying a ship, and the sides ------------------------------------------------------------
+
+    def take_control(self, ship: int) -> None:
+        """Fly this ship from the tick on screen (its side keeps the others): the camera
+        follows it and zooms in. A branch (`MatchLoop.fly`): after a seek back, what was
+        played after the tick on screen is replaced. A dead ship is not taken, nor any at
+        the match's last tick."""
+        loop = self.loop
+        if loop.wanted[1] == ship:
+            return
+        frame = loop.frames[loop.position]
+        ships = frame.ships
+        if frame.result >= 0 or not ships.alive[ship]:
+            name = ship_name(ships.team, ships.ship_type, ship)
+            self.say(f"{name} is dead" if frame.result < 0 else "the match is over at this tick")
+            return
+        loop.fly(ship)
+        self.follow(ship)
+        self.camera.zoom_in_to(FLYING_ZOOM)
+
+    def release(self) -> None:
+        """Stop flying: from the tick on screen the ship is its side's agent's again."""
+        if self.loop.wanted[1] is not None:
+            self.loop.fly(None)
+            self.following = None
+
+    def toggle_control(self) -> None:
+        """Take control of the selected ship, or release the flown one (the C key)."""
+        ship, flown = self.selected_ship(), self.loop.wanted[1]
+        if flown is not None and (ship is None or ship == flown):
+            self.release()
+        elif ship is not None:
+            self.take_control(ship)
+
+    def set_side(self, team: int, spec: str) -> bool:
+        """From the tick on screen, this agent plays `team` ("scripted", or a `net:` spec).
+        A branch (`MatchLoop.play`): after a seek back, what was played after the tick on
+        screen is replaced. Returns False, with a notice, for a spec of the wrong form; a
+        spec that does not load is refused by the game process a moment later (a notice,
+        the match and the settings as they were). The next Restart plays the agents on
+        screen."""
+        agents = list(self.loop.wanted[0])
+        try:
+            agents[team] = checked_agent(spec)
+            if tuple(agents) != self.loop.wanted[0]:
+                self.loop.play(tuple(agents))
+        except ValueError as error:
+            self.say(f"{TEAM_NAMES[team]}: {error}")
+            return False
+        return True
+
+    def _answers(self) -> None:
+        """Take what the game process said to the branches asked: a refusal is a notice; a
+        branch taken makes the match's agents the next match's too."""
+        loop = self.loop
+        for kind, said in loop.answers:
+            if kind == "refused":
+                self.say(f"the match plays on as it was: {said}")
+            else:
+                self.settings = dataclasses.replace(self.settings, agents=loop.settings.agents)
+        loop.answers.clear()
 
     # Commands (the controls and their shortcuts) ---------------------------------------------
 
@@ -495,6 +561,7 @@ class Session:
         self.frame_rate.add(elapsed)
         loop = self.loop
         loop.advance(elapsed)
+        self._answers()
         if loop.failure is not None:  # said once
             self.say(f"the match stopped: {loop.failure}")
             loop.failure = None

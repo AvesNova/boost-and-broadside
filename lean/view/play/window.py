@@ -1,8 +1,8 @@
 """The desktop window: GLFW for the window and its input, the session for everything else.
 
 Every key, character, mouse move, button and wheel step goes to ImGui's input state; the
-session reads it there (its interface, the battlefield's clicks, drags and wheel, and the
-shortcuts), so the window adds no behaviour of its own.
+session reads it there (its interface, the battlefield's clicks, drags and wheel, the
+flight keys and the shortcuts), so the window adds no behaviour of its own.
 
 The window opens without the desktop's input method (`without_input_method`): on X11 an
 input method such as IBus with a Hangul engine takes the letter keys, and GLFW, which has no

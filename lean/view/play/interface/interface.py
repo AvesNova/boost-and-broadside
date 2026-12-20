@@ -1,21 +1,24 @@
 """The interface: the cards, the menus and the battlefield's own input, in one ImGui frame.
 
 Each frame draws, in order: the top bar, the fleets card, the selection card, the
-minimap, the kill feed, the scrubber, the menu, the theme editor, the Map / mode panel and
-the key list; then it reads the input nothing else took: a click on the battlefield selects
-(the hit test), a drag pans, the wheel zooms, and the shortcuts call their session methods.
-Which cards are open is remembered for the session.
+minimap, the kill feed, the scrubber, the flying HUD (while flying), the menu, the theme
+editor, the Map / mode panel and the key list; then it reads the input nothing else took: a
+click on the battlefield selects (the hit test), a drag pans, the wheel zooms, the flight
+keys fill the pilot's inputs, and the shortcuts call their session methods. Which cards are
+open is remembered for the session.
 """
 
 from typing import TYPE_CHECKING
 
+import numpy as np
 from imgui_bundle import imgui
 
+from .. import flight
 from ..selection import hit_test
-from . import fleets, inspector, kill_feed, menus, minimap, scrubber, top_bar
+from . import fleets, flying, inspector, kill_feed, menus, minimap, scrubber, top_bar
 from .controls import Controls
 from .layout import CARDS, Layout
-from .shortcuts import KEYS, SHORTCUTS
+from .shortcuts import FLIGHT_KEYS, KEYS, SHORTCUTS
 from .style import apply_style
 
 if TYPE_CHECKING:
@@ -37,6 +40,8 @@ class Interface:
         self.pressed_on_battlefield = False
         self.dragging = False
         self.scrubbing = False  # the scrubber's timeline is being dragged
+        # A team's agent spec while it is typed in the fleets card (None: the match's shows).
+        self.typed_sides: list[str | None] = [None, None]
         self.styled = None  # the theme and scale the style was last set from
 
     # Cards ------------------------------------------------------------------------------------
@@ -101,6 +106,9 @@ class Interface:
         minimap.draw(self, layout)
         kill_feed.draw(self, layout)
         scrubber.draw(self, layout)
+        # A control above may have released the ship this frame: the layout decides.
+        if layout.flying and session.loop.pilot is not None:
+            flying.draw(self, layout)
         self.menu.draw(self)
         self._editor()
         session.map_panel.draw(self)
@@ -139,8 +147,8 @@ class Interface:
             self.session.show_keys = False
 
     def _notice(self, layout: Layout) -> None:
-        """A passing notice (a match that did not start, a feature not ported yet), inside
-        its rectangle under the top bar."""
+        """A passing notice (a match that did not start, an agent that did not load, a
+        feature not ported yet), inside its rectangle under the top bar."""
         session = self.session
         if not session.notice or session.clock > session.notice_until:
             return
@@ -204,9 +212,14 @@ class Interface:
             camera.zoom(WHEEL_ZOOM**io.mouse_wheel, io.mouse_pos.x, io.mouse_pos.y)
 
     def _keyboard(self) -> None:
-        """The shortcuts (unless a text box has the keyboard)."""
-        if imgui.get_io().want_text_input:
-            return
-        for key, _, method, _ in SHORTCUTS:
-            if imgui.is_key_pressed(key, False):
-                getattr(self.session, method)()
+        """The flight keys into the pilot's inputs, and the shortcuts (neither while a text
+        box has the keyboard: the pilot's inputs are then all released)."""
+        session = self.session
+        inputs = np.zeros(len(flight.INPUTS), bool)
+        if not imgui.get_io().want_text_input:
+            for name, keys in FLIGHT_KEYS.items():
+                inputs[flight.INPUT[name]] = any(imgui.is_key_down(key) for key in keys)
+            for key, _, method, _ in SHORTCUTS:
+                if imgui.is_key_pressed(key, False):
+                    getattr(session, method)()
+        session.loop.inputs = inputs

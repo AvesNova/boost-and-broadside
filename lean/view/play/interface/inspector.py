@@ -1,10 +1,11 @@
 """The selection card (right): what the player selected, on the battlefield, the minimap
 or a card.
 
-- A ship: its team, type and agent, kills and deaths, and its live state (shield, energy,
-  speed, angle of attack, the flight path's turn rate and radius, the last shot); "Take
-  control" (flying is not ported yet: it says so) and "Follow". Speeds and rates are the
-  game's own, per second of game time, whatever the playback speed.
+- A ship: its team, type and agent ("you" while the player flies it), kills and deaths, and
+  its live state (shield, energy, speed, angle of attack, the flight path's turn rate and
+  radius, the stick and the power it chose on the tick on screen, in the game's level names,
+  the last shot); "Take control" (or "Release" on the flown ship) and "Follow". Speeds and
+  rates are the game's own, per second of game time, whatever the playback speed.
 - A field: its refractive index, radius and core.
 - A zone: its role and owner, its progress, and the ships contesting it (the game has no
   zones yet, so none can be selected).
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from imgui_bundle import imgui
 
+from .. import flight
 from . import cards
 from .controls import bar, button, tooltip, u32
 from .fleets import side_label
@@ -115,7 +117,8 @@ def _ship(interface: Interface, index: int) -> None:
     imgui.pop_font()
     _row("team", TEAM_NAMES[team], scale)
     _row("type", type_name(int(ships.ship_type[index])), scale)
-    _row("agent", side_label(loop, team), scale)
+    flown = loop.pilot == index
+    _row("agent", "you" if flown else side_label(loop, team), scale)
     _row("kills / deaths", f"{loop.kills[index]} / {loop.deaths[index]}", scale)
     if not session.frame.fogged or session.view_team < 0 or ships.visible[session.view_team, index]:
         imgui.separator()
@@ -143,6 +146,9 @@ def _ship(interface: Interface, index: int) -> None:
                 "-" if current.spawned[index] else _turn_radius_text(moved, turned),
                 scale,
             )
+            stick, power, fire = (int(v) for v in loop.frames[loop.position].ships.action[index])
+            _row("stick", flight.stick_name(stick), scale)
+            _row("power", flight.POWER_NAMES[power] + ("   firing" if fire else ""), scale)
             now = loop.ticks * loop.tick_length
             shot = session.last_shot[index]
             _row(
@@ -155,11 +161,21 @@ def _ship(interface: Interface, index: int) -> None:
     else:
         imgui.text_disabled("out of this view's sight")
     imgui.spacing()
-    if button(
+    if flown:
+        if button(
+            controls,
+            "selection/release",
+            "Release",
+            "Hand the ship back to its side",
+            shortcut("toggle_control"),
+        ):
+            session.release()
+    elif button(
         controls,
         "selection/take control",
         "Take control",
-        "Fly this ship (not ported yet)",
+        "Fly this ship from the tick on screen (W S A D, Shift, Ctrl, Space); what was "
+        "played after that tick is replaced",
         shortcut("toggle_control"),
     ):
         session.take_control(index)
