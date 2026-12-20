@@ -96,7 +96,8 @@ def egg_table(theme: Theme, ships, shown: np.ndarray) -> np.ndarray:
     nose_x, nose_y = np.cos(ships.heading[index, None]), np.sin(ships.heading[index, None])
     x = ships.x[index, None] + along * nose_x - across * nose_y
     y = ships.y[index, None] + along * nose_y + across * nose_x
-    table = segments(len(index) * EGG_SEGMENTS).reshape(len(index), EGG_SEGMENTS, -1)
+    table = segments(len(index) * EGG_SEGMENTS)
+    table = table.reshape(len(index), EGG_SEGMENTS, table.shape[-1])
     table[..., 0], table[..., 1] = x[:, :-1], y[:, :-1]
     table[..., 2], table[..., 3] = x[:, 1:], y[:, 1:]
     table[..., 4] = OUTLINE_PIXELS

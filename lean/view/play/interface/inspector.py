@@ -5,7 +5,11 @@ or a card.
   its live state (shield, energy, speed, angle of attack, the flight path's turn rate and
   radius, the stick and the power it chose on the tick on screen, in the game's level names,
   the last shot); "Take control" (or "Release" on the flown ship) and "Follow". Speeds and
-  rates are the game's own, per second of game time, whatever the playback speed.
+  rates are the game's own, per second of game time, whatever the playback speed. With the
+  prediction overlays' readouts on (`lean.view.play.overlays`), what a network side's heads
+  say of the ship: its side's policy beside the action it took, the critic's value per
+  level, the shot outcome, the incoming hit and its damage, the seen head, and the other
+  side's enemy-action head.
 - A field: its refractive index, radius and core.
 - A zone: its role and owner, its progress, and the ships contesting it (the game has no
   zones yet, so none can be selected).
@@ -20,6 +24,7 @@ import numpy as np
 from imgui_bundle import imgui
 
 from .. import flight
+from ..overlays import Readout
 from . import cards
 from .controls import bar, button, tooltip, u32
 from .fleets import side_label
@@ -32,6 +37,8 @@ if TYPE_CHECKING:
 
 ROLE_NAMES = ("Team 0 spawn", "Team 0 defense", "Neutral", "Team 1 defense", "Team 1 spawn")
 LABEL_COLUMN = 104.0  # pixels at scale 1
+LEVEL_COLUMN = 150.0  # the critic's level names are longer
+STICK_ORDER = flight.STICK_ORDER  # the stick bars' order, left to right
 
 
 STRAIGHT_RADIUS = 100_000.0  # m: a turn wider than this reads as flying straight
@@ -89,7 +96,10 @@ def draw(interface: Interface, layout: Layout) -> None:
     if "selection" not in interface.open:
         cards.tab(interface, "selection", rect)
         return
-    cards.window("###selection", rect, fit_height=True)
+    # The readouts can outgrow the card's place: it then scrolls, with a bar.
+    cards.window(
+        "###selection", rect, cards.FLAGS & ~imgui.WindowFlags_.no_scrollbar, fit_height=True
+    )
     selection = session.selection
     titles = {"ship": "Ship", "field": "Field", "zone": "Zone"}
     cards.header(interface, "selection", titles[selection.kind])
@@ -160,6 +170,7 @@ def _ship(interface: Interface, index: int) -> None:
             imgui.text_disabled("dead")
     else:
         imgui.text_disabled("out of this view's sight")
+    _predictions(interface, index)
     imgui.spacing()
     if flown:
         if button(
@@ -190,6 +201,118 @@ def _ship(interface: Interface, index: int) -> None:
         active=following,
     ):
         session.follow(None if following else index)
+
+
+def _bars(values, chosen: int, colour, theme, scale: float) -> None:
+    """A row of small bars, one per value in [0, 1], the `chosen` one outlined (the
+    action taken)."""
+    draw = imgui.get_window_draw_list()
+    corner = imgui.get_cursor_screen_pos()
+    line = imgui.get_text_line_height()
+    width, gap = 14.0 * scale, 3.0 * scale
+    for slot, value in enumerate(values):
+        left = corner.x + slot * (width + gap)
+        top = corner.y + line * (1.0 - float(value))
+        draw.add_rect_filled(
+            imgui.ImVec2(left, corner.y),
+            imgui.ImVec2(left + width, corner.y + line),
+            u32(theme.panel_line),
+        )
+        draw.add_rect_filled(
+            imgui.ImVec2(left, top), imgui.ImVec2(left + width, corner.y + line), u32(colour)
+        )
+        if slot == chosen:
+            draw.add_rect(
+                imgui.ImVec2(left - 1, corner.y - 1),
+                imgui.ImVec2(left + width + 1, corner.y + line + 1),
+                u32(theme.truth),
+                0.0,
+                1.5 * scale,
+            )
+    imgui.dummy(imgui.ImVec2(len(values) * (width + gap), line))
+
+
+def _action(actions, read: Readout, index: int, theme, scale: float) -> None:
+    """A joint action distribution's marginals for ship `index` as bars, the action the
+    ship took on that tick outlined."""
+    stick, power, fire = (int(value) for value in read.frame.ships.action[index])
+    colour = theme.prediction
+    imgui.text_disabled("stick")
+    imgui.same_line(LABEL_COLUMN * scale)
+    _bars(actions.stick[index][list(STICK_ORDER)], STICK_ORDER.index(stick), colour, theme, scale)
+    tooltip(f"{flight.stick_name(STICK_ORDER[0])} to {flight.stick_name(STICK_ORDER[-1])}")
+    imgui.text_disabled("power")
+    imgui.same_line(LABEL_COLUMN * scale)
+    _bars(actions.power[index], power, colour, theme, scale)
+    tooltip(", ".join(flight.POWER_NAMES))
+    _meter(
+        "P(fire)" + ("   fired" if fire else ""),
+        float(actions.fire[index, 1]),
+        colour,
+        theme,
+        scale,
+    )
+
+
+def _predictions(interface: Interface, index: int) -> None:
+    """The readouts of the overlays on: what a network side's heads say of this ship."""
+    session = interface.session
+    theme, scale = session.theme, session.scale
+    drawn = session.overlay_arrays()
+    team = int(session.frame.ships.team[index])
+    colour = theme.prediction
+
+    def read(name: str, own: bool | None) -> Readout | None:
+        """Overlay `name`'s readout when it is on and its side is the ship's (`own`), the
+        other (`own` False) or either (None)."""
+        if name not in drawn or (own is not None and (drawn[name][0] == team) != own):
+            return None
+        return drawn[name][1]
+
+    policy = read("policy", own=True)
+    if policy is not None and policy.heads.policy.shown[index]:
+        imgui.separator()
+        imgui.text_disabled(f"{TEAM_NAMES[team]}'s policy")
+        tooltip("The marginals of its action distribution; the outline is the action it took")
+        _action(policy.heads.policy, policy, index, theme, scale)
+    value = read("value", own=True)
+    if value is not None and value.heads.own[index]:
+        critic = value.heads.value
+        imgui.separator()
+        imgui.text_disabled(f"{TEAM_NAMES[team]}'s critic")
+        tooltip("The value per level, in the critic's units")
+        for level, number in zip(critic.levels, critic.values[index], strict=True):
+            _row(str(level).replace("_", " "), f"{float(number):+.3f}", scale, LEVEL_COLUMN)
+    shot = read("shot", own=None)
+    if shot is not None and shot.heads.observed[index]:
+        imgui.separator()
+        imgui.text_disabled(f"{TEAM_NAMES[drawn['shot'][0]]}: this tick's bullet")
+        tooltip("The hit head's outcome of the bullet the ship emits on the tick")
+        _meter("hits an enemy", float(shot.heads.hit[index, 1]), colour, theme, scale)
+        _meter("hits a team-mate", float(shot.heads.hit[index, 2]), colour, theme, scale)
+    incoming = read("incoming", own=None)
+    if incoming is not None and incoming.heads.observed[index]:
+        heads = incoming.heads
+        imgui.separator()
+        imgui.text_disabled(f"{TEAM_NAMES[drawn['incoming'][0]]}: hit on this tick")
+        tooltip("The incoming-hit head, and the damage head's expected damage of a hit")
+        _meter("by a bullet", float(heads.incoming[index, 1]), colour, theme, scale)
+        _meter("by a collision", float(heads.incoming[index, 2]), colour, theme, scale)
+        _row("damage if hit", f"{float(heads.damage[index]):.1f} shield", scale)
+    seen = read("seen", own=True)
+    if seen is not None and seen.heads.own[index]:
+        imgui.separator()
+        _meter("seen by the enemy", float(seen.heads.seen[index]), colour, theme, scale)
+        tooltip("The seen head: the chance the ship is in an enemy's sight after the tick")
+        if session.overlays.truth:
+            in_sight = bool(seen.frame.ships.visible[1 - team, index])
+            _row("truly", "in sight" if in_sight else "out of sight", scale)
+    enemy = read("enemy_action", own=False)
+    if enemy is not None and enemy.heads.enemy_action.shown[index]:
+        imgui.separator()
+        imgui.text_disabled(f"{TEAM_NAMES[drawn['enemy_action'][0]]} predicts its action")
+        tooltip("The enemy-action head's marginals; the outline is the action it took")
+        _action(enemy.heads.enemy_action, enemy, index, theme, scale)
 
 
 def _field(interface: Interface, index: int) -> None:

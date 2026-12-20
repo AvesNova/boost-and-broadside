@@ -7,7 +7,8 @@ is testable without a window. Power: dive or climb while its input is held, coas
 or both. Stick: left or right at Max, at Snap with `snap`, at Sustain with `sustain` (Snap when
 both are held); both sides at once cancel. Fire while `fire` is held.
 
-The names the interface writes an action with are here too (`stick_name`, `POWER_NAMES`).
+The names the interface writes an action with are here too (`stick_name`, `POWER_NAMES`),
+and the stick indices in the order of their turns (`STICK_ORDER`).
 """
 
 from collections.abc import Sequence
@@ -54,3 +55,7 @@ def stick_name(stick: int) -> str:
     if level == 0:
         return "straight"
     return f"{card.LEVEL_NAMES[abs(level) - 1]} {'right' if level > 0 else 'left'}"
+
+
+# The stick indices from the hardest left turn to the hardest right one.
+STICK_ORDER = tuple(sorted(range(len(card.STICK_LEVELS)), key=turn))

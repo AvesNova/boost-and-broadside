@@ -223,10 +223,7 @@ def test_the_maps_page_and_the_map_panel_draw_a_row_for_every_map_setting(shell)
 
 def test_the_features_not_ported_say_so(shell):
     session = shell.session
-    for ask in (
-        session.toggle_tuning,
-        session.toggle_overlays,
-    ):
+    for ask in (session.toggle_tuning,):
         session.notice = ""
         ask()
         assert "not ported" in session.notice

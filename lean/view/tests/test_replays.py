@@ -171,19 +171,43 @@ def test_every_field_of_a_frame_comes_back_from_a_file_as_it_was_saved(frames, t
     assert list(tmp_path.iterdir()) == [path]  # nothing left of the partial file
 
 
+@pytest.mark.slow
+def test_a_network_sides_predictions_come_back_from_a_file(tmp_path):
+    """A network side's frames carry its heads (arrays of names, a number without a shape,
+    parts a scripted side lacks): the file holds them like any other value."""
+    from lean import model
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    policy = model.Policy(model.ModelConfig())
+    checkpoint = tmp_path / "net.pt"
+    save_checkpoint(checkpoint, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+    settings = dataclasses.replace(SETTINGS, agents=(f"net:{checkpoint}:ema", SCRIPTED))
+    match = Match(settings)
+    frames = [match.frame()] + [match.step() for _ in range(TICKS)]
+    sides = frames[-1].predictions
+    assert sides.team0.heads is not None and sides.team1.heads is None
+    loaded, read, _ = replays.load(replays.save(tmp_path / "match.npz", frames, settings))
+    assert_all_same(frames, loaded)
+    assert read == settings
+
+
 def test_a_value_equal_on_every_frame_is_held_once_and_the_others_a_row_per_frame(frames, tmp_path):
     path = replays.save(tmp_path / "match.npz", frames, SETTINGS)
     loaded, _, meta = replays.load(path)
     layout = meta["layout"]
     with np.load(path, allow_pickle=False) as file:
         for name, first in leaves(frames[0]):
+            if first is None:  # a part these sides do not have (a scripted side's heads)
+                assert all(dict(leaves(frame))[name] is None for frame in frames), name
+                assert layout[name] == replays.NONE and name not in file, name
+                continue
             column = [np.asarray(dict(leaves(frame))[name]) for frame in frames]
             constant = all(np.array_equal(first, value) for value in column)
             assert layout[name] == (replays.ONCE if constant else replays.EACH), name
             shape = np.shape(first) if constant else (len(frames), *np.shape(first))
             assert file[name].shape == shape, name
-    held = set(layout.values())
-    assert held == {replays.ONCE, replays.EACH}  # this match has both kinds
+    assert {replays.ONCE, replays.EACH} <= set(layout.values())  # this match has both kinds
     assert all(layout[f"fields.{name}"] == replays.ONCE for name, _ in leaves(frames[0].fields))
     assert all(frame.fields is loaded[0].fields for frame in loaded)  # one object, as a match's
 

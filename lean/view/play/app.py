@@ -20,8 +20,11 @@ A saved match (`lean.view.replays`) plays in the same session: `open_replay` sho
 on a `loop.ReplayLoop`, `save_replay` writes the frames of the match on screen, and with
 `--record` every live match is saved when the screen reaches its end and when it is left.
 
-Not ported yet, each saying so when asked for (lean/view/NOTES.md): the tuning panel, the
-prediction overlays.
+The prediction overlays (`overlays`) read the frames the loop holds: the session keeps
+the viewer's choices (`Session.overlays`) and hands the renderer and the selection card the
+arrays of the overlays on (`overlay_arrays`, `overlay_drawing`).
+
+Not ported yet, saying so when asked for (lean/view/NOTES.md): the tuning panel.
 """
 
 import dataclasses
@@ -45,6 +48,8 @@ from .interface.style import load_fonts
 from .interface.text import TEAM_NAMES, ship_name
 from .loop import TIME_SCALES, MatchEvent, MatchLoop, Playback, ReplayLoop
 from .map_panel import MapPanel
+from .overlays import NAMES as OVERLAY_NAMES
+from .overlays import READOUTS, OverlaySettings, Reading
 from .png import write_png
 from .render.bullets import STYLES as BULLET_STYLES
 from .render.bullets import BulletLook
@@ -52,6 +57,7 @@ from .render.contours import SHAPE_SETS as CONTOUR_SHAPE_SETS
 from .render.grid import PATTERNS as GRID_PATTERNS
 from .render.minimap import DOT_PIXELS
 from .render.overlay import outline_table
+from .render.predictions import OverlayDrawing, overlay_drawing
 from .render.renderer import SPECTATOR, Renderer
 from .selection import Selection, shown_ships
 from .theme_editor import ThemeEditor
@@ -68,6 +74,7 @@ GridPattern = Literal[("off", *GRID_PATTERNS)]  # the dot grid's patterns (`rend
 ContourShapes = Literal[("off", *CONTOUR_SHAPE_SETS)]  # the contours' shapes (`render.contours`)
 BulletStyle = Literal[tuple(BULLET_STYLES)]  # tracer or trail only (`render.bullets`)
 LOOK_AHEADS = themes.LOOK_AHEADS  # when the camera leads a followed ship
+OverlayName = Literal[OVERLAY_NAMES]  # a prediction overlay (`overlays.OVERLAYS`)
 
 
 @dataclasses.dataclass
@@ -85,6 +92,9 @@ class Options:
     fly: int | None = None  # start flying this ship (its index, team 0's ships first)
     tracking: bool = True  # --no-tracking plays without the tracking circle
     draw_vision: bool = False  # draw each ship's sight egg, and the tracking circles
+    overlays: tuple[OverlayName, ...] = ()  # prediction overlays on at the start (`overlays`)
+    overlay_side: Literal[0, 1] | None = None  # whose arrays they draw (not given: the default)
+    truth: bool = False  # draw the truth beside the predictions
     view: Literal["spectator", "team0", "team1"] = "spectator"
     theme: str = themes.DEFAULT
     fps: bool = True  # the frame-rate readout in the top bar (F4 toggles it)
@@ -175,6 +185,7 @@ class Session:
         self.map_panel = MapPanel()
         self.scale = options.scale
         self.draw_vision = options.draw_vision
+        self.overlays = OverlaySettings(set(options.overlays), options.overlay_side, options.truth)
         self.interface = Interface(self)
         self.selection: Selection | None = None
         self.following: int | None = None
@@ -279,10 +290,6 @@ class Session:
     def toggle_tuning(self) -> None:
         """The tuning panel ("Ships")."""
         self.not_ported("The tuning panel")
-
-    def toggle_overlays(self) -> None:
-        """The prediction overlays."""
-        self.not_ported("Prediction overlays")
 
     # Replays ----------------------------------------------------------------------------------
 
@@ -697,6 +704,61 @@ class Session:
             self.true_size,
         )
 
+    # The prediction overlays of the frame (`overlays`): read from the loop's frames.
+
+    def overlay_reading(self) -> Reading:
+        """What the overlays read with the tick on screen (`overlays.Reading`)."""
+        return Reading(self.loop.frames, self.loop.position)
+
+    def offered_overlays(self) -> tuple[str, ...]:
+        """The overlays the frames on screen hold arrays for."""
+        return self.overlay_reading().offered()
+
+    def toggle_overlay(self, name: str) -> None:
+        """Turn an overlay on or off."""
+        self.overlays.enabled ^= {name}
+
+    def set_overlay_side(self, team: int | None) -> None:
+        """Draw this team's arrays (None: the default, `overlays.Reading.provider`)."""
+        self.overlays.side = team
+
+    def _selected_team(self) -> int | None:
+        ship = self.selected_ship()
+        return None if ship is None else int(self.frame.ships.team[ship])
+
+    def overlay_provider(self, name: str) -> int | None:
+        """The team whose arrays overlay `name` draws now, or None."""
+        reading = self.overlay_reading()
+        return reading.provider(name, self.overlays.side, self._selected_team(), self.view_team)
+
+    def active_overlays(self) -> tuple[str, ...]:
+        """The overlays on that the frames on screen hold arrays for."""
+        return tuple(name for name in self.offered_overlays() if name in self.overlays.enabled)
+
+    def overlay_arrays(self) -> dict:
+        """Each overlay on that has arrays this frame: its name to (the providing team, or
+        -1 for physics, and its arrays). The bullet paths start at the drawn bullets."""
+        bullets = self.frame.bullets
+        return self.overlay_reading().drawn(
+            self.overlays, self._selected_team(), self.view_team, (bullets.x, bullets.y)
+        )
+
+    def overlay_drawing(self) -> OverlayDrawing | None:
+        """This frame's overlay tables, or None when no overlay draws on the battlefield
+        (the readouts are the selection card's)."""
+        drawn = self.overlay_arrays()
+        drawn = {name: arrays for name, arrays in drawn.items() if name not in READOUTS}
+        if not drawn:
+            return None
+        return overlay_drawing(
+            self.theme,
+            self.overlays,
+            drawn,
+            self.frame,
+            self.camera.metres_per_pixel,
+            self.true_size,
+        )
+
     def draw(self, target: moderngl.Framebuffer) -> None:
         """Draw the last updated frame, the game's marks, the minimap and the interface
         onto `target`."""
@@ -710,6 +772,7 @@ class Session:
             loop.game_time,
             target,
             overlay=self.outline(self.camera.metres_per_pixel),
+            predictions=self.overlay_drawing(),
             true_size=self.true_size,
             playback=loop.time_scale,
             grid=self.grid,

@@ -2,9 +2,9 @@
 target, then the ImGui layer (HUD and panels) on top.
 
 Draw order: sky and arena, the dot grid (`grid.py`), fields, the distance contours
-(`contours.py`), zones, trails, ships, rings, fog, the density overlay, bullets, the other
-prediction overlays (`predictions.py`), the selection's outline; then the minimap into its
-own texture (`minimap.py`). A spectator sees everything; a team's view draws only the
+(`contours.py`), zones, trails, ships, rings, fog, bullets, the prediction overlays
+(`predictions.py`), the selection's outline; then the minimap into its own texture
+(`minimap.py`). A spectator sees everything; a team's view draws only the
 ships that team sees (the snapshot's `visible`) and the parts of their trails it saw,
 and in a fogged match darkens what it cannot see. Every bullet is drawn in every view,
 above the fog at full brightness: agents never see bullets, so this is an advantage human
@@ -34,7 +34,6 @@ from .rings import ring_table
 from .ships import ShipsPass, ring_radius, silhouette_size
 from .sky import SkyPass
 from .trails import TrailsPass
-from .triangles import TrianglesPass
 from .zones import zone_table
 
 if TYPE_CHECKING:
@@ -88,7 +87,6 @@ class Renderer:
         self.ships = ShipsPass(context)
         self.fog = FogPass(context)
         self.lines = LinesPass(context)
-        self.triangles = TrianglesPass(context)
         self.imgui = ImguiRenderer(context)
         self.minimap = MinimapPass(context, self.sky, self.fields, self.arcs)
         self.minimap_id: int | None = None
@@ -217,9 +215,6 @@ class Renderer:
         if fogged:
             with self._measure("fog"):
                 self.fog.draw(uniforms, theme)
-        if predictions is not None:
-            with self._measure("density"):
-                self.triangles.draw(uniforms, predictions.density)
         with self._measure("bullets"):
             bullets = frame.bullets
             active = bullets.active
