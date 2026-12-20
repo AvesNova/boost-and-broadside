@@ -1,0 +1,81 @@
+# Checks every push to the working branches on GitHub's CPU runners (4 cores, no GPU).
+#
+# lint:  ruff check and ruff format --check, at the versions in uv.lock.
+# fast:  pytest lean -m "not slow", in parallel (pytest-xdist), the suite to run before a push.
+# slow:  pytest lean -m slow (training runs, full games, compiled code). GPU-only tests skip.
+#
+# Each test job uploads a JUnit report and lists its slowest tests in the run's summary; the
+# fast/slow split is kept from those times.
+name: CI
+
+on:
+  push:
+    branches: [cleanup, core, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: ".:src"
+  # One thread per test process: the runner's cores go to pytest-xdist's workers.
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: ruff check
+        run: uv run --locked --only-group dev ruff check .
+      - name: ruff format --check
+        run: uv run --locked --only-group dev ruff format --check .
+
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (uv.lock, all extras)
+        run: uv sync --locked --all-extras
+      - name: pytest lean -m "not slow"
+        run: >
+          uv run --no-sync pytest lean -m "not slow" -n auto -q
+          --durations=40 --junitxml=reports/fast.xml
+      - name: Slowest tests
+        if: always()
+        run: uv run --no-sync python .github/scripts/slowest.py reports/fast.xml >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: junit-fast
+          path: reports/fast.xml
+
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (uv.lock, all extras)
+        run: uv sync --locked --all-extras
+      - name: pytest lean -m slow
+        run: >
+          uv run --no-sync pytest lean -m slow -n auto -q
+          --durations=40 --junitxml=reports/slow.xml
+      - name: Slowest tests
+        if: always()
+        run: uv run --no-sync python .github/scripts/slowest.py reports/slow.xml >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: junit-slow
+          path: reports/slow.xml
