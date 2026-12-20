@@ -47,6 +47,7 @@ dev = [
     "onnxruntime>=1.31",
     "onnxscript",
     "pytest",
+    "pytest-xdist",
     "ruff",
 ]
 # The documentation site (mkdocs.yml); a default group, so `uv sync` installs it and the
