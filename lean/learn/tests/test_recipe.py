@@ -454,10 +454,12 @@ def test_a_checkpoint_holds_the_live_weights_and_both_averages(tmp_path):
 
 def test_the_optimiser_is_fused_adam_without_weight_decay():
     policy = model.Policy(model.ModelConfig())
-    optimiser = make_optimiser(LearnConfig(), policy)
+    config = LearnConfig()
+    optimiser = make_optimiser(config, policy)
     assert isinstance(optimiser, torch.optim.Adam) and not isinstance(optimiser, torch.optim.AdamW)
     group = optimiser.param_groups[0]
-    assert group["fused"] and group["weight_decay"] == 0 and group["eps"] == 1e-5
+    assert group["fused"] and group["weight_decay"] == 0
+    assert group["eps"] == config.adam_epsilon
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")

@@ -1436,10 +1436,11 @@ def test_the_critics_levels_are_the_learners():
     """Catches the value head and the learner disagreeing on the levels: the default critic
     has one level per level the default learner trains (the objective levels off), and a
     learner with them on trains all seven."""
-    from lean.contract import LEVEL_NAMES
+    from lean.contract import LEVEL_NAMES, OBJECTIVE_LEVEL_NAMES
     from lean.learn import LearnConfig
 
-    assert ModelConfig().value_levels == len(LearnConfig().level_names) == 5
+    trained = len(LEVEL_NAMES) - len(OBJECTIVE_LEVEL_NAMES)  # the objective levels are off
+    assert ModelConfig().value_levels == len(LearnConfig().level_names) == trained
     assert LearnConfig(objective_levels=True).level_names == LEVEL_NAMES
 
 

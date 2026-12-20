@@ -189,8 +189,10 @@ def test_an_update_trains_and_measures_every_horizon():
     config, _, policy, rollout, generator, _ = collected(learning_rate=1e-3)
     optimiser = make_optimiser(config, policy)
     names = [column.name for column in policy.config.next_state_head_columns]
-    assert names[:5] == [column.name for column in policy.config.motion_columns]
-    assert names[5] == f"{names[0]}_{HORIZONS[1]}" and names[-5] == f"{names[0]}_{HORIZONS[2]}"
+    size = policy.config.next_state_size
+    assert names[:size] == [column.name for column in policy.config.motion_columns]
+    assert names[size] == f"{names[0]}_{HORIZONS[1]}"
+    assert names[-size] == f"{names[0]}_{HORIZONS[2]}"
     history = [
         update(
             config,
@@ -215,7 +217,6 @@ def test_an_update_trains_and_measures_every_horizon():
     assert first["heads/next_state/error/along_m"] >= 0
     assert first[f"heads/next_state/error/along_{HORIZONS[-1]}_m"] > 0
     assert first[f"heads/next_state/baseline/speed_{HORIZONS[1]}_mps"] > 0
-    size = policy.config.next_state_size
     for index in range(len(HORIZONS)):
         mine = [f"heads/next_state/{name}" for name in names[index * size : (index + 1) * size]]
         assert sum(history[-1][name] for name in mine) < sum(first[name] for name in mine)
