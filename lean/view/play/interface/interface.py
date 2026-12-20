@@ -1,25 +1,21 @@
 """The interface: the cards, the menus and the battlefield's own input, in one ImGui frame.
 
 Each frame draws, in order: the top bar, the fleets card, the selection card, the
-minimap, the kill feed, the scrubber (replays), the flying HUD (while flying), the menu,
-the theme editor, the tuning panel and the key list; then it reads the input nothing else
-took: a click on the battlefield selects (the hit test), a drag pans, the wheel zooms, the
-keys fly the flown ship, and the shortcuts call their session methods. Which cards are open is
-remembered for the session.
+minimap, the kill feed, the scrubber, the menu, the theme editor, the Map / mode panel and
+the key list; then it reads the input nothing else took: a click on the battlefield selects
+(the hit test), a drag pans, the wheel zooms, and the shortcuts call their session methods.
+Which cards are open is remembered for the session.
 """
 
 from typing import TYPE_CHECKING
 
-import torch
 from imgui_bundle import imgui
 
-from bnb.controllers.human import INPUT, INPUTS
-
 from ..selection import hit_test
-from . import fleets, flying, inspector, kill_feed, menus, minimap, scrubber, top_bar
+from . import fleets, inspector, kill_feed, menus, minimap, scrubber, top_bar
 from .controls import Controls
 from .layout import CARDS, Layout
-from .shortcuts import FLIGHT_KEYS, KEYS, SHORTCUTS
+from .shortcuts import KEYS, SHORTCUTS
 from .style import apply_style
 
 if TYPE_CHECKING:
@@ -41,7 +37,6 @@ class Interface:
         self.pressed_on_battlefield = False
         self.dragging = False
         self.scrubbing = False  # the scrubber's timeline is being dragged
-        self.typed_policy = ""  # a policy directory being typed into a controller combo
         self.styled = None  # the theme and scale the style was last set from
 
     # Cards ------------------------------------------------------------------------------------
@@ -73,7 +68,6 @@ class Interface:
             height,
             session.scale,
             frozenset(self.open),
-            replay=session.loop.replaying,
             flying=session.loop.pilot is not None,
             selected=session.selection is not None,
             fleets_width=fleets.width(self),
@@ -82,7 +76,7 @@ class Interface:
     # Menus ------------------------------------------------------------------------------------
 
     def toggle_menu(self) -> None:
-        """Open the menu (pausing a live match), or close it."""
+        """Open the menu (pausing the match), or close it."""
         if self.menu.is_open:
             self.menu.close()
         else:
@@ -106,15 +100,10 @@ class Interface:
         inspector.draw(self, layout)
         minimap.draw(self, layout)
         kill_feed.draw(self, layout)
-        # A control above may have changed the match this frame: the layout decides.
-        if layout.replay and session.loop.replaying:
-            scrubber.draw(self, layout)
-        if layout.flying and session.loop.pilot is not None:
-            flying.draw(self, layout)
+        scrubber.draw(self, layout)
         self.menu.draw(self)
         self._editor()
-        session.tuning_panel.draw(session)
-        session.map_panel.draw(session)
+        session.map_panel.draw(self)
         self._keys()
         self._notice(layout)
         self._battlefield()
@@ -150,8 +139,8 @@ class Interface:
             self.session.show_keys = False
 
     def _notice(self, layout: Layout) -> None:
-        """A passing notice (an agent that cannot load, a saved replay), inside its
-        rectangle under the top bar."""
+        """A passing notice (a match that did not start, a feature not ported yet), inside
+        its rectangle under the top bar."""
         session = self.session
         if not session.notice or session.clock > session.notice_until:
             return
@@ -215,13 +204,9 @@ class Interface:
             camera.zoom(WHEEL_ZOOM**io.mouse_wheel, io.mouse_pos.x, io.mouse_pos.y)
 
     def _keyboard(self) -> None:
-        """The flight keys into the pilot's inputs; the shortcuts (unless typing)."""
-        session, io = self.session, imgui.get_io()
-        inputs = torch.zeros(len(INPUTS), dtype=torch.bool)
-        if not io.want_text_input:
-            for name, keys in FLIGHT_KEYS.items():
-                inputs[INPUT[name]] = any(imgui.is_key_down(key) for key in keys)
-            for key, _, method, _ in SHORTCUTS:
-                if imgui.is_key_pressed(key, False):
-                    getattr(session, method)()
-        session.loop.inputs = inputs
+        """The shortcuts (unless a text box has the keyboard)."""
+        if imgui.get_io().want_text_input:
+            return
+        for key, _, method, _ in SHORTCUTS:
+            if imgui.is_key_pressed(key, False):
+                getattr(self.session, method)()

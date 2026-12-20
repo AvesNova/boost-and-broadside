@@ -1,5 +1,5 @@
 """The minimap card (lower right): the whole arena, drawn by the renderer into its own
-texture (`bnb.play.render.minimap`), with the camera's view as a rectangle. Click or drag
+texture (`render.minimap`), with the camera's view as a rectangle. Click or drag
 on it to move the camera there. In a team view it shows that team's fog and only the
 ships it sees, as the battlefield does.
 

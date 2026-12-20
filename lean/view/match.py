@@ -15,6 +15,7 @@ lean.game.tick.
 from __future__ import annotations
 
 import dataclasses
+import pathlib
 from collections.abc import Iterator
 
 import torch
@@ -31,6 +32,7 @@ from .index_map import IndexGrid, build
 from .snapshot import Fields, Snapshot, fields_of, snapshot
 
 SCRIPTED = "scripted"
+WEIGHTS = ("live", "ema", "uniform")  # a network side's weights kinds (lean.learn's checkpoint)
 
 
 # The GameConfig fields a map sets: the place (the arena and its boundary, the fields), the
@@ -83,12 +85,42 @@ def map_game(game: dict) -> dict:
     return checked
 
 
+def checked_agent(spec: str) -> str:
+    """An agent spec as a match takes it: "scripted", or a `net:` spec that names a checkpoint
+    and one weights kind (lean.eval.store.network_agents). Fails saying what is wrong with its
+    form; whether the checkpoint loads shows when the match starts."""
+    if spec == SCRIPTED:
+        return spec
+    form = f"{SCRIPTED!r} or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES]"
+    if not isinstance(spec, str) or not spec.startswith("net:"):
+        raise ValueError(f"agent {spec!r}: {form}")
+    agents = network_agents(spec)
+    if len(agents) != 1 or agents[0].weights not in WEIGHTS:
+        raise ValueError(f"agent {spec!r}: one weights kind of {WEIGHTS}")
+    if not agents[0].checkpoint:
+        raise ValueError(f"agent {spec!r} names no checkpoint: {form}")
+    return spec
+
+
+def side_name(spec: str) -> str:
+    """A short name for an agent spec: "scripted", or the checkpoint's run folder (or file)
+    with its options."""
+    if spec == SCRIPTED:
+        return SCRIPTED
+    path, *options = spec.removeprefix("net:").split(":")
+    parts = pathlib.Path(path).parts
+    if len(parts) < 2:
+        return "-".join([pathlib.Path(path).stem, *options])
+    run = parts[-3] if len(parts) >= 3 and parts[-2] == "checkpoints" else parts[-2]
+    return "-".join([run.split("_")[0], *options])
+
+
 @dataclasses.dataclass(frozen=True)
 class MatchSettings:
     """One match, the one description every way of starting one fills (the videos, the live
     window, a saved map): ships per team, the map's game settings (`game`: the GameConfig
     fields of MAP_SETTINGS that differ from the game's own), the seed, and each team's agent
-    (`agents`: "scripted" or a `net:` spec, team 0 first)."""
+    (`agents`: "scripted" or a `net:` spec, team 0 first; `checked_agent`)."""
 
     ships_per_team: tuple[int, int] = (4, 4)
     seed: int = 0
@@ -98,8 +130,15 @@ class MatchSettings:
     def __post_init__(self) -> None:
         object.__setattr__(self, "game", map_game(self.game))
         object.__setattr__(self, "ships_per_team", tuple(self.ships_per_team))
-        if len(self.ships_per_team) != 2 or min(self.ships_per_team) < 1:
-            raise ValueError(f"ships per team {self.ships_per_team}: two teams of at least 1")
+        sizes = self.ships_per_team
+        whole = all(type(size) is int for size in sizes)
+        if len(sizes) != 2 or not whole or min(sizes) < 1:
+            raise ValueError(f"ships per team {sizes}: two teams of at least 1")
+        object.__setattr__(self, "agents", tuple(self.agents))
+        if len(self.agents) != 2:
+            raise ValueError(f"agents {self.agents}: one per team")
+        for spec in self.agents:
+            checked_agent(spec)
 
     def game_config(self) -> core.GameConfig:
         """The core game (GameConfig()) with this match's map settings."""

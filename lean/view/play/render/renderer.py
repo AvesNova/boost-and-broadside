@@ -5,7 +5,7 @@ Draw order: sky and arena, the dot grid (`grid.py`), fields, the distance contou
 (`contours.py`), zones, trails, ships, rings, fog, the density overlay, bullets, the other
 prediction overlays (`predictions.py`), the selection's outline; then the minimap into its
 own texture (`minimap.py`). A spectator sees everything; a team's view draws only the
-ships that team sees (its observation's `visible`) and the parts of their trails it saw,
+ships that team sees (the snapshot's `visible`) and the parts of their trails it saw,
 and in a fogged match darkens what it cannot see. Every bullet is drawn in every view,
 above the fog at full brightness: agents never see bullets, so this is an advantage human
 players have. In a match without fog every ship is visible to both teams, so a team's view
@@ -38,7 +38,7 @@ from .triangles import TrianglesPass
 from .zones import zone_table
 
 if TYPE_CHECKING:
-    from ..index_map import IndexGrid, TileUpdate
+    from ...index_map import IndexGrid
     from ..snapshot import Snapshot
     from ..trails import Trails
     from .predictions import OverlayDrawing
@@ -108,19 +108,15 @@ class Renderer:
         self.scene_colour = self.context.renderbuffer(size, 4, samples=SAMPLES)
         self.scene = self.context.framebuffer(color_attachments=[self.scene_colour])
 
-    def set_map(self, frame: Snapshot, grid: IndexGrid, values: np.ndarray | None = None):
-        """A new map: the fields' geometry and index texture (built whole, or zero until
-        `write_index` brings its tiles), and the circles the contours measure from."""
-        self.fields.set_map(frame.fields, grid, values)
+    def set_map(self, frame: Snapshot, grid: IndexGrid) -> None:
+        """A new map: the fields' geometry and index texture, and the circles the contours
+        measure from."""
+        self.fields.set_map(frame.fields, grid)
         self.contours.set_map(frame.fields, frame.zones)
         fields = frame.fields
         self.cores = np.stack(
             [fields.x, fields.y, fields.core_radius**2, fields.outer_radius**2], -1
         ).astype(np.float32)
-
-    def write_index(self, updates: list[TileUpdate]) -> None:
-        """Write built tiles into the index texture."""
-        self.fields.write(updates)
 
     def _measure(self, name: str):
         return self.timer.measure(name) if self.timer else contextlib.nullcontext()
@@ -165,7 +161,7 @@ class Renderer:
                         ships.x[team],
                         ships.y[team],
                         ships.vision_range[team],
-                        ships.heading[team],  # lean: the sight ellipse's nose
+                        ships.heading[team],  # the sight egg's nose
                     ],
                     -1,
                 )

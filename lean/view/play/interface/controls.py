@@ -83,6 +83,19 @@ def button(
     return pressed
 
 
+def switch(controls: Controls, name: str, value: bool, help: str) -> bool:
+    """An On / Off pair of buttons (recorded as `name/on` and `name/off`); returns the
+    value after this frame's click. Each button's ImGui id carries `name`: two switches in
+    one window would otherwise share the ids "On" and "Off", and a click on the second
+    would press the first."""
+    if button(controls, f"{name}/on", f"On##{name}", help, active=value):
+        value = True
+    imgui.same_line(0.0, 2.0)
+    if button(controls, f"{name}/off", f"Off##{name}", help, active=not value):
+        value = False
+    return value
+
+
 def icon_button(
     controls: Controls,
     name: str,

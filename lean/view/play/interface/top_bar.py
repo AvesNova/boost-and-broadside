@@ -1,15 +1,15 @@
 """The top bar, always shown, one row: the menu button, the view selector, the overlays
-button (its submenu, `overlays`), the true-size switch, the dot grid's pattern and the
-distance contours' shapes on the left;
-the score or the mode's objective and the clock in the middle; the speed controls on the
-right (pause or play, a tick while paused, x1 to x8), and left of them, when it is on, the
-frame-rate readout (`bnb.play.frame_rate`: frames per second, the smoothed frame time and
-the longest frame of the last second).
+button (prediction overlays are not ported yet: it says so), the true-size switch, the dot
+grid's pattern and the distance contours' shapes, the Map / mode panel's button, the Ships
+button (the tuning panel, not ported yet), New map and Restart on the left; the objective
+and the clock in the middle; the speed controls on the right (pause or play, a tick while
+paused, x1/4 to x8), and left of them, when it is on, the frame-rate readout
+(`frame_rate`: frames per second, the smoothed frame time and the longest frame of the last
+second).
 
-Team deathmatch shows the kill score in team colours and the winning score; Frontline
-shows the front as a tug of war (a cell per capture up to the threshold, filled toward
-the side being pushed back) and each zone as a dot in its owner's colour with its meter.
-A zone's dot selects the zone.
+The game is an elimination: the middle shows the ships each team has left and the shrinking
+boundary. (The score and the front of the modes the game does not have yet are drawn from the
+snapshot's `mode` as before.)
 """
 
 import math
@@ -19,7 +19,6 @@ from imgui_bundle import imgui
 
 from ..loop import TIME_SCALE_LABELS, TIME_SCALES
 from ..selection import Selection
-from . import overlays
 from .cards import window
 from .controls import button, icon_button, menu_icon, pause_icon, play_icon, step_icon, tooltip, u32
 from .inspector import ROLE_NAMES
@@ -90,7 +89,8 @@ def draw(interface: Interface, layout: Layout) -> None:
         if view:
             imgui.pop_style_color()
     imgui.same_line(0.0, 14.0 * scale)
-    overlays.draw_button(interface)
+    if button(controls, "overlays", "Overlays", "Draw what the agents predict (not ported yet)"):
+        session.toggle_overlays()
     imgui.same_line(0.0, 2.0 * scale)
     if button(
         controls,
@@ -128,8 +128,8 @@ def draw(interface: Interface, layout: Layout) -> None:
         controls,
         "map panel",
         "Map / mode",
-        "The map and mode panel: game mode, arena, field randomisation, zones, clocks, "
-        "tickets, spawns, New map, Restart and Save map",
+        "The map and mode panel: ships per team, the arena, the fields, the spawn rule, the "
+        "lineup and the fog, with New map, Restart and Save map",
         shortcut("toggle_map_panel"),
         active=session.map_panel.open,
     ):
@@ -139,9 +139,8 @@ def draw(interface: Interface, layout: Layout) -> None:
         controls,
         "ship panel",
         "Ships",
-        "Ship editing: the ship types' handles, bullets and flight constants",
+        "Ship editing (not ported yet)",
         shortcut("toggle_tuning"),
-        active=session.tuning_panel.open,
     ):
         session.toggle_tuning()
     if not loop.replaying:
@@ -150,11 +149,11 @@ def draw(interface: Interface, layout: Layout) -> None:
             controls,
             "new map",
             "New map",
-            "A new match on a freshly drawn map (fields, spawn axis, zone ring), as it is tuned",
+            "A new match under the next seed: the same settings, fields and spawns drawn again",
         ):
             session.new_map()
         imgui.same_line(0.0, 2.0 * scale)
-        if button(controls, "restart", "Restart", "The same map and setup, a fresh match"):
+        if button(controls, "restart", "Restart", "The same settings and seed, a fresh match"):
             session.restart()
     left_end = imgui.get_item_rect_max().x
 

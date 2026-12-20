@@ -8,7 +8,7 @@ and checks those pixels are unchanged.
     selection (right) under the top bar, down to the minimap
     kill feed         upper right, under the top bar, left of an open selection card
     minimap           lower right
-    scrubber          the bottom strip, in replays
+    scrubber          the bottom strip
     flying HUD        bottom centre, while the player flies a ship
     notice            a passing message, centred under the top bar
 
@@ -63,7 +63,7 @@ class Rect:
 @dataclasses.dataclass(frozen=True)
 class Layout:
     """The rectangles of one frame's interface. open: which cards are open (the others
-    show their tab); replay: the scrubber shows; flying: the flying HUD shows; selected:
+    show their tab); flying: the flying HUD shows; selected:
     the selection card has something to show; fleets_width: the fleets card's width at
     scale 1 (wider than FLEETS_WIDTH when long ship names need it)."""
 
@@ -71,7 +71,6 @@ class Layout:
     height: float
     scale: float = 1.0
     open: frozenset = frozenset(CARDS)
-    replay: bool = False
     flying: bool = False
     selected: bool = True
     fleets_width: float = FLEETS_WIDTH
@@ -85,18 +84,15 @@ class Layout:
         return Rect(0.0, 0.0, self.width, self._size(TOP_BAR))
 
     @property
-    def scrubber(self) -> Rect | None:
-        """The bottom strip in replays."""
-        if not self.replay:
-            return None
+    def scrubber(self) -> Rect:
+        """The bottom strip."""
         height = self._size(SCRUBBER)
         return Rect(0.0, self.height - height, self.width, height)
 
     @property
     def _bottom(self) -> float:
         """The lowest y the side cards reach."""
-        scrubber = self.scrubber
-        return (self.height if scrubber is None else scrubber.y) - self._size(MARGIN)
+        return self.scrubber.y - self._size(MARGIN)
 
     @property
     def _top(self) -> float:
@@ -172,7 +168,8 @@ class Layout:
     def rects(self) -> list[Rect]:
         """Every rectangle the interface may draw in this frame (menus aside)."""
         found = [self.top_bar, self.fleets, self.minimap, self.kill_feed, self.notice]
-        found += [rect for rect in (self.selection, self.scrubber, self.flying_hud) if rect]
+        found += [self.scrubber]
+        found += [rect for rect in (self.selection, self.flying_hud) if rect]
         return found
 
     def covers(self, px: float, py: float) -> bool:

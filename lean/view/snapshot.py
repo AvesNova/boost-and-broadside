@@ -1,11 +1,11 @@
-"""The adaption layer's snapshot: what drawing needs from one tick of one lean environment,
-as numpy arrays, and `to_v2`, which fills the snapshot dataclasses of v2's play shell (the
-copy in `lean.view.play`, NEEDS REVIEW) from it.
+"""The game's snapshot: what drawing needs from one tick of one environment, as numpy arrays,
+and `to_v2`, which fills the play shell's render snapshot (`lean.view.play.snapshot`) from it.
 
-`snapshot` (with `index_map` and `match`) is the only place the view reads the game: a lean
+`snapshot` (with `index_map` and `match`) is the only place the view reads the game: a
 `State` and its `Constants`, by name. It copies every value it takes, so a snapshot never
-changes when the game steps on. Lean's extras that v2's snapshot has no place for (the sight
-egg's three reaches, the tracking circle, collisions, kills, the result) stay here.
+changes when the game steps on. What the render snapshot has no place for (the sight egg's
+three reaches, the tracking circle, collisions, kills, the result) stays here, for
+`lean.view.marks` and the interfaces.
 """
 
 from __future__ import annotations
@@ -358,9 +358,9 @@ def snapshot(
 
 
 def to_v2(frame: Snapshot):
-    """v2's play-shell snapshot (lean.view.play.snapshot.Snapshot) of a lean frame: elimination
-    with the shrinking boundary (shown at 0 once past it), no zones, no respawns; a ghost
-    bullet's slot is idle."""
+    """The play shell's render snapshot (lean.view.play.snapshot.Snapshot) of a frame:
+    elimination with the shrinking boundary (shown at 0 once past it), no zones, no respawns;
+    a ghost bullet's slot is idle."""
     from .play import snapshot as v2
 
     ships, bullets, fields = frame.ships, frame.bullets, frame.fields

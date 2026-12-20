@@ -1,9 +1,9 @@
-"""Replay videos of a lean match in v2's look: simulate on the CPU (lean.view.match),
-draw each tick offscreen with v2's renderer (the copy in lean.view.play, through the adaption
-layer `snapshot.to_v2`) in a standalone OpenGL context (EGL), and encode with ffmpeg (H.264,
-yuv420p, faststart). One frame per tick (30 Hz), the last held with the result.
+"""Replay videos of a match: simulate on the CPU (lean.view.match), draw each tick offscreen
+with the play shell's renderer (lean.view.play, through `snapshot.to_v2`) in a standalone
+OpenGL context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One frame per tick
+(30 Hz), the last held with the result.
 
-    CUDA_VISIBLE_DEVICES="" PYTHONPATH=.:src uv run --no-sync python -m lean.view.video \
+    CUDA_VISIBLE_DEVICES="" PYTHONPATH=. uv run --no-sync python -m lean.view.video \
         --ships-per-team 4 --seeds 0 --out DIR [--no-fields] [--view spectator|0|1]
         [--agent0 SPEC] [--agent1 SPEC] [--name STEM] [--tracking on|off] [--draw-vision]
         [--theme NAME] [--stills T ...]
@@ -28,11 +28,11 @@ import torch
 from imgui_bundle import imgui
 
 from . import marks as lean_marks
+from .index_map import IndexGrid
 from .interface import Interface, Shown, start
-from .match import SCRIPTED, MatchSettings, record
+from .match import SCRIPTED, MatchSettings, record, side_name
 from .play import themes
 from .play.camera import Camera
-from .play.index_map import IndexGrid
 from .play.render.arcs import arcs
 from .play.render.renderer import Renderer
 from .play.trails import Trails
@@ -96,13 +96,13 @@ def camera_path(frames: list[Snapshot], arena: float, aspect: float) -> np.ndarr
 
 
 class VideoRenderer:
-    """v2's renderer, the interface and lean's extras, offscreen at WIDTH x HEIGHT."""
+    """The renderer, the video's interface and the game's marks, offscreen at WIDTH x HEIGHT.
+    frames: the match's snapshots; grid: its index texture (lean.view.index_map)."""
 
     def __init__(
         self,
         frames: list[Snapshot],
         grid: IndexGrid,
-        values: np.ndarray,
         view: int,
         theme: str,
         title: str,
@@ -114,7 +114,7 @@ class VideoRenderer:
         self.fonts = start(WIDTH, HEIGHT)
         self.interface = Interface(self.fonts, SCALE)
         self.renderer = Renderer(self.context, WIDTH, HEIGHT)
-        self.renderer.set_map(self.v2_frames[0], grid, values)
+        self.renderer.set_map(self.v2_frames[0], grid)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(frames[0])
         self.colour = self.context.texture((WIDTH, HEIGHT), 4)
         self.target = self.context.framebuffer(color_attachments=[self.colour])
@@ -265,17 +265,6 @@ def summary(frames: list[Snapshot]) -> str:
     )
 
 
-def side_name(spec: str) -> str:
-    """A short name for an agent spec: "scripted", or the checkpoint's run folder (or file)
-    with its options."""
-    if spec == SCRIPTED:
-        return SCRIPTED
-    path, *options = spec.removeprefix("net:").split(":")
-    parts = Path(path).parts
-    run = parts[-3] if len(parts) >= 3 and parts[-2] == "checkpoints" else parts[-2]
-    return "-".join([run.split("_")[0], *options]) if len(parts) >= 2 else Path(path).stem
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
@@ -322,7 +311,6 @@ def main() -> None:
             game["fog_tracking"] = False
         settings = MatchSettings(ships_per_team=(size, size), seed=seed, agents=agents, game=game)
         frames, index = record(settings)
-        grid = IndexGrid(origin=index.origin, texel=index.texel, size=index.size)
         if arguments.name is not None:
             stem = f"{arguments.name}-{size}v{size}-seed{seed}"
         else:
@@ -333,7 +321,7 @@ def main() -> None:
             f"{arguments.name or side_name(agents[0]) + ' vs ' + side_name(agents[1])}"
             f" {size}v{size}, seed {seed}" + (", no fields" if arguments.no_fields else "")
         )
-        video = VideoRenderer(frames, grid, index.values, view, arguments.theme, title, draw_vision)
+        video = VideoRenderer(frames, index, view, arguments.theme, title, draw_vision)
         print(
             f"seed {seed}: {len(frames)} frames, simulated in "
             f"{time.perf_counter() - started:.0f} s",

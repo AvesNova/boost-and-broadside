@@ -1,8 +1,7 @@
 #version 330
 #include "common.glsl"
 // The fog mask: 1 where some living observer of the team sees this point, by the rule of
-// bnb.game.perception.sight.sighted (a test holds the two together away from the mask's
-// edges). Each field has a core, a band (core edge to outer edge) and outside. A field
+// the game's sight test (lean.game.core.sight_pairs). Each field has a core, a band (core edge to outer edge) and outside. A field
 // blocks a sight line when exactly one end is inside its core and the other is outside its
 // outer disc, or neither end is inside its core and the line passes within the core
 // radius; an observer sees as far as its range.

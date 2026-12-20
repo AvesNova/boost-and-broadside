@@ -1,8 +1,9 @@
-"""Lean's own rules drawn over v2's battlefield (adaption layer): each ship's sight egg
+"""The game's marks drawn over the battlefield the renderer made: each ship's sight egg
 outline (the game's `sight_pairs`: reach vision_ahead ahead, vision_side to the side,
 vision_behind behind), the tracking circle of the longest reach about each observer while its
 team holds an enemy with it, and marks where ships died (a cross) and collided (a ring),
-fading over MARK_SECONDS. Drawn with v2's arcs and lines programs (lean.view.play.render)."""
+fading over MARK_SECONDS. Drawn with the renderer's arcs and lines programs
+(lean.view.play.render)."""
 
 from __future__ import annotations
 
@@ -159,7 +160,7 @@ def draw(
     draw_vision: bool,
     target,
 ) -> None:
-    """Draw lean's extras over the frame v2's renderer resolved onto `target` (the bound
+    """Draw the marks over the frame the renderer resolved onto `target` (the bound
     framebuffer, no multisampling)."""
     uniforms, pixel = camera.uniforms(), camera.metres_per_pixel
     ships = frame.ships

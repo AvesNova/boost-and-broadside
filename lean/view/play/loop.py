@@ -1,194 +1,204 @@
-"""The match loop: the realtime sim at its fixed tick, driven by the display's clock.
+"""The match loop: one match played in a child process and shown from the frames it sends.
 
-One thread and a fixed timestep: each frame adds the elapsed time (times the time scale)
-to an accumulator, the sim steps while the accumulator holds a whole tick, and the frame
-draws at alpha = accumulator / tick between the last two snapshots. The match draws its
-randomness from its own generator (seeded by the setup), and the loop draws none, so the
-setup and the per-tick actions decide every state.
+The game runs ahead of the screen in its own process (`produce`: lean.view.match.Match on the
+CPU). It sends the deal (the first frame and the fields' index grid), then the ticks in
+batches, so a frame never waits on the game. The window keeps every frame it has received and
+plays them back on the display's clock with a fixed timestep: each frame adds the elapsed time
+(times the playback speed) to an accumulator, the shown tick moves on while the accumulator
+holds a whole tick, and the frame draws at alpha = accumulator / tick between the last two
+shown ticks. Because the frames are kept, pause, single steps, the speeds, the scrubber and
+seeking work on a match while it is played. When the screen catches up with the game, it holds
+on the last tick received.
 
-Each side (team) has a controller (`bnb.play.sides`): scripted, or a trained agent. One
-ship at a time may be flown by the human, which replaces that ship's action only. Each
-tick's kills, captures and the match's end are kept as `MatchEvent`s, for the kill feed
-and the replay's markers.
+Each tick's kills and the match's end are `MatchEvent`s, for the kill feed and the scrubber's
+markers.
 """
 
 import dataclasses
-import time
+import multiprocessing
+import queue
 
 import numpy as np
 import torch
 
-from bnb.contracts import GameConfig, Obs
-from bnb.contracts.obs import GLOBAL
-from bnb.controllers.human import INPUTS, human_action
-from bnb.game.api import TEAMS
-from bnb.runtime.realtime import Realtime
-
+from ..match import Match, MatchSettings
+from ..snapshot import Snapshot as Frame
+from ..snapshot import to_v2
 from .interpolate import interpolate
-from .sides import DEFAULT_DOCTRINE
-from .snapshot import Snapshot, snapshot
-from .tuning import Tuning, base_rules
+from .snapshot import Snapshot
 
 TIME_SCALES = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)  # playback speeds, times real time
 TIME_SCALE_LABELS = {0.25: "×¼", 0.5: "×½"}  # the others are written "×<n>"
 CATCH_UP_TICKS = 4  # at most this many ticks of backlog per unit of time scale
-
-
-@dataclasses.dataclass(frozen=True)
-class SideSetup:
-    """One side's controller (`bnb.play.sides.CONTROLLERS`): "scripted" (the chaser),
-    "imugi" (Imugi, with its memory, flying `doctrine`, a name of
-    `bnb.play.sides.DOCTRINES`), or "agent" with the policy file's directory and the
-    sampling temperature."""
-
-    controller: str = "imugi"  # "imugi", "scripted" (the chaser) or "agent"
-    policy: str | None = None
-    temperature: float = 1.0
-    doctrine: str = DEFAULT_DOCTRINE  # Imugi's
-
-
-@dataclasses.dataclass(frozen=True)
-class MatchSetup:
-    """Everything a match starts from: the game, the lineup (each slot's ship type, the
-    same for both teams; None for the game's default), fog, the seed of the match's
-    generator, each side's controller, and the tuning it starts from (`Tuning`: the rules'
-    settings and the ship card where they differ from the game's, and the time scale)."""
-
-    config: GameConfig
-    lineup: tuple[int, ...] | None = None
-    fogged: bool = True
-    seed: int = 0
-    sides: tuple[SideSetup, SideSetup] = (SideSetup(), SideSetup())
-    tuning: Tuning = Tuning()
+BATCH = 30  # ticks per message from the game process
+POLL_SECONDS = 0.5  # how often a wait on the game process checks that it still runs
+STOPPED = ("failed", "the game process stopped")  # stands for the message it never sent
 
 
 @dataclasses.dataclass(frozen=True)
 class MatchEvent:
-    """Something the feed and the markers show: at `tick` (ticks into the episode, the
-    state after that many ticks), a "kill" (`ship` killed by `other`, -1 for the
-    boundary), a "capture" (`team` captured a zone) or the match's "end" (`team` won, -1
-    for a draw)."""
+    """Something the feed and the markers show: at `tick` (ticks into the match, the state
+    after that many ticks), a "kill" (`ship` killed by `other`, -1 for the boundary) or the
+    match's "end" (`team` won, -1 for a draw)."""
 
     tick: int
-    kind: str  # "kill", "capture" or "end"
+    kind: str  # "kill" or "end"
     ship: int = -1
     other: int = -1
     team: int = -1
 
 
-def team_view(observation: Obs, team: int) -> Obs:
-    """One team's view (1, ...) out of the realtime observation (1, 2, ...)."""
-    return Obs(
-        ships=observation.ships[:, team],
-        fields=observation.fields[:, team],
-        globals=observation.globals[:, team],
-        zones=observation.zones[:, team],
-    )
+@dataclasses.dataclass
+class Timeline:
+    """The match as far as it has arrived: the last tick received and every event up to it
+    (the scrubber's length and markers)."""
+
+    last: int = 0
+    events: list[MatchEvent] = dataclasses.field(default_factory=list)
 
 
-def tick_events(realtime: Realtime, before: Snapshot, after: Snapshot, tick: int) -> list:
-    """The kills, the capture and the end in the tick that led from `before` to `after`
-    (`tick` is its number in the episode)."""
-    events = realtime.events
-    died = events.died[0].numpy()
-    killer = events.killer[0].numpy()
+def produce(settings: MatchSettings, threads: int, out) -> None:
+    """The game process: deal the match and send ("deal", (frame, index grid)), then its ticks
+    as ("ticks", frames) in batches of BATCH, then ("end", None). An error at any point is sent
+    as ("failed", text) and ends the process, so the window can say it."""
+    torch.set_num_threads(threads)
+    try:
+        match = Match(settings)
+        frames = match.snapshots()
+        out.put(("deal", (next(frames), match.index)))
+        batch = []
+        for frame in frames:
+            batch.append(frame)
+            if len(batch) == BATCH:
+                out.put(("ticks", batch))
+                batch = []
+        out.put(("ticks", batch))
+        out.put(("end", None))
+    except Exception as error:  # every failure crosses the process boundary as text
+        out.put(("failed", f"{type(error).__name__}: {error}"))
+
+
+def match_events(frame: Frame) -> list[MatchEvent]:
+    """The events of the tick that led to a frame: its kills, and the end with the result."""
+    events = frame.events
     found = [
-        MatchEvent(tick, "kill", ship=int(ship), other=int(killer[ship]))
-        for ship in np.flatnonzero(died)
+        MatchEvent(frame.tick, "kill", ship=int(ship), other=int(events.killer[ship]))
+        for ship in np.flatnonzero(events.died)
     ]
-    done = bool(events.done[0])
-    if not done and after.front != before.front:
-        found.append(MatchEvent(tick, "capture", team=0 if after.front > before.front else 1))
-    if done:
-        result = int(events.result[0])
-        found.append(MatchEvent(tick, "end", team={1: 0, -1: 1}.get(result, -1)))
+    if frame.result >= 0:
+        found.append(MatchEvent(frame.tick, "end", team=frame.result if frame.result < 2 else -1))
     return found
 
 
 class MatchLoop:
-    """A live match: the realtime sim, a controller per side, and at most one ship flown
-    by the human.
+    """One match, shown from the frames its game process sends.
 
-    `pilot` is the flown ship's sim index (None for none); it follows `inputs`, a bool
-    tensor in `bnb.controllers.human.INPUTS` order that the shell fills each frame.
-    `timings` holds the seconds the last tick spent per stage. `ticks` counts every tick
-    run; `restarted` (N,) collects the ships that spawned (every ship does at a reset)
-    since the shell last cleared it, so their trails restart even when a frame runs several
-    ticks. `events` holds this episode's `MatchEvent`s (`kills` and `deaths` count them per
-    ship), and `on_tick`, when set, is called after every tick with the actions, the
-    realtime match and the tick's events (the replay recorder); `on_retune`, when set, is
-    called after every live change (`retune`) with the realtime match. compiled,
-    background: the tick's and Imugi's built functions (`Realtime`,
-    `bnb.play.sides.ImugiAgent`).
+    `settings` is the match; `sides` each team's agent spec (the game process plays them).
+    `frames` holds every frame received and `shown` the same ticks as the renderer draws them;
+    `index` is the fields' index grid (lean.view.index_map.IndexGrid), sent with the deal.
+    `position` is the tick on screen, `current` and `previous` the last two shown, `replay`
+    the timeline so far. `ticks` counts every tick shown (it only grows, so game time never
+    runs backwards over a seek); `restarted` (N,) collects the ships whose trails must restart
+    since the session last cleared it (every ship, after a seek). `kills` and `deaths` count
+    per ship up to the tick on screen. `on_tick`, when set, is called with each newly shown
+    tick's events. `finished`: the game process has sent the whole match; `failure`: why it
+    stopped early, if it did.
+
+    No ship is flown and no saved match is played back yet: `pilot` is None and `replaying`
+    False.
     """
 
     replaying = False
 
-    def __init__(
-        self,
-        setup: MatchSetup,
-        sides: list | None = None,
-        compiled: bool = True,
-        background: bool = False,
-        pilot: int | None = None,
-        realtime: Realtime | None = None,
-    ) -> None:
-        from .sides import build_sides
-
-        self.setup = setup
-        if realtime is None:
-            settings, types = setup.tuning.played(
-                base_rules(setup.config, setup.lineup), setup.config.ship_set
-            )
-            realtime = Realtime(
-                setup.config,
-                compiled=compiled,
-                fogged=setup.fogged,
-                generator=torch.Generator().manual_seed(setup.seed),
-                lineup=setup.lineup,
-                background=background,
-                settings=settings,
-                types=types,
-            )
-        self.realtime = realtime
-        self.rules, self.types = realtime.rules, realtime.types
-        if sides is None:
-            sides = build_sides(setup, self.rules, self.types, compiled, background)
-        self.sides = sides
-        self.pilot = pilot
-        self.inputs = torch.zeros(len(INPUTS), dtype=torch.bool)
+    def __init__(self, settings: MatchSettings, threads: int = 2) -> None:
+        """Start the game process (`threads` torch threads) and wait for the deal. Fails with
+        what the game process said when the match cannot be dealt (an agent that does not
+        load, a setting the game refuses)."""
+        self.settings = settings
+        self.tick_length = settings.game_config().tick_length
+        context = multiprocessing.get_context("spawn")
+        self.queue = context.Queue()
+        self.process = context.Process(
+            target=produce, args=(settings, threads, self.queue), daemon=True
+        )
+        self.process.start()
+        self.frames: list[Frame] = []
+        self.shown: list[Snapshot] = []
+        self.replay = Timeline()
+        self.finished = False
+        self.failure: str | None = None
+        kind, payload = self._message(block=True)
+        if kind != "deal":
+            self.close()
+            raise ValueError(f"the match did not start: {payload}")
+        frame, self.index = payload
+        self._keep([frame])
+        self.pilot = None
         self.time_scale = 1.0
         self.paused = False
         self.accumulator = 0.0
-        self.timings = {"controllers": 0.0, "sim": 0.0, "snapshot": 0.0}
-        self.current = self._snapshot()
-        self.previous = self.current
+        self.position = 0
+        self.current = self.previous = self.shown[0]
         self.ticks = 0
-        self.restarted = np.ones(self.rules.num_ships, dtype=bool)
-        self.events: list[MatchEvent] = []
-        self.kills = np.zeros(self.rules.num_ships, np.int64)
-        self.deaths = np.zeros(self.rules.num_ships, np.int64)
-        self.last_actions = torch.zeros(self.rules.num_ships, 3, dtype=torch.int32)
+        ships = len(frame.ships.x)
+        self.restarted = np.ones(ships, dtype=bool)
+        self.kills = np.zeros(ships, np.int64)
+        self.deaths = np.zeros(ships, np.int64)
         self.on_tick = None
-        self.on_retune = None
-
-    def retune(self, rules=None, types=None) -> None:
-        """Play on with new rules and/or a new ship card of the same sizes from the next
-        tick (`Realtime.retune`); the shown state is re-read, so a change shows even while
-        paused."""
-        self.realtime.retune(rules=rules, types=types)
-        self.rules, self.types = self.realtime.rules, self.realtime.types
-        self.current = self._snapshot()
-        self.previous = dataclasses.replace(
-            self.previous, zones=self.current.zones, arena_radius=self.current.arena_radius
-        )
-        if self.on_retune is not None:
-            self.on_retune(self.realtime)
 
     @property
-    def tick_length(self) -> float:
-        """Seconds of game time per tick."""
-        return self.rules.tick_length
+    def sides(self) -> tuple[str, str]:
+        """Each team's agent spec."""
+        return self.settings.agents
+
+    # The game process -----------------------------------------------------------------------
+
+    def _message(self, block: bool):
+        """The next message from the game process. With nothing waiting: None (not `block`),
+        or wait for it (`block`); STOPPED once the process has ended without sending more."""
+        while True:
+            try:
+                return self.queue.get(block=block, timeout=POLL_SECONDS if block else None)
+            except queue.Empty:
+                if self.process.is_alive():
+                    if block:
+                        continue
+                    return None
+                try:  # what it sent just before it ended
+                    return self.queue.get(timeout=POLL_SECONDS)
+                except queue.Empty:
+                    return STOPPED
+
+    def _keep(self, frames: list[Frame]) -> None:
+        for frame in frames:
+            self.frames.append(frame)
+            self.shown.append(to_v2(frame))
+            self.replay.events += match_events(frame)
+        self.replay.last = len(self.frames) - 1
+
+    def receive(self, block: bool = False) -> None:
+        """Take what the game process has sent; with `block`, wait for its next message
+        first."""
+        while not self.finished:
+            message = self._message(block)
+            if message is None:
+                return
+            kind, payload = message
+            if kind == "ticks":
+                self._keep(payload)
+            else:
+                self.finished = True
+                self.failure = payload if kind == "failed" else None
+            block = False
+
+    def close(self) -> None:
+        """Stop the game process."""
+        self.process.terminate()
+        self.process.join(timeout=1.0)
+        self.queue.cancel_join_thread()
+        self.queue.close()
+
+    # Time -------------------------------------------------------------------------------------
 
     @property
     def alpha(self) -> float:
@@ -197,28 +207,8 @@ class MatchLoop:
 
     @property
     def game_time(self) -> float:
-        """Seconds of play the drawn frame is at, counted across episodes."""
+        """Seconds of play shown so far, to the drawn frame (it only grows)."""
         return (self.ticks - 1 + self.alpha) * self.tick_length
-
-    def _snapshot(self) -> Snapshot:
-        return snapshot(self.rules, self.types, self.realtime.state, self.realtime.obs)
-
-    @torch.no_grad()
-    def actions(self) -> torch.Tensor:
-        """(N, 3) int32 actions in sim order: each side's controller's, and the pilot's
-        from the inputs."""
-        observation = self.realtime.obs
-        reset = observation.globals[:, 0, GLOBAL["reset"]] > 0.5
-        actions = torch.cat(
-            [self.sides[team].act(team_view(observation, team), reset) for team in range(TEAMS)]
-        )
-        if self.pilot is not None:
-            actions[self.pilot] = human_action(self.inputs).packed()
-        return actions
-
-    def _eager(self) -> bool:
-        """Whether the next tick must run uncompiled (a replay repeats ticks as run)."""
-        return False
 
     def _count(self, events: list[MatchEvent]) -> None:
         for event in events:
@@ -226,67 +216,69 @@ class MatchLoop:
                 self.deaths[event.ship] += 1
                 if event.other >= 0:
                     self.kills[event.other] += 1
-        if any(event.kind == "end" for event in events):
-            self.events = []
-            self.kills[:] = 0
-            self.deaths[:] = 0
-        else:
-            self.events += events
 
-    def tick(self, actions: torch.Tensor) -> None:
-        """Step the sim once with these (N, 3) actions."""
-        started = time.perf_counter()
-        episode_tick = self.current.tick + 1
-        self.realtime.step(actions, eager=self._eager())
-        stepped = time.perf_counter()
-        self.previous, self.current = self.current, self._snapshot()
+    def step(self) -> bool:
+        """Show the next tick, if it has arrived; returns whether it did. At the match's end
+        the loop pauses."""
+        self.receive()
+        if self.position >= self.replay.last:
+            if self.finished:
+                self.paused = True
+            return False
+        self.position += 1
+        self.previous, self.current = self.current, self.shown[self.position]
         self.ticks += 1
-        self.restarted |= self.current.ships.spawned
-        self.last_actions = actions
-        events = tick_events(self.realtime, self.previous, self.current, episode_tick)
+        events = match_events(self.frames[self.position])
         if self.on_tick is not None:
-            self.on_tick(actions, self.realtime, events)
+            self.on_tick(events)
         self._count(events)
-        self.timings["sim"] = stepped - started
-        self.timings["snapshot"] = time.perf_counter() - stepped
-
-    def step(self) -> None:
-        """One tick with the controllers' actions."""
-        started = time.perf_counter()
-        actions = self.actions()
-        self.timings["controllers"] = time.perf_counter() - started
-        self.tick(actions)
+        return True
 
     def advance(self, elapsed: float) -> int:
-        """Run the ticks `elapsed` seconds of display time hold; returns how many ran.
-        Paused, nothing runs. A backlog beyond CATCH_UP_TICKS per unit of time scale is
-        dropped, so a stall does not snowball."""
+        """Show the ticks `elapsed` seconds of display time hold; returns how many. Paused,
+        nothing moves. A backlog beyond CATCH_UP_TICKS per unit of time scale is dropped, so
+        a stall does not snowball; a tick that has not arrived yet holds the screen on the
+        last one."""
         if self.paused:
+            self.receive()  # the timeline keeps growing under a paused screen
             return 0
         limit = CATCH_UP_TICKS * self.time_scale * self.tick_length
         self.accumulator = min(self.accumulator + elapsed * self.time_scale, limit)
         ticks = 0
         while self.accumulator >= self.tick_length:
-            self.step()
+            if not self.step():
+                self.accumulator = self.tick_length
+                break
             self.accumulator -= self.tick_length
             ticks += 1
         return ticks
 
     def single_step(self) -> None:
-        """While paused, advance exactly one tick (and draw it without interpolation)."""
+        """While paused, show exactly one more tick (drawn without interpolation)."""
         if self.paused:
             self.step()
             self.accumulator = self.tick_length
 
+    def seek(self, tick: int) -> None:
+        """Show tick `tick` (clamped to what has arrived), with the counts as of then."""
+        self.receive()
+        tick = min(max(int(tick), 0), self.replay.last)
+        self.position = tick
+        self.current = self.shown[tick]
+        self.previous = self.shown[max(tick - 1, 0)]
+        self.accumulator = self.tick_length
+        self.restarted[:] = True
+        self.kills[:] = 0
+        self.deaths[:] = 0
+        self._count([event for event in self.replay.events if event.tick <= tick])
+
+    def markers(self) -> list[MatchEvent]:
+        """Every event received so far, for the scrubber."""
+        return self.replay.events
+
     def frame(self) -> Snapshot:
         """The state to draw now."""
         return interpolate(self.previous, self.current, self.alpha)
-
-    def next_pilot(self) -> None:
-        """Hand the keyboard to the next ship in sim order (the released ship returns to
-        its side's controller)."""
-        current = -1 if self.pilot is None else self.pilot
-        self.pilot = (current + 1) % self.rules.num_ships
 
     def faster(self) -> None:
         """The next larger time scale (the largest stays)."""

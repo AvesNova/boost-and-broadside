@@ -1,6 +1,6 @@
 """Pass 2: the fields as a topographic map of the true refractive index.
 
-The fill and the thin contours come from the index texture (`bnb.play.index_map`, the
+The fill and the thin contours come from the index texture (`lean.view.index_map`, the
 game's `medium` on a grid); the band's two edges are drawn from the field geometry, where
 the game's sight test changes: a bold line at the core edge and a thin one at the outer
 edge.
@@ -15,8 +15,8 @@ from ..themes import Theme
 from .arcs import CIRCLE, ArcProgram, arcs
 from .programs import program, set_uniforms
 
-if TYPE_CHECKING:  # rendering never imports torch, which these modules do
-    from ..index_map import IndexGrid, TileUpdate
+if TYPE_CHECKING:  # rendering never imports torch, which the index map does
+    from ...index_map import IndexGrid
     from ..snapshot import Fields
 
 CORE_LINE_PIXELS = 2.4
@@ -37,18 +37,16 @@ class FieldsPass:
         self.vertex_array = None
         self.count = 0
 
-    def set_map(self, fields: Fields, grid: IndexGrid, values: np.ndarray | None = None) -> None:
-        """A new map: the field geometry, and the index texture (zero until tiles arrive)."""
+    def set_map(self, fields: Fields, grid: IndexGrid) -> None:
+        """A new map: the field geometry and the whole index texture (`grid.values`)."""
         for resource in self.resources:
             resource.release()
         context = self.context
         self.grid, self.fields, self.count = grid, fields, len(fields.x)
-        if values is None:
-            values = np.zeros((grid.size, grid.size), np.float32)
         self.index_texture = context.texture(
             (grid.size, grid.size),
             1,
-            np.ascontiguousarray(values, np.float32).tobytes(),
+            np.ascontiguousarray(grid.values, np.float32).tobytes(),
             dtype="f4",
         )
         self.index_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
@@ -64,19 +62,6 @@ class FieldsPass:
             self.program, [(self.corners, "2f", "corner"), (self.instances, "3f/i", "field")]
         )
         self.resources = (self.index_texture, self.outer_discs, self.instances, self.vertex_array)
-
-    def write(self, updates: list[TileUpdate]) -> None:
-        """Tiles of the index texture as the builder finishes them."""
-        for update in updates:
-            self.index_texture.write(
-                np.ascontiguousarray(update.values, np.float32).tobytes(),
-                viewport=(
-                    update.column,
-                    update.row,
-                    update.values.shape[1],
-                    update.values.shape[0],
-                ),
-            )
 
     def band_edges(self, theme: Theme) -> np.ndarray:
         """The band edges' circles as an arcs table, in each field's thin or thick core colour:

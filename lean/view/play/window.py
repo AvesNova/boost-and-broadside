@@ -1,8 +1,8 @@
 """The desktop window: GLFW for the window and its input, the session for everything else.
 
 Every key, character, mouse move, button and wheel step goes to ImGui's input state; the
-session reads it there (its interface, the battlefield's clicks, drags and wheel, the
-flight keys and the shortcuts), so the window adds no behaviour of its own.
+session reads it there (its interface, the battlefield's clicks, drags and wheel, and the
+shortcuts), so the window adds no behaviour of its own.
 
 The window opens without the desktop's input method (`without_input_method`): on X11 an
 input method such as IBus with a Hangul engine takes the letter keys, and GLFW, which has no
@@ -184,8 +184,7 @@ class Window:
             self.session.resize(width, height)
 
     def run(self) -> None:
-        """Run frames until the window closes or the menu quits, then close the session
-        (saving the live match's replay)."""
+        """Run frames until the window closes or the menu quits, then close the session."""
         last = time.perf_counter()
         while not glfw.window_should_close(self.window) and not self.session.quit_requested:
             glfw.poll_events()
@@ -196,8 +195,3 @@ class Window:
             glfw.swap_buffers(self.window)
         self.session.close()
         glfw.terminate()
-
-
-def run_window(options: Options) -> None:
-    """Open a window on the options' match and run it."""
-    Window(options).run()

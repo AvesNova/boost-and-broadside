@@ -97,8 +97,8 @@ class Theme:
     interface's cards draw with panel (their fill, semi-opaque), panel_line (outlines and
     separators), control (buttons and fields), control_active (a pressed or chosen control)
     and the HUD text; selection outlines the selected ship, field or zone. The prediction
-    overlays draw an agent's predictions in prediction and the truth beside them in truth
-    (`bnb.play.overlays`).
+    overlays (not ported yet) draw an agent's predictions in prediction and the truth beside
+    them in truth.
     fill_strength: how far a field's deepest fill goes from the sky toward its air colour.
     vortex_threshold: the angle of attack, as a fraction of the stall angle, beyond which
     a wingtip vortex trails.

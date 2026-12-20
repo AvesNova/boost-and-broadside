@@ -1,11 +1,12 @@
-"""The adaption layer's index texture (filled into v2's IndexGrid by the caller): ln n on a
-square grid over the map, from the game's own medium (lean.game.core.medium), for the fields'
-topographic fill and contours.
+"""The index texture: ln n on a square grid over the map, from the game's own medium
+(lean.game.core.medium), for the fields' topographic fill and contours.
 
-Fields are fixed within an episode, so the grid is built once per deal. Only tiles that touch
-a field's outer disc (radius plus half the band) are evaluated: beyond it a field adds
-nothing, so ln n is exactly 0 everywhere else. Building reads torch, so it runs where the game
-runs (the video's process, the live window's game process), never in a frame.
+Fields are fixed within an episode, so the grid is built once per deal (`build`, the whole
+grid at once). Only tiles that touch a field's outer disc (radius plus half the band) are
+evaluated: beyond it a field adds nothing, so ln n is exactly 0 everywhere else. Building
+reads torch, so it runs where the game runs (the video's process, the live window's game
+process, which sends the grid with the deal), never in a frame; the renderer uploads the
+grid whole (`play.render.fields`).
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from lean.game import core
 
 from .snapshot import Fields
 
-TEXEL_METRES = 2.0 * core.GameConfig().arena_radius / core.MAP_SCALE_RADIUS  # v2's 2 m at scale 1
+TEXEL_METRES = 2.0 * core.GameConfig().arena_radius / core.MAP_SCALE_RADIUS  # 2 m at map scale 1
 TILE = 32  # texels per tile side
 TILES_PER_BATCH = 64
 

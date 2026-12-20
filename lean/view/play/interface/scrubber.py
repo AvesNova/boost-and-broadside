@@ -1,7 +1,7 @@
-"""The scrubber (the bottom strip, in replays): a tick back, play or pause, a tick on, the
-time, and the timeline: drag or click to seek, with a marker for every kill (in the
-killer's colour), capture (in the capturing team's) and the match's end. Clicking a
-marker seeks a few seconds before its event."""
+"""The scrubber (the bottom strip): a tick back, play or pause, a tick on, the time shown
+against the time received so far, and the timeline: drag or click to seek, with a marker for
+every kill (in the killer's colour) and the match's end. Clicking a marker seeks a few seconds
+before its event. The timeline grows while the game process plays ahead."""
 
 from typing import TYPE_CHECKING
 

@@ -1,47 +1,63 @@
 # lean/view
 
-Watching lean matches in v2's look: offscreen MP4 replays and the live window.
+Watching matches: offscreen MP4 replays and the live window.
 
-## NEEDS REVIEW: v2's play shell copied as-is
+## One match description
 
-`lean/view/play/` is v2's `src/bnb/play` copied as it is, bloat and all, through an adaption
-layer (author 2026-11-26; review and trim later). The project's no-legacy and naming rules are
-waived for `lean/view/play/` until that review. It still imports `bnb.*` (core's `src/bnb`, v2's
-game) for its rules objects, presets, maps and panels. Edits to the copy are few and marked
-`lean:` in comments:
+Every way of starting a match fills the one description, `match.MatchSettings`: ships per
+team (the two teams may differ), the seed, each team's agent, and `game`, the GameConfig
+fields a map sets (`match.MAP_SETTINGS`) where they differ from the game's own. A map is that
+description saved by name without the seed and the agents (`maps.Map`, `maps.Maps`: JSON
+files, yours or the project's). The command line (`play.app.Options.settings`), the menu's
+New match and Maps pages and the live Map / mode panel all read and write it, and
+`Session.new_match(settings)` plays it.
 
-- the fog's sight test is lean's sight egg (lean.game.core.sight_pairs: the front half the
-  ellipse of semi-axes ahead along the nose and side across, the rear half behind along): the
-  observers' fourth value is the heading (v2: unused) and the three reaches a uniform `egg`
-  (`render/fog.py`, `render/sight.frag.glsl`, `render/renderer.py`, `render/minimap.py`).
-- the `NEEDS REVIEW` line in `play/__init__.py`.
+## The running path (no import of the old game)
 
-## The adaption layer (lean code)
+`live`, `video` and everything they import load no `bnb` module and none of the reference
+files below (`tests/test_imports.py` holds this in a fresh interpreter).
 
 | Module | What it is |
 |---|---|
-| `snapshot.py` | `snapshot(config, state, ...)`: one lean environment as numpy (ships with the sight egg's reaches, the bullet ring in v2's slot layout (real bullets drawn; ghosts and contacted ones not), the fields in use (parked slots left out), the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads lean's `State`. `to_v2(frame)` fills v2's `play.snapshot` dataclasses (no zones, no respawns; the shrinking boundary as v2's elimination boundary, shown at 0 once past it). |
-| `index_map.py` | ln n on a grid from `lean.game.core.medium` (for the video; the live window uses v2's own builder, the same formula, built a few tiles per frame). |
-| `match.py` | `MatchSettings` (sizes, seed, fields, tracking, each team's agent), `Match` (batch 1, CPU; each team the scripted yardstick or a network side), `record`. |
-| `marks.py` | Lean's extras over v2's battlefield: sight egg outlines, tracking circles, death crosses, collision rings (v2's arcs and lines programs). |
-| `interface.py` | The video's HUD in v2's ImGui style: top bar (view, ships left, clock, title), kill feed, minimap card, collision labels, the result card. |
-| `video.py` | Offscreen MP4 + PNG stills: EGL context, v2's `Renderer`, `marks`, `interface`, ffmpeg. |
-| `live.py` | The live window: v2's `Window` and `Session` (`LeanSession`) on a `LeanLoop`; the lean game runs in a child process and the window plays its ticks back like a replay. `--offscreen DIR --frames N` renders the session's frames to PNG (a check without a display). |
+| `match.py` | `MatchSettings`, `map_game`, `checked_agent`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side), `record`. |
+| `maps.py` | `Map`, `DEFAULT` (the game's own), `Maps` (saved maps by name). |
+| `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. `to_v2(frame)` fills the renderer's snapshot (`play.snapshot`: no zones, no respawns; the shrinking boundary shown at 0 once past it). |
+| `index_map.py` | The one field texture builder: ln n on a grid from `lean.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
+| `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
+| `interface.py` | The video's HUD: top bar, kill feed, minimap card, collision labels, the result card. |
+| `video.py` | Offscreen MP4 + PNG stills: EGL context, `play.render.Renderer`, `marks`, `interface`, ffmpeg. |
+| `live.py` | The entry point of the live window: `play.app.Options`, `Session`, `play.window.Window`; `--offscreen DIR --frames N` renders the session's frames to PNG (a check without a display). |
+| `play/loop.py` | `MatchLoop`: the game runs in a child process (`produce`) ahead of the screen; the window keeps every frame and plays them back (pause, step, x1/4 to x8, scrubber, seek, kill markers). A match that cannot be dealt (an agent that does not load) fails with the game process's error. |
+| `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), views, themes, camera, selection, the notices of what is not ported. |
+| `play/map_panel.py` | The Map / mode panel: New map, Restart match, Save map and the map form on the session's settings; an edit plays from the next match. |
+| `play/interface/` | The cards and the menu. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
+| `play/render/`, `play/snapshot.py`, `play/camera.py`, `play/themes.py`, ... | The renderer and its passes, as copied, reading numpy snapshots only. |
 
-Commands (from the repository root, `PYTHONPATH=.:src`, `uv run --no-sync`):
+The fog's sight test is the game's sight egg (lean.game.core.sight_pairs: the front half the
+ellipse of semi-axes ahead along the nose and side across, the rear half behind along): the
+observers' fourth value is the heading and the three reaches a uniform `egg` (`render/fog.py`,
+`render/sight.frag.glsl`, `render/renderer.py`, `render/minimap.py`).
+
+Commands (from the repository root, `PYTHONPATH=.`, `uv run --no-sync`):
 
     python -m lean.view.video --ships-per-team 4 --seeds 0 --out DIR [--no-fields]
         [--agent0 SPEC] [--agent1 SPEC] [--name STEM] [--threads 4]
         [--view spectator|0|1] [--tracking on|off] [--draw-vision] [--theme NAME]
         [--stills 0.25 0.5 1.0]
-    python -m lean.view.live --ships-per-team 4 --seed 0 [--fields 0] [--view team0]
-        [--draw-vision] [--theme NAME]
+    python -m lean.view.live [--map NAME] [--ships-per-team 4 | --ships-per-team 2 3]
+        [--seed 0] [--fields 0] [--agent0 SPEC] [--agent1 SPEC] [--no-tracking]
+        [--draw-vision] [--view team0] [--theme NAME] [--threads 2]
+        [--offscreen DIR --frames N]
     python -m pytest lean/view -q
+
+`--map` is a map's name (`default`, the game's own, or a saved one); the other match flags go
+over the map: `--ships-per-team` (one number for both teams, or two), `--fields N` (the map's
+`field_count`; 0 plays without fields), `--no-tracking` (no tracking circle).
 
 A self-play video of a checkpoint's averaged weights at 16v16 (`--name B16CR35C` writes
 `B16CR35C-16v16-seed0.mp4` and its stills):
 
-    CUDA_VISIBLE_DEVICES= PYTHONPATH=.:src uv run --no-sync python -m lean.view.video \
+    CUDA_VISIBLE_DEVICES= PYTHONPATH=. uv run --no-sync python -m lean.view.video \
         --ships-per-team 16 --seeds 0 --agent0 net:RUN/rl.pt:ema --agent1 net:RUN/rl.pt:ema \
         --name B16CR35C --out DIR
 
@@ -68,33 +84,44 @@ sides (4:0 as team 0, 3:0 as team 1), as rated games say they should.
 The video prints a one-line summary per match (result and time, ships left, deaths by a ship
 or by the boundary, collisions, shots).
 
-## What works through the adapter
+## What works
 
-The video: v2's sky, hatched boundary, fields (topographic fill, contours, band edges), the
+The video: the sky, hatched boundary, fields (topographic fill, contours, band edges), the
 distance contours (the theme's default), Komet silhouettes with shield and energy rings, trails
-and wingtip vortices, tracers, fog per team (lean's sight egg), the minimap, the three themes.
-Lean's extras: sight eggs and tracking circles (`--draw-vision`), death and collision marks
-with the collision damage.
+and wingtip vortices, tracers, fog per team (the sight egg), the minimap, the three themes;
+sight eggs and tracking circles (`--draw-vision`), death and collision marks with the collision
+damage.
 
-The live window: all of v2's session that does not drive v2's game: views, theme switch and
-theme editor, true size, grid, contours, follow and zoom (v2's camera), the fleets card, the
-selection/inspector card, the kill feed, the minimap, pause, step, x1/4 to x8, the scrubber
-with kill markers and seek, the menus' New match (sizes and seed).
+The live window: views, theme switch and theme editor, true size, grid, contours, follow and
+zoom, the fleets card (each team's agent in its heading; teams of unequal size), the
+selection card, the kill feed, the minimap, pause, step, x1/4 to x8, the scrubber with kill
+markers and seek, and the three screens on the one match description: the menu's New match
+page (map, ships per team, field count, spawn rule, fog and tracking, lineup, seed, each
+team's agent: scripted or a typed `net:` spec), the menu's Maps page (every map setting;
+Save, Rename, Delete, Play) and the Map / mode panel (New map, Restart match, Save map, every
+map setting; a change plays from the next match). Network sides play in the live window as
+in the video (`--agent0`, `--agent1`, or the New match page).
 
-## Turned off (each needs more than an adapter)
+## Not ported yet (each says so in the window when asked for)
 
-| Feature | Why, and what adapting it would take |
-|---|---|
-| Prediction overlays (all, including True bullet paths) | They read v2's realtime game and Yemong's heads (`bnb.models.yemong.decode`). Lean's policy has next-state logits (6 bins per ship), hit logits and value logits: next-state ghosts and the value card could be decoded from them by running the lean network for a side in the game process and sending its outputs with each snapshot (about half a day); shot path, belief, density, enemy action and dead reckoning have no lean head. True bullet paths need lean's `bullet_motion` run forward in the game process (small). |
-| Tuning panel ("Ships") | Retunes v2's realtime rules and card live; lean's card is derived by `lean.game.tuning`: a new panel over lean's design inputs, or the web tool's. Large. |
-| Map editor / map panel | Edits v2's maps and modes (zones, shrink, spawns); lean has one fixed map and random fields per deal: adapting means a lean map format and deal from it. Medium. |
-| Flying a ship | Needs the lean game stepped in step with the window with the human's action (the game now runs ahead in a child process): a command channel to the game process. Medium. |
-| Changing sides in the live window (agent / Imugi / chaser) | v2's controllers; the video has network sides (`match.MatchSettings.agents`), the live window still plays the yardstick against itself: passing the agents to `LeanLoop`'s game process and a menu for them. Small. |
-| v2 replays (record, open) | v2 replays re-simulate v2's game; the live window keeps every lean tick in memory instead. Saving lean frames would be small. |
+| Feature | Its reference in `play/` (unchanged, importing the old game, not imported) | What porting takes |
+|---|---|---|
+| Tuning panel ("Ships") | `tuning.py`, `tuning_panel.py` | It retunes the old game's rules and card live; the game's card is derived by `lean.game.tuning`: a new panel over its design inputs, or the web tool's. Large. |
+| Changing a side's agent during a match | `sides.py` | The agents are fixed at the match's start (`MatchSettings.agents`; the fleets card shows them). Changing one needs a command channel to the game process. |
+| Flying a ship | `interface/flying.py`, `sides.py` | The game runs ahead in a child process: flying needs it stepped with the window and the human's action sent to it. The selection card's Take control and the C key say so; there are no flight keys. Medium. |
+| Prediction overlays (all, including True bullet paths) | `overlays.py`, `predictions.py`, `render/predictions.py`, `interface/overlays.py` | They read the old game and Yemong's heads. The policy here has next-state logits (6 bins per ship), hit logits and value logits: next-state ghosts and the value card could be decoded by running the network for a side in the game process and sending its outputs with each frame; shot path, belief, density, enemy action and dead reckoning have no head. The renderer still takes a `predictions` argument for them. The selection card's readouts (the predicted action, the critic's values) went with the port: src/bnb/play/interface/inspector.py has them. |
+| Replays (save, open) | `replay.py` | The old replays re-simulate the old game; the window keeps every frame of a match in memory instead. Saving the frames would be small. The menu's Replays and Save replay say so. |
+| The frame-time benchmark | `benchmark.py` | It drives the old session's options. |
+| The old maps and modes | `maps.py` | Replaced by `lean.view.maps`; kept for its modes (team deathmatch, frontline) and fixed layouts, which the game does not have yet. |
 
-Zones: lean has no frontline zones or respawn waves (the zone pass draws nothing); its one zone
-is the shrinking boundary (35 m/s from the 4,200 m arena), drawn as v2's elimination boundary
-(the hatched veil and the edge line; v2's top bar label in the live window).
+Also not shown: a ship's last action (the selection card's power and stick rows): a frame
+carries no action yet (`State.pending` has it), and the game's stick and power levels need
+their own names.
+
+Zones: the game has no frontline zones or respawn waves (the zone pass draws nothing, and
+the top bar's and the cards' code for those modes is still the copy's); its one zone is the
+shrinking boundary (35 m/s from the 4,200 m arena), drawn as the hatched veil and the edge
+line, with the top bar's edge label.
 
 ## Numbers
 
@@ -107,5 +134,8 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 
 ## Open
 
-- The review of `lean/view/play/` (trim to what lean uses, the naming and no-legacy rules).
-- The prediction overlays on lean's model (above).
+- The review of the copied play shell (`play/`): trim it to what the game has (the zone,
+  respawn and score code of modes it does not have), and the naming rule (`to_v2`).
+- Porting the features above; each port deletes its reference file.
+- Starting a match blocks the window until the game process has dealt it (about 3 s on a
+  laptop: the child's imports), as before.
