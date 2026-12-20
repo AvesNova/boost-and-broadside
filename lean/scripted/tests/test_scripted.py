@@ -217,6 +217,7 @@ def test_every_sampled_row_has_a_box_and_a_meaning():
 # ------------------------------------------------------------------ the paths
 
 
+@pytest.mark.slow
 def test_the_candidate_paths_follow_the_games_tick():
     """Each of the 21 actions held in the real tick (each power's 7 stick paths predicted at
     that power): at the last look-ahead point a whole number of ticks reaches, the predicted

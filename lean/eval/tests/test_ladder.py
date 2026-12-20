@@ -1,6 +1,7 @@
 import dataclasses
 import math
 
+import pytest
 import torch
 
 from lean import game, model, scripted
@@ -87,6 +88,7 @@ def test_random_actions_cover_the_joint_action():
         assert set(decision.action[..., column][seat_a].tolist()) == set(range(choices))
 
 
+@pytest.mark.slow
 def test_refill_appends_games_and_reports_each_once():
     table = torch.tensor([vector(scripted.ScriptedConfig())] * 2)
     zeros = torch.zeros(6, dtype=torch.long)

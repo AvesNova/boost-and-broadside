@@ -102,6 +102,7 @@ def test_no_layout_within_the_budget_is_an_error(fake_probes):
         layout(store_bytes(config) + PER_ENVIRONMENT)
 
 
+@pytest.mark.slow
 def test_the_real_probes_measure_a_smoke_layout():
     """The real collect and update probes at smoke size: a layout that keeps the update, with
     a measured store and peaks."""
@@ -113,6 +114,7 @@ def test_the_real_probes_measure_a_smoke_layout():
     assert any("chosen" in line for line in chosen.lines())
 
 
+@pytest.mark.slow
 def test_train_takes_the_probes_layout(monkeypatch, capsys):
     """`--auto-size --team-size` end to end: the probe's lines, then updates at that team
     size with the peak memory on each line."""

@@ -49,6 +49,7 @@ def test_design_inputs_set_every_card_field_once():
     assert "reference_bullet_speed" not in card.CARD_FIELDS
 
 
+@pytest.mark.slow
 def test_p51d_point_mass_flies_the_flight_test(p51d):
     """The P-51D's point mass, fitted when its reference is made (reference_of), flies the
     flight test at 67 in Hg (tuning.P51D_TOP_SPEED and P51D_BEST_CLIMB) at sea level (to 1e-6)."""
@@ -59,6 +60,7 @@ def test_p51d_point_mass_flies_the_flight_test(p51d):
     assert p["best_climb"] == pytest.approx(aircraft.best_climb, rel=1e-6)
 
 
+@pytest.mark.slow
 def test_card_rows_fly_their_reference_design(p51d):
     """Every card row, derived when the card is first used (tuning.load_card, from the disk
     cache when its key is there), flies its reference's design inputs under its profile (to
@@ -89,6 +91,7 @@ def test_card_rows_fly_their_reference_design(p51d):
 VALUES = ("g_limit", "oswald", "separation_drag", "thrust_softmin_exponent")  # not multiples
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "change",
     [
@@ -117,6 +120,7 @@ def test_moved_designs_fly_their_inputs(documents, change):
     assert_flies(fast.row, {**documents.design, **design}, 1e-4, "fast")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "before, after",
     [
@@ -156,6 +160,7 @@ def test_a_warm_start_agrees_with_a_cold_solve(documents, before, after, monkeyp
         assert warm.row[name] == pytest.approx(value, rel=1e-3), name
 
 
+@pytest.mark.slow
 def test_a_design_from_the_point_mass_guess_flies_its_inputs(documents):
     """With no start row the solve starts from the reference's point mass (and the table's first
     guesses) and still flies every input."""
@@ -165,6 +170,7 @@ def test_a_design_from_the_point_mass_guess_flies_its_inputs(documents):
     )
 
 
+@pytest.mark.slow
 def test_an_unknown_design_input_is_refused(p51d):
     with pytest.raises(ValueError, match="cruise_speed"):
         tuning.design_row(p51d, {"cruise_speed": 300.0})
@@ -195,6 +201,7 @@ def structural_check() -> tuning.Check:
     return next(c for c in tuning.PLAUSIBILITY if c.quantity == "structural_load")
 
 
+@pytest.mark.slow
 def test_implausible_designs_warn(p51d, documents):
     """The plausibility checks (PLAUSIBILITY) warn, never refuse: a hand-made row under the
     documents (the shaft power held at the flight test's) with too little induced drag
@@ -333,6 +340,7 @@ def test_a_card_built_inside_with_row_does_not_outlive_it():
     assert after.uniform == fresh.uniform and torch.equal(after.table, fresh.table)
 
 
+@pytest.mark.slow
 def test_an_input_is_swapped_by_editing_the_table_only():
     """Changing the design inputs is an edit of the table: a copy of DESIGN_INPUTS with the
     corner speed (solved for the maximum acceleration) in place of the g limit gives a reference
@@ -374,6 +382,7 @@ def test_profiles_are_named_tables():
     assert tuning.REAL_AIRCRAFT["p51d"].profile == "airframe_and_engine"
 
 
+@pytest.mark.slow
 def test_a_profile_with_a_base_starts_from_the_base_row(tmp_path, monkeypatch):
     """A profile with a base (here a copy of the documents' table) takes its reference values
     from the base's solved row, so its own design is that row with no solve; a preset solved
@@ -394,6 +403,7 @@ def test_a_profile_with_a_base_starts_from_the_base_row(tmp_path, monkeypatch):
         assert row[name] == pytest.approx(value, rel=1e-6), name
 
 
+@pytest.mark.slow
 def test_airframe_and_engine_is_closed_and_more_power_flies_faster():
     """Under "airframe and engine" nothing is solved: the documents row reads back as its
     documented shaft power (tuning.P51D.power) and the airframe's C_D0; the card's reference is
@@ -418,6 +428,7 @@ def test_airframe_and_engine_is_closed_and_more_power_flies_faster():
     assert after["best_climb"] > before["best_climb"]
 
 
+@pytest.mark.slow
 def test_warnings_point_at_the_profiles_input(p51d):
     """A plausibility check names a card field; its warning points at the input that sets that
     field in the reference's table: the structure's limit at the g limit, and an e outside the

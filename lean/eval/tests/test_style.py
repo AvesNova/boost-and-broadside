@@ -158,6 +158,7 @@ def test_measures_from_sums():
     assert b["two_circle"] is None and b["hit_range"] is None and b["hits"] == 0
 
 
+@pytest.mark.slow
 def test_the_runner_starts_each_game_afresh():
     # 24 games on 8 slots: every slot plays several, and each game's sums are its own: its
     # ship-ticks are its length times each seat's two ships (no ship dies in 20 ticks).

@@ -35,6 +35,7 @@ def test_the_known_factors():
         units.system_of("furlongs")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("system", units.SYSTEMS)
 def test_slider_values_shown_convert_back_to_the_same_handle(system):
     """The page shows game * scale * k**-power and divides it back: the handle is unchanged."""
@@ -49,6 +50,7 @@ def test_slider_values_shown_convert_back_to_the_same_handle(system):
         assert shown / scale == pytest.approx(entry["value"], rel=1e-9)
 
 
+@pytest.mark.slow
 def test_every_input_has_a_kind_or_a_plain_unit():
     """An input with a kind converts in every system; one without shows its own unit (none for
     a plain number or a coefficient such as C_D0), in every profile; the documents' sliders
@@ -61,12 +63,14 @@ def test_every_input_has_a_kind_or_a_plain_unit():
     assert "engine power" in [e["label"] for e in design.inputs("p51d", "airframe_and_engine")]
 
 
+@pytest.mark.slow
 def test_presets_carry_the_units():
     data = TestClient(app).get("/api/presets").json()["units"]
     assert data["order"] == list(units.SYSTEMS) and set(data["systems"]) == set(units.SYSTEMS)
     assert data["systems"]["real_imperial"]["speed"]["label"] == "mph"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("system", [*units.SYSTEMS, "real"])
 def test_the_chart_endpoints_accept_every_system(system):
     client = TestClient(app)
@@ -75,6 +79,7 @@ def test_the_chart_endpoints_accept_every_system(system):
         assert reply.status_code == 200 and reply.content[:4] == b"\x89PNG"
 
 
+@pytest.mark.slow
 def test_an_unknown_system_is_an_error():
     reply = TestClient(app).post("/api/doghouse.png", json={"preset": "p51d", "units": "furlongs"})
     assert reply.status_code == 422

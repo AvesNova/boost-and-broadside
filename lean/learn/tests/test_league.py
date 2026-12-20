@@ -174,6 +174,7 @@ def test_routes_pack_each_members_rows_into_its_slots_in_order():
     assert routed.tolist() == [4, 9, 4, 1, 7, 1, 2, 6, 9]
 
 
+@pytest.mark.slow
 def test_the_member_draws_and_routes_compile_fullgraph_so_they_never_read_the_host():
     torch._dynamo.reset()
     generator = torch.Generator().manual_seed(0)
@@ -438,6 +439,7 @@ def test_a_new_snapshot_takes_games_from_its_first_tick_and_its_share_within_one
     assert abs(share - target) < 4 * sigma, (share, target, sigma)
 
 
+@pytest.mark.slow
 def test_dealt_shares_converge_to_the_targets():
     """120 updates with fixed synthetic win rates and random game lengths: past the tallies'
     first 20 updates the games dealt to each member match its PFSP share within 0.01, over
@@ -524,6 +526,7 @@ def test_shapes_stay_static_as_members_join_and_leave():
     assert {LOADED, DRAINING, FREE} <= states and league.taken == 11
 
 
+@pytest.mark.slow
 def test_opponents_are_redrawn_only_at_reset():
     config, game_config, policy, opponent, state, carry, generator = small(
         16, game_config=game.GameConfig(training_spawn=True, clock_ticks=5), league=True

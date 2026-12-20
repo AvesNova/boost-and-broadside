@@ -90,6 +90,7 @@ def queue_of(games: int, size: int = 2) -> Queue:
     return Queue(zeros, zeros + 1, torch.arange(games) % 2, zeros + size, zeros + size)
 
 
+@pytest.mark.slow
 def test_runner_rolls_through_the_queue_and_plays_every_game_whole():
     table = torch.tensor(
         [
@@ -197,6 +198,7 @@ def test_each_seat_gets_its_own_networks_step():
         assert ((seat_action[seat] >= 0) & (seat_action[seat] < 7)).all()
 
 
+@pytest.mark.slow
 def test_one_job_is_one_runner_call_and_keeps_the_stored_orientation(tmp_path, monkeypatch):
     """A job's pairings with networks share one queue per ship bucket (the scripted-only ones
     are a call of their own); a scripted agent in seat A against a network stays in seat A."""
@@ -522,6 +524,7 @@ def test_the_batched_call_stacks_only_networks_of_one_config():
     assert (outcome.result >= 0).all()
 
 
+@pytest.mark.slow
 def test_a_one_row_scripted_table_plays_as_its_row_twice():
     """The runner pads a one-row scripted table to MINIMUM_SCRIPTED_ROWS rows (Dynamo
     specialises a size of 1); the padding row is never read, so the games are the same."""
@@ -531,6 +534,7 @@ def test_a_one_row_scripted_table_plays_as_its_row_twice():
     assert torch.equal(one.result, two.result) and torch.equal(one.length, two.length)
 
 
+@pytest.mark.slow
 def test_compile_dynamic_folds_floats_and_keeps_sizes_dynamic():
     """One graph for two sizes; a new float value is a new graph (folded as a constant)."""
     import torch._dynamo.utils as dynamo_utils

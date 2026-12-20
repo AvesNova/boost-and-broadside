@@ -220,6 +220,7 @@ def test_rollout_shapes_and_a_clock_draw_pays_no_outcome():
     assert all(value == value for value in history[0].values())
 
 
+@pytest.mark.slow
 def test_rl_updates_with_the_teacher_term_reduce_its_cross_entropy():
     _, history = run_updates(6)
     assert all(torch.isfinite(torch.tensor(list(metrics.values()))).all() for metrics in history)

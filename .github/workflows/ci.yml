@@ -1,11 +1,12 @@
 # Checks every push to the working branches on GitHub's CPU runners (4 cores, no GPU).
 #
 # lint:  ruff check and ruff format --check, at the versions in uv.lock.
-# fast:  pytest lean -m "not slow", in parallel (pytest-xdist), the suite to run before a push.
-# slow:  pytest lean -m slow (training runs, full games, compiled code). GPU-only tests skip.
+# fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
+# slow:  pytest -m slow: training runs, full games, compiled code, the web tool's server.
 #
-# Each test job uploads a JUnit report and lists its slowest tests in the run's summary; the
-# fast/slow split is kept from those times.
+# pytest runs in parallel by default (pyproject.toml's addopts, lean/conftest.py); tests that
+# need a GPU skip. Each test job uploads a JUnit report and lists its slowest tests in the
+# run's summary.
 name: CI
 
 on:
@@ -23,7 +24,7 @@ permissions:
 
 env:
   PYTHONPATH: ".:src"
-  # One thread per test process: the runner's cores go to pytest-xdist's workers.
+  # One thread per test process: the runner's cores go to pytest's workers.
   OMP_NUM_THREADS: "1"
 
 jobs:
@@ -40,16 +41,14 @@ jobs:
 
   fast:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest lean -m "not slow"
-        run: >
-          uv run --no-sync pytest lean -m "not slow" -n auto -q
-          --durations=40 --junitxml=reports/fast.xml
+      - name: pytest -m "not slow"
+        run: uv run --no-sync pytest -m "not slow" -q --durations=25 --junitxml=reports/fast.xml
       - name: Slowest tests
         if: always()
         run: uv run --no-sync python .github/scripts/slowest.py reports/fast.xml >> "$GITHUB_STEP_SUMMARY"
@@ -61,16 +60,14 @@ jobs:
 
   slow:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest lean -m slow
-        run: >
-          uv run --no-sync pytest lean -m slow -n auto -q
-          --durations=40 --junitxml=reports/slow.xml
+      - name: pytest -m slow
+        run: uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
       - name: Slowest tests
         if: always()
         run: uv run --no-sync python .github/scripts/slowest.py reports/slow.xml >> "$GITHUB_STEP_SUMMARY"

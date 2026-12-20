@@ -150,6 +150,7 @@ def test_the_observation_reads_the_current_and_next_circle_and_the_time_left():
         assert float(edge) == pytest.approx(1500.0 - radius, abs=1e-2)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("spawn", ["mixed", "sides"])
 def test_spawns_are_clear_of_the_zone_at_the_deal_and_in_the_first_seconds(spawn):
     """Rule: every ship spawns at least (1 - 0.85) x 4,200 = 630 m inside the zone, and no ship
@@ -191,6 +192,7 @@ def test_the_scripted_boundary_term_reads_the_current_zone():
     assert float(late.boundary.min()) > 1.0  # past the edge: the rate grows beyond the band
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [1, 2])
 def test_a_full_game_always_ends_by_elimination_before_the_bound(size):
     """Rule: with no clock every game ends by a wipe (one team or both) by the derived bound:

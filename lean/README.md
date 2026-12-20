@@ -28,7 +28,9 @@ Where things are written down:
 
 Run from the repository root, each with `uv run --no-sync` in front and `PYTHONPATH=.:src`.
 
-    pytest lean -m "not slow" -q                    # the fast tests, CPU; -m slow adds the compiled ones
+    pytest -m "not slow" -q                         # the fast tests: about a minute on 4 cores, CPU
+    pytest -m slow -q                               # training runs, full games, compiled code, the web tool
+    pytest -n 0 PATH::TEST                          # one process (a debugger); the rules: lean/conftest.py
     ruff format lean && ruff check lean             # format and lint at the project line length (100); run often
     python -m lean.train --smoke --device cpu       # BC then RL, a few tiny eager updates
     python -m lean.train --out DIR                  # BC (96 updates), then RL (1,000 updates)

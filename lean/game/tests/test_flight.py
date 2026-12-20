@@ -490,6 +490,7 @@ def test_the_nose_returns_on_the_full_spring():
     assert back_level == pytest.approx(back_full, abs=1e-6)
 
 
+@pytest.mark.slow
 def test_holding_snap_does_not_sink_far_below_stall_speed():
     """Snap never gives up the 1 g (author 2026-11-26: the deep angle closes to the stall angle
     toward stall speed, thrust's normal part counting in the hold): held 60 s from the spawn,

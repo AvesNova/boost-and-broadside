@@ -60,6 +60,7 @@ def whole_batch(store: RolloutStore, names) -> dict:
     return batch
 
 
+@pytest.mark.slow
 def test_streamed_segments_equal_the_unstreamed_rollouts():
     """Two segments written tick by tick into a store hold what the stacked rollouts hold,
     in the storage types: the episode-constant fields and the position offset through the
@@ -342,6 +343,7 @@ def seat_major(records: torch.Tensor, segments: int, seats: int) -> torch.Tensor
     return join_segments(records[:, : segments * seats], segments)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("fresh_values", [False, True])
 def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_values):
     """Four 12-tick segments: the target pass (micro-batches of whole seats) gives what one

@@ -358,6 +358,7 @@ def test_store_rule():
 GAME = game.GameConfig(clock_ticks=20)  # short games
 
 
+@pytest.mark.slow
 def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
     """End to end on the CPU with scripted agents: the control is new to the pool (seeded;
     no row in the store), the games go to store-1v1.sqlite, the in-memory pool matches a
@@ -389,6 +390,7 @@ def test_a_size_plays_into_its_store_and_the_pool_sees_every_game(tmp_path):
     assert not planner.pending
 
 
+@pytest.mark.slow
 def test_a_size_the_pool_never_played_rates_from_its_first_games(tmp_path):
     """A pool without a game at the size: the first fits (the anchor's only games may be all
     won or all lost, so separated and left out) are no fit rather than an error, the anchor

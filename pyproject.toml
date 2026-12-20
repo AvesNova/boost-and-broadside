@@ -92,8 +92,11 @@ select = ["E", "F", "I", "UP"]
 "docs/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# The suite is lean's (v2's is `pytest tests`, until v2 goes). In parallel, a file's tests in
+# one process; the worker count and the fast tests' time limit are in lean/conftest.py.
+testpaths = ["lean"]
+addopts = ["-n", "auto", "--dist", "loadfile"]
 markers = [
     "gpu: needs a GPU (a CUDA device, or an OpenGL 3.3 context for the play shell)",
-    "slow: takes more than a few seconds",
+    "slow: trains, plays full games, compiles or vmaps a network, or takes more than a few seconds",
 ]

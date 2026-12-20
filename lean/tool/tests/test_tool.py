@@ -71,6 +71,7 @@ def test_envelope_key_numbers_agree_with_performance():
     )
 
 
+@pytest.mark.slow
 def test_server_answers_the_envelope_endpoint():
     client = TestClient(app)
     presets = client.get("/api/presets").json()
@@ -92,6 +93,7 @@ def test_server_answers_the_envelope_endpoint():
     )
 
 
+@pytest.mark.slow
 def test_sandbox_socket_advances_a_world():
     client = TestClient(app)
     with client.websocket_connect("/api/sandbox") as socket:
@@ -137,6 +139,7 @@ def test_session_applies_controls():
     assert card.CARD is not None
 
 
+@pytest.mark.slow
 def test_the_sandbox_changes_the_hit_model_live():
     """{"hit_model": {...}} reaches the running World (no restart): the answer carries the
     sliders (core.HIT_MODEL) with the new value, the preset list is card.DEFLECTOR_PRESETS, and
@@ -186,6 +189,7 @@ def test_the_sandbox_opponent_spawns_by_the_games_rule():
     assert bool(s.alive[0, 0]) and bool(s.alive[0, 1])
 
 
+@pytest.mark.slow
 def test_the_doghouse_endpoint_returns_the_committed_charts_png():
     """The tool's doghouse is drawn by the committed charts' matplotlib code, as a PNG."""
     from fastapi.testclient import TestClient
@@ -200,6 +204,7 @@ def test_the_doghouse_endpoint_returns_the_committed_charts_png():
     assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+@pytest.mark.slow
 def test_the_sustained_endpoint_returns_a_png_and_an_unsolvable_design_an_error():
     client = TestClient(app)
     response = client.post(
@@ -213,6 +218,7 @@ def test_the_sustained_endpoint_returns_a_png_and_an_unsolvable_design_an_error(
     assert bad.status_code == 422 and bad.json()["error"]
 
 
+@pytest.mark.slow
 def test_a_design_change_moves_the_design_and_the_reference_stays():
     """A moved g limit (the card's profile) turns harder; the reference is still the card's
     (its top speed is what the card's row flies: a readout under airframe and engine)."""
@@ -224,6 +230,7 @@ def test_a_design_change_moves_the_design_and_the_reference_stays():
     )
 
 
+@pytest.mark.slow
 def test_the_sliders_are_the_design_inputs():
     """Per profile (tuning.PROFILES), the page's sliders are its table, in order, each starting
     at the preset's reference value under it with its provenance and inside its range; the
@@ -257,6 +264,7 @@ def g_limit_at(reply: dict, factor: float) -> float:
     return reply["flies"]["g_limit"] * factor * STRUCTURE.high / reply["implied"]["structural_load"]
 
 
+@pytest.mark.slow
 def test_a_profile_is_chosen_per_request(monkeypatch):
     """A request names its profile: its inputs are that table's (a moved top speed under the
     documents is solved and flown; a readout is not an input and is refused), the warnings
@@ -284,6 +292,7 @@ def test_a_profile_is_chosen_per_request(monkeypatch):
     assert png.status_code == 200
 
 
+@pytest.mark.slow
 def test_the_ship_panels_show_implied_physics_warnings_and_the_solved_row():
     """POST /api/ship: the implied physical quantities, the warnings (the structure's exactly
     when the implied load is above the check's bound: the P-51D's own and a g limit a tenth
@@ -308,6 +317,7 @@ def test_the_ship_panels_show_implied_physics_warnings_and_the_solved_row():
     assert bad.status_code == 422
 
 
+@pytest.mark.slow
 def test_a_slider_drag_solves_warm_and_agrees_with_a_cold_solve(monkeypatch):
     """Successive slider values solve warm from the preset's last solve (design._WARM: its row
     and Jacobian) and fly the same design as a cold solve from the preset's row."""
@@ -324,6 +334,7 @@ def test_a_slider_drag_solves_warm_and_agrees_with_a_cold_solve(monkeypatch):
     assert tuning.design_of(warm.row)["best_climb"] == pytest.approx(values["best_climb"], rel=2e-5)
 
 
+@pytest.mark.slow
 def test_saved_presets_store_their_row_and_load_editable_or_fixed(tmp_path, monkeypatch):
     """A saved preset stores its inputs, the design-input table's version and its solved row.
     Under today's table it loads editable; under another it is a fixed ship (its stored row,
@@ -371,6 +382,7 @@ def p51d_flown():
     return lowest, key, points
 
 
+@pytest.mark.slow
 def test_the_p51d_lines_start_where_the_game_flies_them(p51d_flown):
     """The lowest speeds the game flies each line (flown.achievable_speeds, measured here on the
     card as it stands, no stored numbers): every line is flown somewhere between the lowest speed
@@ -393,6 +405,7 @@ def test_the_p51d_lines_start_where_the_game_flies_them(p51d_flown):
         assert speed >= lowest[name] - 5.0, (name, speed, lowest[name])
 
 
+@pytest.mark.slow
 def test_the_flown_points_agree_with_the_quasi_steady_ones(p51d_flown):
     """Flown in the game (flown.critical_points), the P-51D's corner is within 2% in speed and
     rate (the nose lags a little while full stick decelerates through it), the best sustained
@@ -411,6 +424,7 @@ def test_the_flown_points_agree_with_the_quasi_steady_ones(p51d_flown):
     )
 
 
+@pytest.mark.slow
 def test_no_line_is_drawn_below_its_lowest_flown_speed(p51d_flown):
     lowest = p51d_flown[0]
     chart = design._chart()
@@ -434,6 +448,7 @@ def test_no_line_is_drawn_below_its_lowest_flown_speed(p51d_flown):
 # --------------------------------------------------------------------------- progress, failing fast
 
 
+@pytest.mark.slow
 def test_the_solve_reports_progress_and_the_result_is_the_same_without_watching():
     reference = tuning.reference("p51d", "documents")
     values = {"best_climb": 1.05 * reference.design["best_climb"]}
@@ -458,6 +473,7 @@ def test_the_solve_reports_progress_and_the_result_is_the_same_without_watching(
     assert watched.row == plain.row and watched.iterations == plain.iterations
 
 
+@pytest.mark.slow
 def test_an_impossible_design_fails_fast_naming_the_input(monkeypatch):
     monkeypatch.setattr(design, "TIME_LIMIT", 3.0)
     monkeypatch.setattr(design, "_SOLVED", {})
@@ -478,6 +494,7 @@ def test_an_impossible_design_fails_fast_naming_the_input(monkeypatch):
     assert worst["label"] in report["message"]
 
 
+@pytest.mark.slow
 def test_a_negative_or_flyless_design_is_impossible_at_once():
     began = time.monotonic()
     with pytest.raises(tuning.SolveFailed) as negative:
@@ -498,6 +515,7 @@ def test_a_negative_or_flyless_design_is_impossible_at_once():
     )
 
 
+@pytest.mark.slow
 def test_the_failure_reaches_the_page_as_json_and_a_socket_message(monkeypatch):
     monkeypatch.setattr(design, "TIME_LIMIT", 2.0)
     client = TestClient(app)
@@ -515,6 +533,7 @@ def test_the_failure_reaches_the_page_as_json_and_a_socket_message(monkeypatch):
     assert message["type"] == "failed" and "best_climb" in message["error"]
 
 
+@pytest.mark.slow
 def test_the_socket_streams_progress_then_done_and_a_reset_answers_at_once(monkeypatch):
     monkeypatch.setattr(design, "_SOLVED", {})
     monkeypatch.setattr(design, "_WARM", {})
@@ -535,6 +554,7 @@ def test_the_socket_streams_progress_then_done_and_a_reset_answers_at_once(monke
     assert time.monotonic() - began < 0.5
 
 
+@pytest.mark.slow
 def test_a_cancelled_solve_stops_within_an_evaluation_and_keeps_the_warm_start(monkeypatch):
     monkeypatch.setattr(design, "_SOLVED", {})
     monkeypatch.setattr(design, "_WARM", {})
@@ -561,6 +581,7 @@ def test_a_cancelled_solve_stops_within_an_evaluation_and_keeps_the_warm_start(m
     assert design._WARM == kept and design._WARM[("p51d", "documents")] is warm
 
 
+@pytest.mark.slow
 def test_a_new_message_on_the_solve_socket_cancels_the_solve(monkeypatch):
     monkeypatch.setattr(design, "_SOLVED", {})
     monkeypatch.setattr(design, "_WARM", {})
@@ -585,6 +606,7 @@ def test_a_new_message_on_the_solve_socket_cancels_the_solve(monkeypatch):
         assert seen[0].is_set() and time.monotonic() - asked < 0.5
 
 
+@pytest.mark.slow
 def test_hit_range_mode_streams_range_readouts_and_damage():
     """Hit range: the target pinned at the origin, the shooter 200 m astern of it, Space held."""
     client = TestClient(app)
@@ -609,6 +631,7 @@ def test_hit_range_mode_streams_range_readouts_and_damage():
     assert last["ships"][1]["x"] == 0.0 and last["ships"][1]["speed"] == 0.0
 
 
+@pytest.mark.slow
 def test_hit_range_paths_run_the_whole_life_and_colour_from_the_contact():
     """A bullet that hit keeps flying: its finished path is a whole life (BULLET_SLOTS ticks
     after the muzzle) with a contact index inside it; a miss has none."""

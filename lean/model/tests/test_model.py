@@ -645,6 +645,7 @@ def test_the_scan_kernels_equal_the_loop():
     check_scan("cuda")
 
 
+@pytest.mark.slow
 def test_the_scan_compiles_static_and_dynamic():
     """The scan is one opaque operator in a compiled graph (static and dynamic), with the
     same states and gradients as eager."""
@@ -913,6 +914,7 @@ def test_bf16_autocast_step_stays_close_to_float32(recurrence):
     assert (new_carry - half_carry).abs().max() < 0.05
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("recurrence", RECURRENCES)
 def test_compiled_step_matches_eager(recurrence):
     """Catches a forward that torch.compile cannot trace or traces differently (the scan is
@@ -1673,6 +1675,7 @@ def test_body_frame_bf16_step_stays_close_to_float32():
     assert (new_carry - half_carry).abs().max() < 0.05
 
 
+@pytest.mark.slow
 def test_body_frame_compiled_step_matches_eager():
     """Catches a pose torch.compile cannot trace or traces differently (the ring's gather
     with a per-token index)."""
@@ -1688,6 +1691,7 @@ def test_body_frame_compiled_step_matches_eager():
     assert torch.allclose(eager_carry, compiled_carry, atol=1e-4)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("compiled", [False, True])
 def test_body_frame_runs_under_vmap_over_stacked_weights(compiled):
     """Catches a pose that does not batch over networks: three networks' weights stacked and

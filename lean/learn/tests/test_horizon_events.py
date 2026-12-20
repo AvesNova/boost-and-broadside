@@ -525,6 +525,7 @@ def test_a_fresh_head_measures_its_base_rate():
         assert (pair > 0).all(), name
 
 
+@pytest.mark.slow
 def test_an_update_with_every_option_trains_and_measures_each_head():
     """The update with the gradient decomposition and the diagnostics pass on: every term and
     its baseline are reported and finite, each term has its share of the gradient, and

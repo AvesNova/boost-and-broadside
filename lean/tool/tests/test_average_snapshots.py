@@ -45,6 +45,7 @@ def parameter_names(checkpoint: dict) -> list[str]:
     return list(checkpoint["averages"]["ema"])
 
 
+@pytest.mark.slow
 def test_the_option_writes_the_live_weights_after_every_update(snapshot_run):
     found = average_snapshots.live_snapshots(snapshot_run)
     assert [steps for steps, _ in found] == UPDATE_STEPS
@@ -58,6 +59,7 @@ def test_the_option_writes_the_live_weights_after_every_update(snapshot_run):
     assert all(torch.equal(last[name], rl["live"][name]) for name in last)
 
 
+@pytest.mark.slow
 def test_the_option_is_off_by_default_and_leaves_training_unchanged(snapshot_run, tmp_path):
     with pytest.MonkeyPatch.context() as monkeypatch:
         run(monkeypatch, "--stage", "rl", "--updates", str(UPDATES), "--out", str(tmp_path))
@@ -71,6 +73,7 @@ def test_the_option_is_off_by_default_and_leaves_training_unchanged(snapshot_run
         torch.testing.assert_close(snapshotted["live"][name], value)
 
 
+@pytest.mark.slow
 def test_the_rebuilt_averages_match_the_trainers(snapshot_run, tmp_path):
     """From the first snapshot (the smoke run's warm-up ends with its first update, where the
     trainer's averages start): EMA 0.95 and the uniform mean of all the updates equal the run's
@@ -96,6 +99,7 @@ def test_the_rebuilt_averages_match_the_trainers(snapshot_run, tmp_path):
     )
 
 
+@pytest.mark.slow
 def test_an_ema_seeded_from_a_checkpoint_continues_the_trainers(snapshot_run, tmp_path):
     """The snapshots after the first checkpoint, the EMA started at that checkpoint's EMA:
     the run's own EMA at its end."""
@@ -112,6 +116,7 @@ def test_an_ema_seeded_from_a_checkpoint_continues_the_trainers(snapshot_run, tm
         torch.testing.assert_close(seeded["averages"]["ema"][name], rl["averages"]["ema"][name])
 
 
+@pytest.mark.slow
 def test_the_files_load_as_net_agents(snapshot_run, tmp_path):
     average_snapshots.main([str(snapshot_run), "--out", str(tmp_path), "--windows", "2"])
     evaluator = Evaluator(Store(tmp_path / "store.sqlite"), GameConfig(), device="cpu")
@@ -127,6 +132,7 @@ def steps_written(directory) -> list[int]:
     return [steps for steps, _ in average_snapshots.live_snapshots(directory)]
 
 
+@pytest.mark.slow
 def test_fork_and_resume_set_the_option(snapshot_run, tmp_path, monkeypatch):
     """A fork keeps its checkpoint's setting unless --live-snapshots / --no-live-snapshots or
     its --settings change it; a resume keeps it unless the flag changes it. Each writes the

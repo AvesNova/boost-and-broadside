@@ -372,6 +372,7 @@ def test_a_fork_may_add_rungs_on_top_of_its_checkpoints():
         League(other).load(narrow.state(), policy, WeightAverages(policy, other))
 
 
+@pytest.mark.slow
 def test_a_smoke_fork_into_the_wide_spread_league_runs(monkeypatch, tmp_path, capsys):
     source, forked = tmp_path / "source", tmp_path / "forked"
 

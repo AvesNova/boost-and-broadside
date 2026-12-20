@@ -70,6 +70,7 @@ def logged_single(tmp_path_factory):
     return smoke_keys(out / "run", "--settings", str(settings))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stage", wandb_views.STAGES)
 def test_the_single_critic_panels_plot_logged_series(logged_single, stage):
     """The panels naming the single critic's one level match what a single-critic run logs."""
@@ -93,6 +94,7 @@ def test_the_single_critic_panels_plot_logged_series(logged_single, stage):
         assert any(single.match(key) for key in logged_single[stage]), pattern
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stage", wandb_views.STAGES)
 def test_every_panel_plots_a_logged_series(logged, stage):
     """Catches a panel whose names drifted from the metrics (a typo, a renamed metric)."""

@@ -181,6 +181,7 @@ def test_the_one_tick_horizon_keeps_the_full_coefficient():
     assert measures["next_state"].item() == pytest.approx(one_tick, rel=1e-5)
 
 
+@pytest.mark.slow
 def test_an_update_trains_and_measures_every_horizon():
     """The update with the gradient decomposition and the diagnostics pass on: every head
     column's nats and error are reported, the loss moves the next-state head, and repeated

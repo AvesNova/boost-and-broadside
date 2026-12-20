@@ -426,6 +426,7 @@ def test_packed_collect_keeps_its_shapes_and_micro_batches(layout):
             assert packing.view_parts(seats, store.seats).unique().numel() == 1
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("game_token", ["full", "cross"])
 @pytest.mark.parametrize("layout", ["fixed_row", "row_per_size"])
 def test_packed_smoke_run(monkeypatch, tmp_path, layout, game_token, capsys):
@@ -455,6 +456,7 @@ def test_packed_smoke_run(monkeypatch, tmp_path, layout, game_token, capsys):
     assert agent == steps * 4
 
 
+@pytest.mark.slow
 def test_packing_rejects_auto_size(monkeypatch, tmp_path):
     settings = tmp_path / "settings.json"
     settings.write_text(

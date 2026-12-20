@@ -45,6 +45,7 @@ def run(monkeypatch, *arguments):
     train.main()
 
 
+@pytest.mark.slow
 def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     smoke = SMOKE
     run(monkeypatch, "--stage", "bc", "--out", str(tmp_path))
@@ -76,6 +77,7 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     assert torch.allclose(rl["averages"]["ema"][name], parameter, atol=0.1)
 
 
+@pytest.mark.slow
 def test_a_single_critic_run_trains_bc_and_rl_with_one_value_level(monkeypatch, tmp_path, capsys):
     """--settings {"learn": {"single_critic": true}}: BC, then RL from the BC checkpoint, with
     one value level ("total") in the policy, the loss terms and the critic's metrics; the
@@ -115,6 +117,7 @@ def test_a_single_critic_run_trains_bc_and_rl_with_one_value_level(monkeypatch, 
         )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "model_settings",
     [{"kind": "ffn", "width": 256, "blocks": 2}, {"kind": "simba", "width": 296, "blocks": 2}],
@@ -177,6 +180,7 @@ OPTIONS = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("options", [(), OPTIONS], ids=["defaults", "options"])
 def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     monkeypatch, tmp_path, capsys, options
@@ -236,6 +240,7 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     )
 
 
+@pytest.mark.slow
 def test_a_resume_writes_into_the_resumed_directory(monkeypatch, tmp_path):
     """A copy of a run directory resumes into the copy: its checkpoints, final checkpoint and
     snapshots land there, and the original directory is not written."""
@@ -259,6 +264,7 @@ def test_a_resume_writes_into_the_resumed_directory(monkeypatch, tmp_path):
     ]
 
 
+@pytest.mark.slow
 def test_a_checkpoint_holds_no_snapshot_weights_and_resume_reads_them_from_the_snapshot_files(
     monkeypatch, tmp_path, capsys
 ):
@@ -346,6 +352,7 @@ def test_start_without_the_rl_stage_is_refused(monkeypatch, tmp_path):
         run(monkeypatch, "--start", str(tmp_path / "bc.pt"))
 
 
+@pytest.mark.slow
 def test_start_accepts_model_settings_only_when_they_match_its_checkpoint(monkeypatch, tmp_path):
     """--start with model settings: the BC checkpoint's own model is accepted, another model is
     refused."""
@@ -405,6 +412,7 @@ def signalled(process: subprocess.Popen, signals: int) -> list[str]:
     return lines
 
 
+@pytest.mark.slow
 def test_sigterm_finishes_the_update_writes_a_checkpoint_and_a_resume_continues_exactly(tmp_path):
     """The graceful stop (lean.train's docstring): SIGTERM during an update, the run finishes
     it, writes a checkpoint, says so and exits 0; resuming from the directory gives the same
@@ -446,6 +454,7 @@ def test_sigterm_finishes_the_update_writes_a_checkpoint_and_a_resume_continues_
     assert not any(line.startswith("rl: stopped") for line in lines)
 
 
+@pytest.mark.slow
 def test_wandb_offline_keeps_one_run_id_that_a_resume_continues(monkeypatch, tmp_path):
     """W&B offline (lean.wandb_log): the run is named for the directory and stage, its id kept
     in DIR/wandb.json, and a resume logs to the same id."""
@@ -473,6 +482,7 @@ def test_wandb_offline_keeps_one_run_id_that_a_resume_continues(monkeypatch, tmp
     assert wandb_log.run_name(tmp_path / "logged", "rl") == "logged-rl"
 
 
+@pytest.mark.slow
 def test_a_settings_file_changes_the_configs_and_the_plan_keeps_it(monkeypatch, tmp_path):
     """--settings: LearnConfig and GameConfig changes reach the run, its checkpoints and the
     plan a resume reads; an unknown field is refused."""
@@ -499,6 +509,7 @@ def test_a_settings_file_changes_the_configs_and_the_plan_keeps_it(monkeypatch, 
         run(monkeypatch, "--stage", "bc", "--settings", str(settings))
 
 
+@pytest.mark.slow
 def test_an_extended_resume_keeps_the_decay_falling(monkeypatch, tmp_path, capsys):
     """A cosine decay planned over 2 RL updates, resumed with --updates 4: the checkpoint keeps
     the decay's plan, the learning rate never rises, and the extension runs at the floor."""
@@ -536,6 +547,7 @@ def test_an_extended_resume_keeps_the_decay_falling(monkeypatch, tmp_path, capsy
     assert load_checkpoint(max((out / "checkpoints").iterdir()))["decay_updates"] == 2
 
 
+@pytest.mark.slow
 def test_a_fork_at_another_learning_rate_steps_at_it(monkeypatch, tmp_path, capsys):
     """A fork with --settings' learning_rate: every forked update's Adam steps use it (the
     optimiser's restored state held the source's), and the fork's checkpoint records it."""
@@ -583,6 +595,7 @@ def printed_rates(lines: list[str]) -> dict[int, float]:
     return rates
 
 
+@pytest.mark.slow
 def test_a_fork_cools_the_learning_rate_down_to_its_end_and_a_resume_keeps_the_window(
     monkeypatch, tmp_path, capsys
 ):
@@ -670,6 +683,7 @@ def test_a_fork_cools_the_learning_rate_down_to_its_end_and_a_resume_keeps_the_w
     )
 
 
+@pytest.mark.slow
 def test_a_fork_of_the_last_bc_checkpoint_repeats_the_runs_rl_stage(monkeypatch, tmp_path, capsys):
     """A stage-all run's last BC checkpoint forked without settings: the BC stage is done, its
     hand-off starts RL with the BC's generator states, so the RL updates are the straight
@@ -686,6 +700,7 @@ def test_a_fork_of_the_last_bc_checkpoint_repeats_the_runs_rl_stage(monkeypatch,
     assert without_timing(first, after) == without_timing(second, after)
 
 
+@pytest.mark.slow
 def test_speed_only_settings_change_on_a_fork_and_on_a_resume_and_are_recorded(
     monkeypatch, tmp_path
 ):
@@ -778,12 +793,14 @@ def test_no_speed_profile_keeps_the_config(monkeypatch, tmp_path):
     assert "--no-speed-profile" in train.speed_line(entry)
 
 
+@pytest.mark.slow
 def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_path):
     run(monkeypatch, "--stage", "bc", "--out", str(tmp_path / "run"))
     starts = json.loads((tmp_path / "run" / "machine.json").read_text())["starts"]
     assert starts and all("speed" not in start for start in starts)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "learn_settings",
     [

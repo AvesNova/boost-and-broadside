@@ -200,6 +200,7 @@ def test_the_bc_stage_trains_every_head_and_ignores_the_advantages(cloning, monk
         assert metrics["teacher_weight"] == config.bc_coefficient and metrics["bc"] > 0
 
 
+@pytest.mark.slow
 def test_cloning_updates_reduce_the_kl_to_the_teacher_and_the_value_loss():
     config, game_config, policy, opponent, state, carry, generator = small(
         epochs=2, learning_rate=1e-3

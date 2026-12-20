@@ -227,6 +227,7 @@ def test_the_objective_levels_exist_only_when_on_and_are_zero_in_elimination(obj
         assert torch.equal(reward[..., config.level(name)], default[..., CONFIG.level(name)])
 
 
+@pytest.mark.slow
 def test_the_real_game_gives_zero_sum_levels():
     """Guards tick_events, the bridge from lean.game's StepOut: with the scripted agent on
     both teams each pair of halves still cancels over the ships every tick."""
@@ -345,6 +346,7 @@ def reference_levels(ledger, events, team):
     return damage, kill_death
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [1, 2])
 def test_the_halves_sum_to_the_levels_they_split_on_real_game_ticks(size):
     """Guards the split: on real game ticks (the scripted agent on both teams, finished games

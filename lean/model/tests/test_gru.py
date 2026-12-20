@@ -57,6 +57,7 @@ def test_gru_equals_the_cell_loop_with_its_gradients(ticks):
         assert torch.allclose(grad.double(), reference, rtol=1e-4, atol=1e-4), name
 
 
+@pytest.mark.slow
 def test_gru_compiles_as_one_node_forward_and_backward():
     """The sequence operator in a fullgraph compile (static and dynamic) equals eager, forward
     and gradients."""
@@ -103,6 +104,7 @@ def test_sequence_equals_repeated_steps_with_a_narrower_state():
     assert torch.allclose(stepped, final, atol=1e-5)
 
 
+@pytest.mark.slow
 def test_vmap_over_stacked_weights_equals_each_network():
     """The league runs S networks' steps in one torch.func.vmap over their stacked weights
     (lean.learn.rollout.league_networks): with the GRU each slot's output and carry equal

@@ -301,6 +301,7 @@ def test_hit_model_round_trip_and_unknown_names():
         core.with_hit_model(state.constants, gun_range=1.0)
 
 
+@pytest.mark.slow
 def test_a_hit_model_change_needs_no_recompile():
     """The compiled step (whole graph) runs with a changed hit model (every input moved) on the
     same compiled graph, and the change takes effect (the damage follows the new rows)."""
