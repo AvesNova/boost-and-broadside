@@ -37,7 +37,7 @@ def test_a_config_pickled_before_the_setting_loads_as_todays_model():
     old = pickle.loads(pickle.dumps(ModelConfig()))
     del old.__dict__["temporal"]
     restored = pickle.loads(pickle.dumps(old))
-    assert restored.temporal is True and restored.carry_blocks == 2
+    assert restored.temporal is True and restored.carry_blocks == ModelConfig().blocks
     Policy(restored).load_state_dict(make_policy().state_dict(), strict=True)
 
 

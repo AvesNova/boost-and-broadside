@@ -527,8 +527,8 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
         slots = state.x.shape[1]
         action = torch.stack(
             [
-                torch.randint(0, 7, (envs, slots), generator=generator),
-                torch.randint(0, 3, (envs, slots), generator=generator),
+                torch.randint(0, contract.STICKS, (envs, slots), generator=generator),
+                torch.randint(0, contract.POWERS, (envs, slots), generator=generator),
                 torch.ones(envs, slots, dtype=torch.long),
             ],
             -1,

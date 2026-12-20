@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from lean import game, model, scripted
+from lean.contract import FIRES, POWERS, STICKS
 from lean.eval import Evaluator, Queue, ScriptedAgent, Store, crossover, play, runner
 from lean.eval.ladder import Ladder, write_table
 from lean.eval.rating import (
@@ -84,7 +85,7 @@ def test_random_actions_cover_the_joint_action():
     table = torch.tensor([vector(scripted.ScriptedConfig())])
     decision = runner.decide(GAME, state, slots, queue, table, True)
     seat_a = decision.seat_a & state.exists
-    for column, choices in enumerate((7, 3, 2)):
+    for column, choices in enumerate((STICKS, POWERS, FIRES)):
         assert set(decision.action[..., column][seat_a].tolist()) == set(range(choices))
 
 
