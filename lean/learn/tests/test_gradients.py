@@ -113,13 +113,16 @@ def test_the_weighted_terms_sum_to_the_loss():
 
 
 def test_the_trunk_is_the_encoder_and_the_blocks():
-    """The trunk scope holds exactly the encoder's and the blocks' parameters, first."""
+    """The trunk scope holds exactly the encoder's and the blocks' parameters, first (the
+    default attention policy; a feed-forward baseline's trunk is its own module, also in
+    TRUNK_MODULES)."""
     _, policy, _ = rollout_of(4)
     parameters, size = trunk_first(policy)
     trunk = [p for name, p in policy.named_parameters() if name.split(".")[0] in TRUNK_MODULES]
     assert size == sum(p.numel() for p in trunk) > 0
     assert all(a is b for a, b in zip(parameters, trunk, strict=False))
-    assert TRUNK_MODULES == ("encoder", "blocks")
+    modules = {name.split(".")[0] for name, _ in policy.named_parameters()}
+    assert modules & set(TRUNK_MODULES) == {"encoder", "blocks"}
 
 
 def test_the_bc_stage_applies_the_entropy_bonus():
