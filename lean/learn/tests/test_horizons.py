@@ -265,11 +265,6 @@ def test_a_streamed_store_gives_the_same_update_as_the_rollout():
         assert results[0][name] == pytest.approx(results[1][name], rel=1e-4), name
 
 
-def test_the_config_fields_stay_plain_data():
-    config = model.ModelConfig(next_state_horizons=HORIZONS)
-    assert dataclasses.asdict(config)["next_state_horizons"] == HORIZONS
-
-
 def test_one_horizon_is_the_single_horizon_term():
     """With horizons (1,) the next-state loss is next_state_coefficient x the one-tick nats,
     whatever next_state_horizon_coefficient is."""

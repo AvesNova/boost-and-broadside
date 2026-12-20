@@ -103,7 +103,7 @@ def test_a_code_outside_the_manifest_is_an_error():
 def test_same_state_same_number_different_state_new_number(registry):
     first = registry.assign(*(registry.flat(resolved()),) * 2)
     again = registry.assign(*(registry.flat(resolved(seed=5)),) * 2)
-    assert first == again == (1, 1)
+    assert first == again == (1, 1) and len(registry.states) == 1  # both stages share it
     other = registry.assign(
         *(registry.flat(resolved(**{"learn.next_state_coefficient": 0.1})),) * 2
     )
@@ -135,12 +135,6 @@ def test_bc_only_change_does_not_reuse_in_bc_but_reuses_in_rl(registry):
     changed = registry.flat(resolved(**{"learn.bc_coefficient": 0.5}))
     assert registry.find(changed, "bc") is None
     assert registry.find(changed, "rl") == 1
-
-
-def test_a_full_run_new_in_both_stages_shares_one_new_number(registry):
-    changed = registry.flat(resolved(**{"learn.next_state_coefficient": 0.1}))
-    assert registry.assign(changed, changed) == (1, 1)
-    assert len(registry.states) == 1
 
 
 def test_lowest_matching_number_wins(registry):

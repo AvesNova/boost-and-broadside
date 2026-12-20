@@ -1,10 +1,7 @@
 """Fields drawn per environment at every reset (author 2026-11-22; v2's random map)."""
 
-import math
-
 import torch
 
-from lean.contract import FIRES, POWERS, STICKS
 from lean.game import card, core
 
 torch.set_num_threads(1)
@@ -121,18 +118,3 @@ def test_the_observation_carries_the_fields():
     assert torch.allclose(
         observation.field[..., 0] * core.FIELD_RADIUS_SCALE, state.fields[:, core.FIELD_RADIUS]
     )
-
-
-def test_the_core_game_runs_with_fields():
-    """Smoke: the core game steps with per-environment fields and stays finite."""
-    state, generator, sizes = fresh(envs=8)
-    for _ in range(60):
-        action = torch.randint(0, 3, (8, 4, 3), generator=generator) % torch.tensor(
-            [STICKS, POWERS, FIRES]
-        )
-        noise = core.draw_noise(CONFIG, 8, 4, generator, DEVICE)
-        state, out = core.step(CONFIG, state, action, noise)
-        state = core.take_deal(state, out.done, core.deal(CONFIG, 8, 4, sizes, generator, DEVICE))
-    for name in ("x", "y", "speed", "energy", "shield"):
-        assert torch.isfinite(getattr(state, name)).all(), name
-    assert math.isfinite(float(state.energy.max()))

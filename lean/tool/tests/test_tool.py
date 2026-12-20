@@ -190,21 +190,6 @@ def test_the_sandbox_opponent_spawns_by_the_games_rule():
 
 
 @pytest.mark.slow
-def test_the_doghouse_endpoint_returns_the_committed_charts_png():
-    """The tool's doghouse is drawn by the committed charts' matplotlib code, as a PNG."""
-    from fastapi.testclient import TestClient
-
-    from lean.tool.app import app
-
-    response = TestClient(app).post(
-        "/api/doghouse.png", json={"preset": "p51d", "time_scale": 2.0, "units": "real"}
-    )
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "image/png"
-    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
-
-
-@pytest.mark.slow
 def test_the_sustained_endpoint_returns_a_png_and_an_unsolvable_design_an_error():
     client = TestClient(app)
     response = client.post(

@@ -59,6 +59,8 @@ def test_bc_then_rl_from_the_bc_checkpoint(monkeypatch, tmp_path, capsys):
     starts = json.loads((tmp_path / "machine.json").read_text())["starts"]
     assert [(entry["stage"], entry["steps"]) for entry in starts] == [("bc", 0), ("rl", 0)]
     assert starts[1]["end_steps"] == rl["steps"] and starts[1]["gpu"] == "cpu"
+    # A CPU run applies no speed profile and records none.
+    assert all("speed" not in entry for entry in starts)
     lines = capsys.readouterr().out.splitlines()
     # The update lines print teacher_weight with :.4g (lean.train): BC's is the BC coefficient,
     # RL's first the teacher term's starting weight.
@@ -791,13 +793,6 @@ def test_no_speed_profile_keeps_the_config(monkeypatch, tmp_path):
     )
     assert entry["profile"] is None and set(entry["sources"].values()) == {"config"}
     assert "--no-speed-profile" in train.speed_line(entry)
-
-
-@pytest.mark.slow
-def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_path):
-    run(monkeypatch, "--stage", "bc", "--out", str(tmp_path / "run"))
-    starts = json.loads((tmp_path / "run" / "machine.json").read_text())["starts"]
-    assert starts and all("speed" not in start for start in starts)
 
 
 @pytest.mark.slow

@@ -76,7 +76,8 @@ def test_the_chart_endpoints_accept_every_system(system):
     client = TestClient(app)
     for url in ("/api/doghouse.png", "/api/sustained.png"):
         reply = client.post(url, json={"preset": "p51d", "time_scale": 2.0, "units": system})
-        assert reply.status_code == 200 and reply.content[:4] == b"\x89PNG"
+        assert reply.status_code == 200 and reply.headers["content-type"] == "image/png"
+        assert reply.content[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 @pytest.mark.slow

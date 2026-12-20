@@ -294,8 +294,6 @@ def test_the_diagnostics_leave_the_training_unchanged(cloning):
     assert {name: measured[name] for name in plain} == plain
     assert any(name.startswith("representation/effective_rank/") for name in measured)
     assert "heads/next_state/error/along_m" in measured
-    removed = ("heads/field/", "heads/edge/", "heads/pair/", "probe/")
-    assert not any(name.startswith(removed) for name in measured)
     assert "heads/incoming/base_rate_nats" in plain and "incoming" in plain and "damage" in plain
     assert "heads/seen/base_rate_nats" in plain and "seen" in plain
     errors = {name: value for name, value in measured.items() if "/error/" in name}

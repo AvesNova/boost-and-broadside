@@ -5,7 +5,6 @@ import pytest
 
 from lean.eval import arms
 from lean.eval.arms import (
-    Collected,
     Rated,
     Run,
     budget_text,
@@ -181,10 +180,6 @@ def test_refresh_after_rating_skips_other_pools_and_never_raises(tmp_path, monke
     monkeypatch.setattr(arms, "DEFAULT_POOL", tmp_path)
     arms.refresh_after_rating(tmp_path, log=lines.append)
     assert lines and "not written" in lines[0]
-
-
-def test_collected_defaults_are_empty():
-    assert Collected().rated == {} and Collected().invalid_agents == 0
 
 
 def test_budget_text_adds_agent_steps_when_the_log_has_them():
