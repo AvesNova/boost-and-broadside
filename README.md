@@ -1,41 +1,42 @@
-# Boost and Broadside (v2, in progress)
+# Boost and Broadside
 
-A game in which two teams of ships fly, fight and hold zones, and the stack that trains
-agents to play it. Version 2 is a from-scratch PyTorch rewrite, built for batched training
-on one GPU: the game is pure functions of tensors, stepped in compiled stages and CUDA
-graphs.
+A game in which two teams of ships fight an elimination match, and the PyTorch stack that
+trains agents to play it: a scripted opponent, a policy (attention plus a recurrent block per
+token) trained by behaviour cloning and then PPO against a league, and a runner that rates
+the results. The code is in [`lean/`](lean/README.md).
 
-- The previous code is at tag `v1-torch-final`.
-- Which sections are built, and which are in progress: the
-  [roadmap](docs/explanation/roadmap.md), rendered from `docs/roadmap.yml`.
+## Install
 
-## Quickstart
+Python 3.14 and [uv](https://docs.astral.sh/uv/). The versions are pinned in `uv.lock`
+(torch 2.15.0 from the cu132 index).
 
-<!-- not-runnable: changes the environment; the training run and the benchmark need CUDA -->
 ```bash
-uv sync                                       # the environment, with the docs tools
-uv run --no-sync pytest -m "not gpu"          # the tests that run on the CPU
-uv run --no-sync bnb train --preset mixed           # train the skeleton model (needs CUDA)
-uv run --no-sync python -m bench.run          # the skeleton benchmark (needs CUDA)
-uv run --no-sync python -m bnb.play           # watch or fly a match (needs OpenGL)
-uv run --no-sync mkdocs serve                 # these docs, at http://127.0.0.1:8000
+uv sync --all-extras
 ```
 
-The Python and torch versions and the GPU requirement are on the
-[installation page](docs/getting-started/installation.md).
+## Run
 
-## Documentation
+From the repository root:
 
-The documentation is a MkDocs site built from [`docs/`](docs/index.md):
+```bash
+export PYTHONPATH=.
+uv run --no-sync pytest -m "not slow" -q        # the fast tests (CPU)
+uv run --no-sync pytest -m slow -q              # training runs, full games, compiled code
+uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
+uv run --no-sync python -m lean.view.live       # the live window on a match (needs OpenGL)
+uv run --no-sync python -m lean.view.video --ships-per-team 4 --seeds 0 --out DIR
+                                                # a match as an MP4 (needs ffmpeg)
+```
 
-- [Getting started](docs/getting-started/index.md): installation, tests, a first training
-  run, a benchmark.
-- [Guides](docs/guides/index.md): training, benchmarking, the reference fixtures, adding a
-  mode, playing and spectating.
-- [Explanation](docs/explanation/index.md): the architecture, the contracts, the game, the
-  model, the training loop, the roadmap and a [glossary](docs/explanation/glossary.md).
-- Reference: generated from the code by `mkdocs build`.
-- [Writing docs](docs/contributing/writing-docs.md): how the docs are written and checked.
+Training, evaluation, experiments and the web tool: the commands are in
+[`lean/README.md`](lean/README.md). The viewer's flags are in
+[`lean/view/NOTES.md`](lean/view/NOTES.md).
 
-The design records of the rewrite are in [`docs/rewrite/`](docs/rewrite/scaffold.md),
-outside the site.
+## Where things are written down
+
+- Each package's notes: `lean/*/NOTES.md`, listed in `lean/README.md`.
+- Goals and standards: `docs/rewrite/core-brief.md`. Decisions: `docs/rewrite/core-decisions.md`.
+- The previous codebase (the `bnb` package under `src/`, its tests, benchmarks and docs
+  site) is not in the tree. It is in git history at commit d360a367.
+
+MIT license.
