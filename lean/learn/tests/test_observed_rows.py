@@ -2,6 +2,7 @@
 
 import torch
 
+from lean import game
 from lean.learn import collect
 from lean.learn.rollout import observed_rows
 from lean.learn.tests.setting import small
@@ -31,15 +32,34 @@ def test_the_learner_rows_are_the_visible_ships():
     assert torch.equal(labelled, observed & (rollout.hit_label >= 0))
 
 
-def test_the_seen_label_is_the_games_sight_after_the_step():
+def test_the_seen_label_is_the_games_sight_after_the_step(monkeypatch):
     """Catches the seen label read off another tick or test: on a fogged rollout the record's
-    seen column equals the game's sight test, and the own living rows are in sight at a rate
-    between none and all (the label is not constant)."""
+    seen column equals the game's sight test (lean.game.sighted_by_enemy) on the state after
+    each step, with the ships the enemy held before the step (tracked_by_enemy) in the
+    tracking circle, for every seat's environment; and the own living rows are in sight at a
+    rate between none and all (the label is not constant)."""
     config, game_config, policy, opponent, state, carry, generator = small(envs=4)
-    rollout = collect(config, game_config, policy, opponent, state, carry, 32, generator)
+    assert game_config.fog and game_config.fog_tracking
+    steps, step = [], game.core.step
+
+    def recorded_step(step_config, before, action, noise):
+        after, step_out = step(step_config, before, action, noise)
+        steps.append((before, after))
+        return after, step_out
+
+    monkeypatch.setattr(game.core, "step", recorded_step)  # the step lean.game.tick calls
+    ticks, envs = 32, state.exists.shape[0]
+    rollout = collect(config, game_config, policy, opponent, state, carry, ticks, generator)
     from lean.model.policy import seen_targets
 
     label = seen_targets(policy.config, rollout.next_state)
+    assert len(steps) == ticks
+    sight = torch.stack(
+        [game.sighted_by_enemy(after, game.tracked_by_enemy(before)) for before, after in steps]
+    )
+    # The seats: every environment's learner team, then the self-play ones' other team.
+    seat_environment = torch.cat([torch.arange(envs), torch.arange(label.shape[1] - envs)])
+    assert torch.equal(label.bool(), sight[:, seat_environment])
     own = rollout.observation.own
     share = label[own].float().mean()
     assert 0.0 < float(share) < 1.0

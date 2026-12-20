@@ -58,12 +58,14 @@ def expected_rates(rate: float) -> torch.Tensor:
 
 def test_seat_rates_are_even_in_self_play_and_the_members_otherwise():
     """Seats in `seats`' order: the self-play environments' learner seats, the league seats
-    (their member's rate; a RETIRED member's 0.5), the self-play environments' other seats."""
+    (their member's rate; a RETIRED member's the self-play rate), the self-play environments'
+    other seats."""
     carry = SimpleNamespace(
         win_rate_table=torch.tensor([0.8, 0.3, 0.6]), member=torch.tensor([1, -1, 2])
     )
     rates = rollout_module.seat_win_rates(carry, 2)
-    torch.testing.assert_close(rates, torch.tensor([0.5, 0.5, 0.3, 0.5, 0.6, 0.5, 0.5]))
+    even = SELF_PLAY_WIN_RATE
+    torch.testing.assert_close(rates, torch.tensor([even, even, 0.3, even, 0.6, even, even]))
 
 
 def test_without_a_league_every_seat_reads_even():

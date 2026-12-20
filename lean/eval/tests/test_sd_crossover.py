@@ -9,6 +9,9 @@ from scipy.special import expit
 
 from lean.eval.sd_batch import DEFAULT_BUCKETS
 from lean.eval.sd_crossover import (
+    FLANK_SCALE_TOLERANCE,
+    PROBABILITY_TOLERANCE,
+    SCALE_BANDS,
     ZONES,
     CrossoverDraw,
     Target,
@@ -29,20 +32,21 @@ def test_coverage_stations_use_repeat_evidence_near_the_center_and_attainable_fl
     fit = Fit.solve(counts, "a")
     assert fit.usable
     targets = crossover_targets(fit, "abc", counts, DEFAULT_BUCKETS)
-    assert {target.scale for target in targets} == set(range(6))
+    assert {target.scale for target in targets} == set(range(SCALE_BANDS))
     assert {target.zone for target in targets} == set(ZONES)
     centers = {(t.cell[:2], t.scale): t for t in targets if t.zone == "center"}
     assert len({t.cell for t in targets}) == len(targets)
     for t in targets:
         _, _, n, m = t.cell
-        assert min(int(math.log2(math.sqrt(n * m))), 5) == t.scale
+        assert min(int(math.log2(math.sqrt(n * m))), SCALE_BANDS - 1) == t.scale
         score = expit(fit.design.row(*t.cell) @ fit.beta)
-        assert abs(score - ZONES[t.zone][0]) <= 0.10
+        assert abs(score - ZONES[t.zone][0]) <= PROBABILITY_TOLERANCE
         assert t.goal == ZONES[t.zone][1]
         assert t.played == sum(counts.get(t.cell, (0, 0, 0)))
         anchor = centers.get((t.cell[:2], t.scale))
         if anchor and t is not anchor:
-            assert abs(math.log2(n * m / math.prod(anchor.cell[2:]))) / 2 <= 0.25
+            scale_gap = abs(math.log2(n * m / math.prod(anchor.cell[2:]))) / 2
+            assert scale_gap <= FLANK_SCALE_TOLERANCE
     assert any(t.missing == 0 for t in targets)
 
 

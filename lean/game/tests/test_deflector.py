@@ -14,6 +14,8 @@ from lean.game import card, core
 torch.set_num_threads(1)
 CPU = torch.device("cpu")
 SLOT = 3  # the test bullet's slot in the shooter's ring
+# `crossing` puts the tick on the slot after the bullet's: the ring must hold it.
+assert BULLET_SLOTS > SLOT + 1
 
 
 def crossing(config, offsets, aspects, start_x=-30.0, real=True, target_speed=1.0):
@@ -324,4 +326,3 @@ def test_a_hit_model_change_needs_no_recompile():
     assert not torch.allclose(second.hit_damage, first.hit_damage)
     eager = core.step(CIRCLE, changed, idle, noise)[1]
     assert torch.allclose(second.damage_taken, eager.damage_taken)
-    assert BULLET_SLOTS > SLOT + 1

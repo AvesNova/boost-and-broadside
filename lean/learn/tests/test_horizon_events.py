@@ -36,6 +36,7 @@ from lean.learn.training import (
 from lean.model.policy import (
     FATE_CLASSES,
     FATE_KINDS,
+    INCOMING_CLASSES,
     INCOMING_COLUMNS,
     MOTION_AFTER,
     MOTION_BEFORE,
@@ -56,7 +57,7 @@ OPTIONS = (
     "horizon_shield",
 )
 IN_SIGHT, OUT_OF_SIGHT, DEAD = (FATE_CLASSES.index(name) for name in FATE_CLASSES)
-NONE, BULLET, COLLISION = range(3)
+NONE, BULLET, COLLISION = (INCOMING_CLASSES.index(name) for name in ("none", "bullet", "collision"))
 
 
 def options_on(horizons=HORIZONS, **changes):

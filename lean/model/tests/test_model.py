@@ -668,15 +668,17 @@ def test_the_scan_compiles_static_and_dynamic():
 
 
 def test_temporal_initialisation_is_griffins():
-    """Catches v2's initialisation coming back: a^c within the paper's [0.9, 0.999] (v2's
-    reached 0.004); the convolution at std 0.05 with a zero bias (v2: uniform +-1/2); the
-    gates' biases zero (v2: random)."""
+    """Catches v2's initialisation coming back: a^c within the config's retention range (the
+    paper's [0.9, 0.999]; v2's reached 0.004) and spread over more than half of it; the
+    convolution at std 0.05 with a zero bias (v2: uniform +-1/2); the gates' biases zero
+    (v2: random)."""
     policy = make_policy()
+    low, high = policy.config.retention_low, policy.config.retention_high
     for block in policy.blocks:
         temporal = block.temporal
         retention = temporal.retention_at_open_gate()
-        assert retention.min() >= 0.9 - 1e-4 and retention.max() <= 0.999 + 1e-4
-        assert retention.max() - retention.min() > 0.05
+        assert retention.min() >= low - 1e-4 and retention.max() <= high + 1e-4
+        assert retention.max() - retention.min() > 0.5 * (high - low)
         assert 0.04 < temporal.convolution_weight.std() < 0.06
         assert (temporal.convolution_bias == 0).all() and (temporal.gates.bias == 0).all()
 
@@ -953,11 +955,14 @@ def test_the_model_reads_fog():
 def test_spatial_initialisation_is_recurrentgemmas_like_the_temporal():
     """Catches the spatial sublayers falling back to PyTorch's default (a third of the input
     variance): every input projection N(0, 1/fan_in), the output and MLP down projections
-    N(0, s/fan_in) with s = 2/6, the same numbers as the temporal sublayer's."""
+    N(0, s/fan_in) with s = 2 / residual sublayers (recurrentgemma's depth scale; the
+    sublayers are the blocks x the sublayers in one), the same numbers as the temporal
+    sublayer's."""
     torch.manual_seed(0)
     policy = Policy(ModelConfig())
     config = policy.config
-    width, hidden, scale = config.width, config.width * config.mlp_ratio, 2.0 / 6.0
+    width, hidden = config.width, config.width * config.mlp_ratio
+    scale = 2.0 / (config.blocks * config.sublayers_per_block)
     for block in policy.blocks:
         assert (
             abs(block.temporal.output.weight.std().item() / math.sqrt(scale / width) - 1.0) < 0.05
@@ -1313,9 +1318,9 @@ def test_next_state_loss_is_in_nats_per_column():
     target = next_state_target(config, *hand_made_pair(), torch.zeros(1, 2, dtype=torch.bool))[
         ..., : config.next_state_size
     ]
-    bins = config.next_state_bins
-    uniform = next_state_cross_entropy(config, torch.zeros(1, 2, 5, bins), target)
-    assert uniform.shape == (1, 2, 5)
+    size, bins = config.next_state_size, config.next_state_bins
+    uniform = next_state_cross_entropy(config, torch.zeros(1, 2, size, bins), target)
+    assert uniform.shape == (1, 2, size)
     assert torch.allclose(uniform, torch.full_like(uniform, math.log(bins)), atol=1e-5)
     distribution = next_state_distribution(config, target)
     best = next_state_cross_entropy(config, distribution.clamp_min(1e-30).log(), target)
@@ -1325,7 +1330,7 @@ def test_next_state_loss_is_in_nats_per_column():
         config, distribution.roll(3, -1).clamp_min(1e-30).log(), target
     )
     assert (shifted > best + 1.0).all()
-    assert next_state_centres(config).shape == (5, bins)
+    assert next_state_centres(config).shape == (size, bins)
 
 
 def all_supports():
@@ -1343,16 +1348,18 @@ def all_supports():
 
 
 def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
-    """Catches a support without the layout rule (author 2026-11-25): every value level and
-    next-state column has 63 bins, 57 uniform in bin space across its measured range (the
-    outermost measured centres at the measured ends) and 3 more of that width beyond each
-    end; a symmetric range has 0 on a bin centre."""
+    """Catches a support without the layout rule (author 2026-11-25; the counts are
+    lean.model.value's: COLUMNS = 63 bins, MEASURED_COLUMNS = 57, BUFFER_COLUMNS = 3): every
+    value level and next-state column has COLUMNS bins, MEASURED_COLUMNS uniform in bin space
+    across its measured range (the outermost measured centres at the measured ends) and
+    BUFFER_COLUMNS more of that width beyond each end; the measured count is odd, so a
+    symmetric range has 0 on a bin centre (the middle one)."""
     from lean.model.value import BUFFER_COLUMNS, COLUMNS, MEASURED_COLUMNS
 
-    assert (BUFFER_COLUMNS, MEASURED_COLUMNS, COLUMNS) == (3, 57, 63)
-    assert (ModelConfig().value_bins, ModelConfig().next_state_bins) == (63, 63)
+    assert COLUMNS == MEASURED_COLUMNS + 2 * BUFFER_COLUMNS and MEASURED_COLUMNS % 2 == 1
+    assert (ModelConfig().value_bins, ModelConfig().next_state_bins) == (COLUMNS, COLUMNS)
     low, high, knee, centres = all_supports()
-    assert centres.shape == (low.numel(), 63)
+    assert centres.shape == (low.numel(), COLUMNS)
     s_low, s_high = symlog(low, knee), symlog(high, knee)
     width = (s_high - s_low) / (MEASURED_COLUMNS - 1)
     steps = centres.diff(dim=-1)
@@ -1363,7 +1370,7 @@ def test_supports_have_63_bins_and_three_buffer_columns_of_the_measured_width():
     assert torch.allclose(centres[:, -1], s_high + BUFFER_COLUMNS * width, atol=1e-5)
     symmetric = low == -high
     assert symmetric.all()
-    assert (centres[symmetric, 31].abs() < 1e-6 * width[symmetric]).all()
+    assert (centres[symmetric, COLUMNS // 2].abs() < 1e-6 * width[symmetric]).all()
 
 
 def test_symlog_round_trips_and_is_linear_at_knee_zero():
@@ -1609,10 +1616,17 @@ def test_body_frame_policy_is_unchanged_by_a_turn_about_the_arena_centre():
 
 
 def test_body_frame_headings_snap_to_the_nearest_ring_direction():
-    """Catches a snap that is not the nearest direction or does not wrap."""
-    body = BodyFrame(ModelConfig(body_frame=True))
-    degrees = torch.tensor([0.0, 14.9, 15.1, 44.9, -14.9, -15.1, 179.0, -179.0, 345.1, 720.0])
-    assert body.step(torch.deg2rad(degrees)).tolist() == [0, 0, 1, 1, 0, 11, 6, 6, 0, 0]
+    """Catches a snap that is not the nearest direction or does not wrap: headings in ring
+    steps (a step is a turn / ring_directions), just either side of the half steps, of the
+    half turn and of the whole turn."""
+    config = ModelConfig(body_frame=True)
+    directions = config.ring_directions
+    half_turn = directions // 2
+    steps = [0.0, 0.497, 0.503, 1.497, -0.497, -0.503]
+    nearest = [0, 0, 1, 1, 0, directions - 1]
+    steps += [half_turn - 0.03, 0.03 - half_turn, directions - 0.497, 2.0 * directions]
+    nearest += [half_turn, half_turn, 0, 0]
+    assert BodyFrame(config).step(torch.tensor(steps) * RING_STEP).tolist() == nearest
 
 
 def test_body_frame_bands_span_the_rotary_reach_and_fit_a_head():
@@ -1620,14 +1634,18 @@ def test_body_frame_bands_span_the_rotary_reach_and_fit_a_head():
     period and the first above the reach) and the ring outgrowing a head."""
     config = ModelConfig(body_frame=True)
     periods = config.ring_periods
-    assert len(periods) == config.ring_bands == 4 and config.ring_directions == 12
+    assert len(periods) == config.ring_bands
     assert periods[0] == config.rotary_finest
     assert periods[-1] == pytest.approx(config.rotary_periods[-1])
+    # One ratio between every two neighbours: with the two ends above, the whole ladder.
     assert all(
-        later / earlier == pytest.approx(8.0)
+        later / earlier == pytest.approx(periods[1] / periods[0])
         for earlier, later in zip(periods, periods[1:], strict=False)
     )
-    assert config.rotary_pairs == 24 and 2 * config.rotary_pairs <= config.width // config.heads
+    # Half the ring's directions per band, as the frame itself lays its pairs out.
+    pairs = config.ring_bands * (config.ring_directions // 2)
+    assert config.rotary_pairs == pairs == BodyFrame(config).waves.shape[0]
+    assert 2 * config.rotary_pairs <= config.width // config.heads
     with pytest.raises(ValueError):
         Policy(ModelConfig(body_frame=True, ring_directions=7))
     with pytest.raises(ValueError):

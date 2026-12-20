@@ -32,20 +32,22 @@ def dial_run(envs: int = 4, sampling: str = "team", **overrides):
 
 @pytest.mark.parametrize("sampling", ["team", "ship"])
 def test_the_draws_follow_the_neutral_share_and_the_log_uniform_range(sampling):
-    """A quarter of the deals play every ship at 1; the rest draw ln a uniform in [ln 0.5,
-    ln 2]: one draw per team ("team", every ship of a team the same) or per ship ("ship")."""
+    """The config's neutral share of the deals (aggression_both_neutral_share) plays every
+    ship at 1; the rest draw ln a uniform in [ln aggression_minimum, ln aggression_maximum]:
+    one draw per team ("team", every ship of a team the same) or per ship ("ship")."""
     config = LearnConfig(aggression_dial=True, aggression_sampling=sampling)
+    low, high = config.aggression_minimum, config.aggression_maximum
     deals, slots = 20_000, 6
     team = torch.tensor([0, 0, 0, 1, 1, 1]).expand(deals, slots)
     aggression = draw_aggression(config, team, torch.Generator().manual_seed(1))
     neutral = (aggression == 1.0).all(-1)
-    assert abs(neutral.float().mean().item() - 0.25) < 0.015
+    assert abs(neutral.float().mean().item() - config.aggression_both_neutral_share) < 0.015
     drawn = aggression[~neutral]
-    assert (drawn >= 0.5).all() and (drawn <= 2.0).all()
+    assert (drawn >= low).all() and (drawn <= high).all()
     logs = drawn.log()
-    assert abs(logs.mean().item()) < 0.01
-    # A uniform's variance: (ln 4)^2 / 12.
-    assert abs(logs.var().item() - math.log(4.0) ** 2 / 12) < 0.01
+    # A uniform's mean and variance: the middle of the range, its width squared over 12.
+    assert abs(logs.mean().item() - 0.5 * (math.log(low) + math.log(high))) < 0.01
+    assert abs(logs.var().item() - math.log(high / low) ** 2 / 12) < 0.01
     first, second = drawn[:, :3], drawn[:, 3:]
     if sampling == "team":
         assert (first == first[:, :1]).all() and (second == second[:, :1]).all()
@@ -226,7 +228,8 @@ def test_the_rollout_records_each_rows_dial_and_the_target_pass_mixes_with_it(sa
 def test_scales_of_one_are_ones():
     """aggression_scales at a = 1: ones on every rewarded level."""
     config = LearnConfig(objective_levels=True)
-    assert torch.equal(aggression_scales(config, torch.ones(4)), torch.ones(4, 7))
+    levels = len(config.reward_level_names)
+    assert torch.equal(aggression_scales(config, torch.ones(4)), torch.ones(4, levels))
 
 
 def test_the_dial_off_draws_nothing_and_records_nothing():

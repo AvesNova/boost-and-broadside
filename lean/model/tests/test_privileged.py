@@ -14,6 +14,7 @@ from lean.model.privileged import (
     ENEMY,
     PAIR_FEATURES,
     PRIVILEGED_COLUMNS,
+    RANGE_SCALE,
     PrivilegedEncoder,
     privileged_record,
 )
@@ -184,14 +185,16 @@ def test_the_pair_features_are_in_each_ships_own_frame():
     enemy = (record[..., ENEMY] > 0.5)[:, None, :].expand(2, 5, 5)
     torch.testing.assert_close(features[enemy], base[enemy], rtol=1e-3, atol=1e-3)
 
-    # One ship at the origin heading along +y, one enemy 500 m up the y axis flying +x.
+    # One ship at the origin heading along +y, one enemy half the range scale up the y axis
+    # flying +x.
+    share = 0.5
     ahead = torch.zeros(1, 2, COLUMNS)
-    ahead[0, 1] = torch.tensor([0.0, 500.0, 1.0, 0.0, 100.0, 0.0, 0.5, 0.25, 1.0])
+    ahead[0, 1] = torch.tensor([0.0, share * RANGE_SCALE, 1.0, 0.0, 100.0, 0.0, 0.5, 0.25, 1.0])
     row = encoder.pair_features(torch.zeros(1, 2, 2), torch.tensor([[math.pi / 2, 0.0]]), ahead)[
         0, 0, 1
     ]
     along, across, distance, unit_along, unit_across = row[:5].tolist()
-    assert along == pytest.approx(math.log1p(0.5)) and distance == pytest.approx(along)
+    assert along == pytest.approx(math.log1p(share)) and distance == pytest.approx(along)
     assert across == pytest.approx(0.0, abs=1e-6) and unit_across == pytest.approx(0.0, abs=1e-6)
     assert unit_along == pytest.approx(1.0)
     # The enemy's nose and velocity point to the ship's right (negative across).

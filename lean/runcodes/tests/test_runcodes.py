@@ -424,11 +424,15 @@ def test_a_new_code_epoch_makes_the_same_settings_a_new_state(registry):
 
 def test_an_exploit_run_not_started_resolves_with_the_exploit_settings():
     """--exploit: the learner's exploit settings (lean.exploit.exploit_config) over the
-    defaults, and the target in meta."""
+    defaults, and the target in meta; without it the defaults, which differ."""
+    from lean.exploit import exploit_config
+
+    def as_resolved(config):  # the config as a resolved file holds it: JSON's types
+        return json.loads(json.dumps(dataclasses.asdict(config)))
+
     resolved = from_settings(None, stage="rl", seed=2, exploit="run/rl.pt:ema")
     assert resolved["meta"]["exploit"] == "run/rl.pt:ema"
-    assert resolved["learn"]["self_play_share"] == 0.0
-    assert resolved["learn"]["snapshot_members"] == 1
-    assert resolved["learn"]["league_personas"] == []
+    assert resolved["learn"] == as_resolved(exploit_config(LearnConfig()))
     plain = from_settings(None, stage="rl", seed=2)
-    assert plain["meta"]["exploit"] is None and plain["learn"]["self_play_share"] > 0.0
+    assert plain["meta"]["exploit"] is None and plain["learn"] == as_resolved(LearnConfig())
+    assert plain["learn"] != resolved["learn"]

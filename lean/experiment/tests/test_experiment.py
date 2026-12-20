@@ -247,10 +247,18 @@ def test_the_dry_run_prints_the_plan_and_runs_nothing(tmp_path):
     assert not (tmp_path / "screen").exists()
 
 
-def test_an_untraced_spec_is_refused(tmp_path):
+def test_an_untraced_spec_is_refused(tmp_path, monkeypatch, capsys):
+    """A spec outside the repository does not trace to a commit, and the runner (traced, its
+    default) refuses it with that reason before anything starts: no job, no experiment
+    folder."""
     spec = parse(write_spec(tmp_path, seeds=(1,)))
     problems = runner.traceability_problems(spec)
     assert problems and "not in the repository" in problems[0]
+    monkeypatch.setattr(runner, "commit", lambda: "0" * 40)  # no git call: any HEAD
+    calls = []
+    assert runner.run(spec, launcher=fake_launcher(calls)) == 2
+    assert calls == [] and not spec.root.exists()
+    assert problems[0] in capsys.readouterr().out
 
 
 # The analysis on synthetic ratings.

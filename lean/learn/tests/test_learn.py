@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from lean import game, model, scripted
-from lean.contract import NO_PENDING, OWN_LEVEL_NAMES, SHIP_FEATURES
+from lean.contract import NO_PENDING, OBJECTIVE_LEVEL_NAMES, OWN_LEVEL_NAMES, SHIP_FEATURES
 from lean.learn import (
     LearnConfig,
     Opponent,
@@ -19,6 +19,7 @@ from lean.learn import (
 from lean.learn import rollout as rollout_module
 from lean.learn.returns import value_support
 from lean.learn.tests.setting import SMALL, add_snapshots, small
+from lean.model.value import BUFFER_COLUMNS, COLUMNS
 
 CONFIG = LearnConfig()
 LEVELS = len(CONFIG.level_names)  # the levels that train (the objective levels off)
@@ -124,8 +125,10 @@ def test_fallen_team_values_fill_only_the_team_levels_of_fallen_rows(objective_l
     assert torch.equal(filled[~fallen], value[~fallen])
     count = own.sum(-1, keepdim=True).clamp(min=1)[..., None]
     mean = (value.sum(-2, keepdim=True) / count).expand_as(value)
-    team = [config.level(name) for name in names if name not in OWN_LEVEL_NAMES]
-    assert len(team) == (3 if objective_levels else 1)
+    team_names = [name for name in names if name not in OWN_LEVEL_NAMES]
+    objectives = OBJECTIVE_LEVEL_NAMES if objective_levels else ()
+    assert set(team_names) == {"outcome", *objectives}
+    team = [config.level(name) for name in team_names]
     assert torch.allclose(filled[fallen][:, team], mean[fallen][:, team])
     for name in OWN_LEVEL_NAMES:
         assert (filled[fallen][:, config.level(name)] == 0).all()
@@ -136,7 +139,7 @@ def test_the_single_critic_fills_a_fallen_row_with_its_team_mates_mean_and_has_i
     """LearnConfig.single_critic: the summed level is handled as team-wide (a fallen row takes
     its living team-mates' mean), and its support is +-single_critic_bound with its knee."""
     config = LearnConfig(single_critic=True)
-    assert config.own_levels == 0 and LearnConfig().own_levels == 4
+    assert config.own_levels == 0 and LearnConfig().own_levels == len(OWN_LEVEL_NAMES)
     generator = torch.Generator().manual_seed(1)
     ticks, envs, slots = 5, 3, 4
     own = torch.rand(ticks, envs, slots, generator=generator) < 0.5
@@ -147,12 +150,12 @@ def test_the_single_critic_fills_a_fallen_row_with_its_team_mates_mean_and_has_i
     mean = (value.sum(-2, keepdim=True) / count).expand_as(value)
     assert torch.equal(filled[~fallen], value[~fallen])
     assert torch.allclose(filled[fallen], mean[fallen]) and (mean[fallen] != 0).any()
-    support = value_support(config, 63)
-    assert support.centres.shape == (1, 63) and support.knees.tolist() == [0.0]
+    support = value_support(config, COLUMNS)
+    assert support.centres.shape == (1, COLUMNS) and support.knees.tolist() == [0.0]
     width = float(support.centres[0, 1] - support.centres[0, 0])
-    bound = config.single_critic_bound
-    assert math.isclose(float(support.centres[0, -1]), bound + 3 * width, rel_tol=1e-5)
-    assert math.isclose(float(support.centres[0, 0]), -bound - 3 * width, rel_tol=1e-5)
+    bound, buffer = config.single_critic_bound, BUFFER_COLUMNS * width
+    assert math.isclose(float(support.centres[0, -1]), bound + buffer, rel_tol=1e-5)
+    assert math.isclose(float(support.centres[0, 0]), -bound - buffer, rel_tol=1e-5)
 
 
 def test_normalised_advantages_keep_their_mean_and_have_unit_standard_deviation():
@@ -441,10 +444,18 @@ def test_fixed_size_share_deals_that_share_at_the_maximum_on_both_teams():
 
 
 def test_fixed_size_share_zero_keeps_the_draw_and_out_of_range_is_refused():
+    """Share 0 (the default): the sizes are the plain draw's (a uniform integer of the range
+    per team, straight from the generator) and the generator is left where that draw leaves
+    it (nothing drawn for the share); a share outside [0, 1] is refused."""
     config = LearnConfig(team_size_minimum=1, team_size_maximum=4, equal_teams=False)
-    first = rollout_module.draw_team_sizes(config, 64, torch.Generator().manual_seed(3))
-    again = rollout_module.draw_team_sizes(config, 64, torch.Generator().manual_seed(3))
-    assert torch.equal(first, again)
+    assert config.fixed_size_share == 0.0
+    envs = 64
+    generator, plain = torch.Generator().manual_seed(3), torch.Generator().manual_seed(3)
+    sizes = rollout_module.draw_team_sizes(config, envs, generator)
+    span = config.team_size_maximum - config.team_size_minimum + 1
+    expected = config.team_size_minimum + torch.randint(0, span, (envs, 2), generator=plain)
+    assert torch.equal(sizes, expected)
+    assert torch.equal(generator.get_state(), plain.get_state())
     with pytest.raises(ValueError):
         rollout_module.draw_team_sizes(
             LearnConfig(fixed_size_share=1.5), 4, torch.Generator().manual_seed(0)

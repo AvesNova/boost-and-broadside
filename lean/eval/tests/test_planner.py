@@ -6,8 +6,11 @@ import pytest
 from lean import game, scripted
 from lean.eval import Evaluator, ScriptedAgent, Store
 from lean.eval.planner import (
+    ARM_TARGET_ELO,
     PAIR_GAMES,
+    TARGET_ELO,
     UNPLACED_GAMES,
+    Z99,
     Agents,
     ArmTest,
     Leaderboard,
@@ -74,11 +77,13 @@ def planner_for(pool, objective, **options) -> SizePlanner:
 
 
 def test_a_decisive_win_stops_before_the_error_target():
-    """Decisive: the 99% interval excludes 0 (no margin beyond it), the error still above 50."""
+    """Decisive: the 99% interval excludes 0 (by less than the coarsest target: no margin
+    beyond it is asked), the error still above the size's target and the coarsest one."""
     pool, _ = ladder_pool(1600.0 + 240.0, 1600.0, head_to_head=12)
     planner = planner_for(pool, ArmTest(["arm"], ["control"]))
     value, error = planner.objective.gap(planner.state)
-    assert error > 50.0 and 2.5758 * error < value < 2.5758 * error + 50.0
+    assert error > max(TARGET_ELO, planner.objective.target_elo)
+    assert Z99 * error < value < Z99 * error + TARGET_ELO
     assert planner.stop_reason() == "decisive"
     assert ArmTest.verdict(value, error) == "win"
     assert ArmTest.verdict(-value, error) == "loss"
@@ -118,7 +123,7 @@ def test_a_level_gap_runs_to_the_error_target():
     pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=12)
     planner = planner_for(pool, ArmTest(["arm"], ["control"]))
     value, error = planner.objective.gap(planner.state)
-    assert error > 50.0 and planner.stop_reason() is None
+    assert error > planner.objective.target_elo and planner.stop_reason() is None
     # The plan puts the games on the gap: its expected error falls.
     roster, _ = planner.roster()
     plan = planner.plan(2048, roster)
@@ -129,34 +134,41 @@ def test_a_level_gap_runs_to_the_error_target():
     covariance = planner.state.with_pending(planner.pending)
     after = float(contrasts[0] @ covariance @ contrasts[0]) ** 0.5 * ELO_PER_NAT
     assert after < error
-    # Enough head-to-head games bring the error within 50 with the gap level.
+    # Enough head-to-head games bring the error within a given target with the gap level.
+    target = TARGET_ELO
     pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=4000)
-    planner = planner_for(pool, ArmTest(["arm"], ["control"], target_elo=50.0))
+    planner = planner_for(pool, ArmTest(["arm"], ["control"], target_elo=target))
     value, error = planner.objective.gap(planner.state)
-    assert error <= 50.0 and planner.stop_reason() == "precision"
+    assert error <= target and planner.stop_reason() == "precision"
     assert ArmTest.verdict(value, error) == "level"
 
 
 def test_the_arm_test_target_is_by_size_unless_one_is_given():
+    """A size takes ARM_TARGET_ELO's target of the largest listed size at or below it, scaled
+    by target_scale; a given target stands at every size."""
     test = ArmTest(["arm"], ["control"])
-    targets = {size: test.at(size).target_elo for size in (1, 2, 4, 8, 16, 32, 64, 128)}
-    assert targets == {1: 7.0, 2: 7.0, 4: 12.0, 8: 12.0, 16: 30.0, 32: 30.0, 64: 50.0, 128: 50.0}
+    listed = sorted(ARM_TARGET_ELO)
+    for size, larger in zip(listed, [*listed[1:], None], strict=True):
+        # The listed size, and the unlisted sizes next above it and next below the one after
+        # (twice the largest: no listed size is above it).
+        unlisted = {2 * size} if larger is None else {size + 1, larger - 1} - {size, larger}
+        for at in (size, *sorted(unlisted)):
+            assert test.at(at).target_elo == ARM_TARGET_ELO[size], at
     assert test.at(1).decision == test.decision
     assert ArmTest(["arm"], ["control"], target_elo=20.0).at(1).target_elo == 20.0
     coarse = ArmTest(["arm"], ["control"], target_scale=2.0)
-    assert {size: coarse.at(size).target_elo for size in (1, 4, 16, 64)} == {
-        1: 14.0,
-        4: 24.0,
-        16: 60.0,
-        64: 100.0,
+    assert {size: coarse.at(size).target_elo for size in listed} == {
+        size: 2.0 * target for size, target in ARM_TARGET_ELO.items()
     }
     assert ArmTest(["arm"], ["control"], target_elo=20.0, target_scale=2.0).at(4).target_elo == 20.0
     assert Leaderboard(target_elo=40.0).at(1).target_elo == 40.0
-    # The planner sets its size's target: a level gap measured to +-12 at 4v4, not +-50.
+    # The planner sets its size's target: a level gap is measured to SIZE's target, not to
+    # the test's own without a size (the largest listed size's, a coarser one), which this
+    # gap's error is already within.
     pool, _ = ladder_pool(1600.0, 1600.0, head_to_head=100)
     planner = planner_for(pool, test)
     value, error = planner.objective.gap(planner.state)
-    assert planner.objective.target_elo == 12.0 and 12.0 < error <= 50.0
+    assert planner.objective.target_elo == ARM_TARGET_ELO[SIZE] < error <= test.target_elo
     assert planner.stop_reason() is None
 
 

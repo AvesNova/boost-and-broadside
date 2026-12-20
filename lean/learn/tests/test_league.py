@@ -381,17 +381,20 @@ def test_every_network_member_holds_a_slot_and_a_large_share_holds_several():
     ceil(q L / C) slots, each with the member's weights."""
     league, policy, averages = bookkeeping_league(snapshots=3)
     set_win_rates(league, {SCRIPTED: 0.95, EMA: 0.1, FIRST_SNAPSHOT: 0.95})
-    league.prepare(1024, torch.full((1024,), -1))
-    assert league.width == math.ceil(1.25 * 1024 / 18) == league.slot_count * 0 + 72
+    envs = 1024
+    league.prepare(envs, torch.full((envs,), -1))
+    # C = ceil(the capacity factor x L / the slots), below L here (a slot holds a part of it).
+    width = math.ceil(league.capacity_factor * envs / league.slot_count)
+    assert league.width == width < envs
     held = league.held()
     share = league.probabilities().tolist()
     network = [EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1, FIRST_SNAPSHOT + 2]
     assert all(held[member] >= 1 for member in network)
-    assert held[EMA] == math.ceil(share[EMA] * 1024 / 72) >= 3  # (1 - 0.1)^2 dominates
+    assert held[EMA] == math.ceil(share[EMA] * envs / width) >= 3  # (1 - 0.1)^2 dominates
     assert held[SCRIPTED] == 0  # a scripted member needs no network slot
     assert league.slot_state.count(FREE) >= league.reserve
     for member in network:
-        assert held[member] <= max(1, math.ceil(share[member] * 1024 / 72))
+        assert held[member] <= max(1, math.ceil(share[member] * envs / width))
     snapshot = FIRST_SNAPSHOT + 1
     for slot in loaded_slots(league, snapshot):
         assert torch.equal(
@@ -400,8 +403,8 @@ def test_every_network_member_holds_a_slot_and_a_large_share_holds_several():
         )
     assert league.slot_network[loaded_slots(league, EMA)].all()
     assert not league.slot_network[league.slot_count :].any()
-    assert league.member_capacity[EMA] == held[EMA] * 72
-    assert league.member_capacity[SCRIPTED] == 1024
+    assert league.member_capacity[EMA] == held[EMA] * width
+    assert league.member_capacity[SCRIPTED] == envs
 
 
 def test_a_new_snapshot_takes_games_from_its_first_tick_and_its_share_within_one_game():
@@ -468,10 +471,11 @@ def test_dealt_shares_converge_to_the_targets():
     assert league.summary()["unhoused"] == 0
 
 
-def test_a_surplus_slot_closes_takes_no_new_games_and_frees_once_its_member_fits():
+def test_a_surplus_slot_closes_takes_no_new_games_and_frees_once_its_member_fits(monkeypatch):
     """A member whose target falls holds more slots than it needs: the surplus closes (its
-    capacity drops at once, no game beyond it), its games move to the member's other slots
-    as they end, and the slot frees once empty."""
+    capacity drops at once, no game beyond it: a draw leaves the member no more games than
+    the larger of its capacity and the games it had still running), its games move to the
+    member's other slots as they end, and the slot frees once empty."""
     league, policy, averages = bookkeeping_league(snapshots=2)
     simulation = Simulation(league, policy, averages)
     set_win_rates(
@@ -487,11 +491,20 @@ def test_a_surplus_slot_closes_takes_no_new_games_and_frees_once_its_member_fits
     assert closing and all(league.slot_holder[slot] == EMA for slot in closing)
     assert len(loaded_slots(league, EMA)) < many
     assert int(league.member_capacity[EMA]) == len(loaded_slots(league, EMA)) * league.width
+    deal = league.draw
+
+    def checked_deal(member, slot, done, generator):
+        running = int((member[~done] == EMA).sum())
+        capacity = int(league.member_capacity[EMA])
+        new_member, new_slot = deal(member, slot, done, generator)
+        rows = int((new_member == EMA).sum())
+        assert rows <= max(capacity, running)  # never dealt past it
+        return new_member, new_slot
+
+    monkeypatch.setattr(league, "draw", checked_deal)
     freed = False
     for _ in range(8):
         simulation.update()
-        rows = int((simulation.member == EMA).sum())
-        assert rows <= max(int(league.member_capacity[EMA]), rows)  # never dealt past it
         freed |= all(
             league.slot_state[slot] != CLOSING or league.slot_holder[slot] != EMA
             for slot in closing

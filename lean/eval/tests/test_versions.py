@@ -175,11 +175,21 @@ def test_migration_gives_the_new_ids_to_the_current_hashes_rows_only(tmp_path):
     assert migrate(path)["agents"] == 0 and migrate(path)["conditions"] == 0
 
 
-def test_scripted_and_random_ids_do_not_hold_a_version():
+def test_scripted_and_random_ids_do_not_hold_a_version(tmp_path, monkeypatch):
+    """A new inference and a new game version leave the scripted and the random agent's ids
+    as they were (their stored games stay theirs); the same change gives a network a new id
+    (the control: the versions the ids are built with are the ones changed here)."""
+    import lean.eval.store as store_module
     from lean.eval.store import RandomAgent
 
-    assert ScriptedAgent.of().id == short_hash("scripted", ScriptedAgent.of().description())
-    assert RandomAgent().id == short_hash("random")
+    checkpoint = tmp_path / "a.pt"
+    checkpoint.write_bytes(b"weights")
+    network = NetworkAgent(str(checkpoint), "ema")
+    before = ScriptedAgent.of().id, RandomAgent().id, network.id
+    monkeypatch.setattr(store_module, "INFERENCE_VERSION", store_module.INFERENCE_VERSION + 1)
+    monkeypatch.setattr(store_module, "GAME_VERSION", store_module.GAME_VERSION + 1)
+    assert (ScriptedAgent.of().id, RandomAgent().id) == before[:2]
+    assert network.id != before[2]
 
 
 @pytest.mark.parametrize("kind", versions.KINDS)

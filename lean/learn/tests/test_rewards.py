@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from lean import game, scripted
-from lean.contract import LEVEL_NAMES
+from lean.contract import LEVEL_NAMES, OBJECTIVE_LEVEL_NAMES, OWN_LEVEL_NAMES
 from lean.learn import LearnConfig, rewards, value_centres, value_knees
 from lean.learn.returns import usage_counts, usage_flags, usage_metrics
 from lean.learn.rewards import (
@@ -217,7 +217,8 @@ def test_the_objective_levels_exist_only_when_on_and_are_zero_in_elimination(obj
     happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
     reward, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM)
     default, _ = reward_step(CONFIG, blank_ledger(1, 4), happened, TEAM)
-    assert reward.shape[-1] == (7 if objective_levels else 5) == len(config.level_names)
+    levels = len(LEVEL_NAMES) - (0 if objective_levels else len(OBJECTIVE_LEVEL_NAMES))
+    assert reward.shape[-1] == levels == len(config.level_names)
     for name in ("objective_progress", "objective"):
         assert (name in config.level_names) == objective_levels
         if objective_levels:
@@ -363,7 +364,8 @@ def test_the_halves_sum_to_the_levels_they_split_on_real_game_ticks(size):
     scripted_config = scripted.ScriptedConfig()
     persona = scripted.personas(scripted_config, envs, slots, generator, "cpu", 0.5)
     ledger = blank_ledger(envs, slots)
-    events_seen = torch.zeros(4)
+    halves = len(OWN_LEVEL_NAMES)  # the damage and kill halves: the levels that lead
+    events_seen = torch.zeros(halves)
     for _ in range(1200):
         uniforms = scripted.draw_uniforms(envs, slots, generator, "cpu")
         action = scripted.act(scripted_config, state, None, persona, uniforms)
@@ -383,7 +385,7 @@ def test_the_halves_sum_to_the_levels_they_split_on_real_game_ticks(size):
         old_total = old_damage + old_kill_death + reward[..., OUTCOME]
         assert torch.allclose(reward.sum(-1), old_total, atol=1e-5)
         assert reward.sum((-1, -2)).abs().max() < 1e-4  # zero-sum over both teams
-        events_seen += (reward[..., :4] != 0).flatten(0, 1).any(0).float()
+        events_seen += (reward[..., :halves] != 0).flatten(0, 1).any(0).float()
         fresh = game.deal(game_config, envs, slots, sizes, generator, "cpu")
         state = game.take_deal(next_state, step_out.done, fresh)
     assert (events_seen > 0).all(), events_seen  # every half paid something

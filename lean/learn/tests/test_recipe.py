@@ -63,9 +63,11 @@ def test_the_rollout_records_the_teachers_full_distribution():
 
 
 def test_the_compact_teacher_gives_the_bc_loss_of_the_whole_joint_record():
-    """The BC cross-entropy from the compact record (float16 factors on own rows) equals the
-    one from the previous record (float16 joint over 42 on every slot, from one scripted call
-    over every ship) within float16 rounding, on a fresh tick of a rollout."""
+    """Guards that the teacher record is the scripted agent's distribution: on a fresh tick of
+    a rollout the joint the compact record gives on the own rows (float16 factors) equals the
+    joint of one scripted call over every ship (scripted.decide on the same rows and next
+    uniforms: the record's former layout, a float16 joint on every slot), and so does the BC
+    cross-entropy against it, within float16 rounding."""
     config, game_config, policy, opponent, state, carry, generator = small(envs=8)
     rollout = collect(config, game_config, policy, opponent, state, carry, 8, generator)
     state, carry = rollout.state, rollout.carry

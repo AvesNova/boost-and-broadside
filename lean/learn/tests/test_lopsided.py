@@ -34,10 +34,13 @@ def lopsided_config(**overrides) -> LearnConfig:
 
 
 def test_the_rungs_keep_the_live_side_within_four_the_game_within_eight_and_the_ratio_capped():
-    rungs = lopsided_rungs(lopsided_config())
-    assert rungs == ((4, 4), *SPLITS)
+    config = lopsided_config()
+    largest, slots = config.team_size_maximum, 2 * config.team_size_maximum
+    rungs = lopsided_rungs(config)
+    assert rungs == ((largest, largest), *SPLITS)
     for live, league in rungs:
-        assert live <= 4 and live + league <= 8 and league / live <= 2.0
+        assert live <= largest and live + league <= slots
+        assert league / live <= config.lopsided_ratio_maximum
     for bad in (
         ((5, 3),),  # the live side above team_size_maximum
         ((3, 6),),  # 9 ships in 8 slots
@@ -67,7 +70,7 @@ def test_the_handicap_a_win_rate_implies():
     rates = torch.tensor([0.3, 0.5, 0.99, 1.0])
     handicap = handicap_from_win_rate(rates, config, 1.0)
     assert handicap[0] == 0.0 and handicap[1] == 0.0
-    expected = 400.0 * math.log10(0.99 / 0.01) / 1100.0
+    expected = 400.0 * math.log10(0.99 / 0.01) / config.lopsided_elo_per_doubling
     assert handicap[2].item() == pytest.approx(expected, rel=1e-5)
     assert 0.8 < handicap[3].item() <= 1.0  # p capped at 0.995
 
@@ -87,17 +90,22 @@ def test_wins_raise_the_handicap_and_losses_lower_it_within_its_range():
     split = torch.zeros(3, dtype=torch.long)
     yes, no = torch.ones(3, dtype=torch.bool), torch.zeros(3, dtype=torch.bool)
 
+    # A game moves the handicap by the step x (its score - the target): a win scores 1, a
+    # draw 1/2, a loss 0.
+    step, target = config.lopsided_step, config.lopsided_target
     league.record(member, finished, yes, no, split)
     after_wins = league.handicap[SCRIPTED].item()
-    assert after_wins == pytest.approx(3 * config.lopsided_step * 0.5)
+    assert after_wins == pytest.approx(3 * step * (1.0 - target))
     assert league.split_games[SCRIPTED].tolist() == [3.0, 0.0, 0.0, 0.0]
     assert league.split_score[SCRIPTED].tolist() == [3.0, 0.0, 0.0, 0.0]
 
-    league.record(member[:1], finished[:1], no[:1], yes[:1], split[:1])  # a draw: no move
-    assert league.handicap[SCRIPTED].item() == pytest.approx(after_wins)
+    # A draw: no move at the default target of a half.
+    league.record(member[:1], finished[:1], no[:1], yes[:1], split[:1])
+    after_draw = league.handicap[SCRIPTED].item()
+    assert after_draw == pytest.approx(after_wins + step * (0.5 - target))
 
     league.record(member[:2], finished[:2], no[:2], no[:2], split[:2])  # two losses
-    assert league.handicap[SCRIPTED].item() == pytest.approx(after_wins - 2 * 0.005 * 0.5)
+    assert league.handicap[SCRIPTED].item() == pytest.approx(after_draw - 2 * step * target)
 
     for _ in range(10):  # losses never take it below 0
         league.record(member, finished, no, no, split)
@@ -131,12 +139,14 @@ def test_the_deal_pool_holds_a_block_per_rung_with_the_live_side_smaller():
     pool = draw_next_episodes(
         config, game_config, policy, opponent, 6, state.exists.shape[1], generator, "cpu"
     )
-    assert pool.blocks == 4 and pool.learner_team.shape[0] == 24
+    rungs = lopsided_rungs(config)
+    assert pool.blocks == len(rungs) and pool.learner_team.shape[0] == 6 * len(rungs)
     live, other = team_counts(pool.state, pool.learner_team)
-    for block, (live_ships, league_ships) in enumerate(lopsided_rungs(config)):
+    for block, (live_ships, league_ships) in enumerate(rungs):
         rows = slice(6 * block, 6 * (block + 1))
         assert (live[rows] == live_ships).all() and (other[rows] == league_ships).all()
-    assert (live <= 4).all() and (live + other <= 8).all()
+    assert (live <= config.team_size_maximum).all()
+    assert (live + other <= 2 * config.team_size_maximum).all()
 
 
 @pytest.mark.parametrize("handicap", [0.0, 1.0])
@@ -190,8 +200,9 @@ def test_a_lopsided_collect_runs_and_records_its_games():
     assert carry.split is not None and (carry.split == 0).all()
     rollout = collect(config, game_config, policy, opponent, state, carry, 3, generator)
     assert rollout.carry.split.shape == carry.member.shape
-    assert rollout.carry.next_episodes.blocks == 4
-    assert rollout.deal_table["position_offset"].shape[0] == 6 + 4 * 6
+    blocks = len(lopsided_rungs(config))
+    assert rollout.carry.next_episodes.blocks == blocks
+    assert rollout.deal_table["position_offset"].shape[0] == 6 + blocks * 6
 
 
 def test_the_default_deals_and_league_are_as_before():
@@ -244,10 +255,10 @@ def test_the_wide_rungs_reach_three_to_one_with_at_least_two_live_ships():
     rungs = lopsided_rungs(config)
     assert rungs == ((4, 4), *WIDE)
     assert min(live for live, _ in rungs) == 2  # no 1-ship rung
-    assert all(live + league <= 8 for live, league in rungs)
+    assert all(live + league <= 2 * config.team_size_maximum for live, league in rungs)
     ratios = [league / live for live, league in rungs]
-    assert ratios == sorted(ratios) and ratios[-1] == 3.0
-    assert League(config).handicap_top == pytest.approx(math.log2(3.0))
+    assert ratios == sorted(ratios) and ratios[-1] == config.lopsided_ratio_maximum
+    assert League(config).handicap_top == pytest.approx(math.log2(ratios[-1]))
     with pytest.raises(ValueError):  # 2v6 is above the default cap of 2
         lopsided_rungs(lopsided_config(lopsided_splits=WIDE))
     with pytest.raises(ValueError):
@@ -286,7 +297,8 @@ def test_the_spread_draw_centres_on_the_handicap_and_clips_at_both_ends():
 
 
 def test_a_spread_games_mean_log_ratio_is_the_handicap():
-    league = League(wide_config())
+    config = wide_config()
+    league = League(config)
     games = 100_000
     league.handicap.fill_(0.8)
     split = league.draw_splits(
@@ -298,7 +310,8 @@ def test_a_spread_games_mean_log_ratio_is_the_handicap():
     log_ratio = league.log_ratios[split]
     assert log_ratio.mean().item() == pytest.approx(0.8, abs=0.01)
     # The rungs' own mixing (about 0.3 doublings apart) adds to sigma's spread.
-    assert 0.25 < log_ratio.std().item() < 0.35
+    spread = config.lopsided_spread
+    assert spread < log_ratio.std().item() < spread + 0.1
     assert set(split.tolist()) == set(range(len(league.rungs)))
     assert league.split_dealt[SCRIPTED].sum().item() == games
 
@@ -325,14 +338,15 @@ def test_the_wide_deal_pool_has_fixed_shapes_and_redeals_near_the_top_rung():
         envs, league=True, lopsided_splits=WIDE, lopsided_ratio_maximum=3.0, **FOUR
     )
     slots = state.exists.shape[1]
-    assert slots == 8
+    assert slots == 2 * config.team_size_maximum
+    blocks = len(lopsided_rungs(config))
     pools = [
         draw_next_episodes(config, game_config, policy, opponent, envs, slots, generator, "cpu")
         for _ in range(2)
     ]
     for pool in pools:  # the same shapes every segment: one compile
-        assert pool.blocks == 6 and pool.learner_team.shape == (6 * envs,)
-        assert pool.state.exists.shape == (6 * envs, slots)
+        assert pool.blocks == blocks and pool.learner_team.shape == (blocks * envs,)
+        assert pool.state.exists.shape == (blocks * envs, slots)
         live, other = team_counts(pool.state, pool.learner_team)
         for block, (live_ships, league_ships) in enumerate(lopsided_rungs(config)):
             rows = slice(envs * block, envs * (block + 1))
@@ -352,10 +366,16 @@ def test_the_wide_deal_pool_has_fixed_shapes_and_redeals_near_the_top_rung():
 
 
 def test_a_checkpoint_without_the_spread_resumes_without_it():
+    """A checkpoint saved before the field resumes at train.CHECKPOINT_LEARN_ABSENT's spread
+    (none), not at today's default; one saved with the field keeps its own."""
+    absent = train.CHECKPOINT_LEARN_ABSENT["lopsided_spread"]
+    config = wide_config()
+    assert config.lopsided_spread == LearnConfig().lopsided_spread != absent
     saved = dataclasses.asdict(lopsided_config())
     del saved["lopsided_spread"]
-    assert train.checkpoint_learn_config(saved).lopsided_spread == 0.0
-    assert train.checkpoint_learn_config(dataclasses.asdict(wide_config())).lopsided_spread == 0.25
+    assert train.checkpoint_learn_config(saved).lopsided_spread == absent
+    kept = train.checkpoint_learn_config(dataclasses.asdict(config)).lopsided_spread
+    assert kept == config.lopsided_spread
 
 
 def test_a_fork_may_add_rungs_on_top_of_its_checkpoints():

@@ -14,9 +14,18 @@ from lean.model import ModelConfig, Packing, Policy, parameter_counts
 from lean.model.agent import split_weights, stepper_weights
 from lean.model.agent import template as agent_template
 from lean.model.feedforward import (
+    EXISTS,
     FIELD_SLOT_FEATURES,
+    GLOBAL_SLOT_FEATURES,
+    GRADIENT,
+    OUTWARD,
     POSITION_SCALE,
+    SAME_TEAM,
+    SCALARS,
     SHIP_SLOT_FEATURES,
+    VELOCITY,
+    ZONE_CENTRES,
+    ZONE_SCALE,
     slot_input_size,
     slot_inputs,
 )
@@ -27,6 +36,20 @@ FFN = {"kind": "ffn", "width": 256, "blocks": 2}
 SIMBA = {"kind": "simba", "width": 296, "blocks": 2}
 KINDS = {"ffn": FFN, "simba": SIMBA}
 DEFAULT_PARAMETERS = 2_248_967
+# The baselines as the paper states them (lean/model/NOTES.md, "Feed-forward baselines";
+# docs/rewrite/paper-experiments.md section D): the ego input's width with the default slot
+# counts, and the parameters of FFN 2 x 256 and SimBa 296 x 2 with five value levels.
+PAPER_EGO_INPUT = 445
+PAPER_FFN_PARAMETERS = 825_031
+PAPER_SIMBA_PARAMETERS = 2_255_351
+# Obs.ship's heading cos and sin: the scalar columns lean.model.feedforward reads neither as
+# frame-free scalars nor as one of its named world-frame pairs.
+HEADING = tuple(
+    column
+    for column in range(contract.SHIP_SCALARS)
+    if column not in {*VELOCITY, *OUTWARD, *GRADIENT, *SCALARS}
+)
+assert len(HEADING) == 2
 
 
 def make(settings, seed=0) -> Policy:
@@ -73,14 +96,15 @@ def transformed(obs: dict, angle: float, shift: tuple[float, float]) -> dict:
     out["field_pos"] = turn(obs["field_pos"]) + shift_tensor
     out["heading"] = obs["heading"] + angle
     ship = obs["ship"].clone()
-    velocity = torch.sign(ship[..., 0:2]) * torch.expm1(ship[..., 0:2].abs())
-    ship[..., 0:2] = contract.symlog(turn(velocity))
-    for start in (13, 15, 19):  # outward direction, heading cos and sin, medium gradient
-        ship[..., start : start + 2] = turn(ship[..., start : start + 2])
+    symlogged = ship[..., list(VELOCITY)]
+    velocity = torch.sign(symlogged) * torch.expm1(symlogged.abs())
+    ship[..., list(VELOCITY)] = contract.symlog(turn(velocity))
+    for pair in (OUTWARD, HEADING, GRADIENT):
+        ship[..., list(pair)] = turn(ship[..., list(pair)])
     out["ship"] = ship
     zone = obs["globals"].clone()
-    for x in (0, 3):  # the zone centres, over 1,000 m
-        zone[..., x : x + 2] = turn(zone[..., x : x + 2]) + shift_tensor / 1000.0
+    for centre in ZONE_CENTRES:  # over ZONE_SCALE
+        zone[..., list(centre)] = turn(zone[..., list(centre)]) + shift_tensor / ZONE_SCALE
     out["globals"] = zone
     return out
 
@@ -97,15 +121,18 @@ def test_the_default_model_is_unchanged():
 
 
 def test_parameter_counts():
-    """Catches a baseline of another size than the paper states: the ego input 445 wide (own,
-    4 enemies, 3 friends, 5 fields, the globals); FFN 2x256 825,031 parameters (heads
-    included); SimBa 296 x 2 within 0.3% of the default model."""
+    """Catches a baseline of another size than the paper states: the ego input (a slot of the
+    ship, of each of the default's enemies and friends and of each of its fields, the
+    globals) PAPER_EGO_INPUT wide; FFN 2x256 PAPER_FFN_PARAMETERS parameters (heads
+    included); SimBa 296 x 2 PAPER_SIMBA_PARAMETERS, within 0.3% of the default model."""
     config = ModelConfig()
-    assert (config.slot_enemies, config.slot_friends, config.slot_fields) == (4, 3, 5)
-    assert slot_input_size(config) == 8 * SHIP_SLOT_FEATURES + 5 * 7 + 10 == 445
-    assert parameter_counts(ModelConfig(**FFN))["total"] == 825_031
+    ships = 1 + config.slot_enemies + config.slot_friends
+    fields = config.slot_fields * FIELD_SLOT_FEATURES
+    assert slot_input_size(config) == ships * SHIP_SLOT_FEATURES + fields + GLOBAL_SLOT_FEATURES
+    assert slot_input_size(config) == PAPER_EGO_INPUT
+    assert parameter_counts(ModelConfig(**FFN))["total"] == PAPER_FFN_PARAMETERS
     simba = parameter_counts(ModelConfig(**SIMBA))["total"]
-    assert simba == 2_255_351
+    assert simba == PAPER_SIMBA_PARAMETERS
     assert abs(simba - DEFAULT_PARAMETERS) / DEFAULT_PARAMETERS < 0.003
 
 
@@ -163,9 +190,9 @@ def test_slots_are_the_nearest_living_ships_then_the_dead_then_zero():
     slots = 8
     obs = make_obs((1, 1), slots, fields=0)
     ship = torch.zeros(1, 1, slots, contract.SHIP_FEATURES)
-    ship[..., 25] = torch.tensor([1, 1, 1, 1, 0, 0, 0, 0.0])  # same team as the viewer
-    ship[..., 27] = 1.0  # exists
-    ship[..., 27][..., 7] = 0.0  # an enemy never seen
+    ship[..., SAME_TEAM] = torch.tensor([1, 1, 1, 1, 0, 0, 0, 0.0])  # as the viewer
+    ship[..., EXISTS] = 1.0
+    ship[..., EXISTS][..., 7] = 0.0  # an enemy never seen
     obs.ship = ship
     obs.heading = torch.zeros(1, 1, slots)
     # Along x: the ego at 0, friends at 300, 100, 200; enemies at 900, 500 (dead), 700, -3000.
@@ -195,7 +222,8 @@ def test_slots_are_the_nearest_living_ships_then_the_dead_then_zero():
     for slot, x in enumerate([100.0, 200.0, 300.0], start=first_friend):
         assert along(slot) == pytest.approx(expected(x), abs=1e-5)
     assert torch.equal(ship_slot(inputs, first_friend + 3), torch.zeros(SHIP_SLOT_FEATURES))
-    fields = inputs[(1 + 6 + 4) * SHIP_SLOT_FEATURES :][: 2 * FIELD_SLOT_FEATURES]
+    ships = 1 + config.slot_enemies + config.slot_friends
+    fields = inputs[ships * SHIP_SLOT_FEATURES :][: config.slot_fields * FIELD_SLOT_FEATURES]
     assert torch.equal(fields, torch.zeros_like(fields))  # no field in this game
 
 
@@ -209,7 +237,7 @@ def test_fields_are_the_nearest_by_edge_and_unused_ones_are_left_out():
     obs.field_mask = torch.tensor([[[True, True, False]]])
     inputs = slot_inputs({name: getattr(obs, name) for name in OBS_FIELDS}, config)[0, 0, 0]
     start = (1 + config.slot_enemies + config.slot_friends) * SHIP_SLOT_FEATURES
-    first, second = inputs[start : start + 7], inputs[start + 7 : start + 14]
+    first, second = inputs[start:][: 2 * FIELD_SLOT_FEATURES].split(FIELD_SLOT_FEATURES)
     assert first[4].item() == pytest.approx(0.5) and first[5].item() == pytest.approx(0.3)
     assert second[4].item() == pytest.approx(0.05) and second[6].item() == 1.0
 
@@ -238,8 +266,8 @@ def test_a_ship_outside_the_slots_does_not_change_the_ego(kind):
         before = policy.sequence(index_obs_dict(obs), policy.initial_carry(1, 32, "cpu"), None)
     pos = obs["pos"][0, 0]
     distance = (pos - pos[0]).norm(dim=-1)
-    team = obs["ship"][0, 0, :, 25] > 0.5
-    shown = obs["ship"][0, 0, :, 27] > 0.5  # in the view (an enemy seen at least once)
+    team = obs["ship"][0, 0, :, SAME_TEAM] > 0.5
+    shown = obs["ship"][0, 0, :, EXISTS] > 0.5  # in the view (an enemy seen at least once)
     enemies = (~team & shown).nonzero().flatten()
     far = enemies[distance[enemies].argmax()]
     near = enemies[distance[enemies].argmin()]
@@ -247,7 +275,7 @@ def test_a_ship_outside_the_slots_does_not_change_the_ego(kind):
     for row, unchanged in ((far, True), (near, False)):
         changed = {name: value.clone() for name, value in obs.items()}
         changed["pos"][0, 0, row] = pos[0] + (pos[row] - pos[0]) * (1.5 if unchanged else 0.5)
-        changed["ship"][0, 0, row, :25] += 0.3
+        changed["ship"][0, 0, row, : contract.SHIP_SCALARS] += 0.3
         changed["pending"][0, 0, row] = 5
         with torch.no_grad():
             after = policy.sequence(

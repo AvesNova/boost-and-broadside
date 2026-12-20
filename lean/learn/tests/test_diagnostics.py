@@ -358,13 +358,14 @@ def test_the_seen_measures_against_the_base_rate():
     label = torch.tensor([1, 0, 1, 1])
     rows = torch.tensor([True, True, True, False])
     out = d.seen_measures(logits, label, rows, torch.tensor(3.0), log_prior)["heads/seen"]
-    assert d.SEEN_NAMES == (
-        "heads/seen/predicted",
-        "heads/seen/realised",
-        "heads/seen/base_rate_nats",
-    )
-    expected = [0.6, 2.0 / 3.0, -(2.0 * math.log(0.6) + math.log(0.4)) / 3.0]
-    assert torch.allclose(out, torch.tensor(expected), atol=1e-6)
+    expected = {
+        "heads/seen/predicted": 0.6,
+        "heads/seen/realised": 2.0 / 3.0,
+        "heads/seen/base_rate_nats": -(2.0 * math.log(0.6) + math.log(0.4)) / 3.0,
+    }
+    assert len(d.SEEN_NAMES) == len(expected)
+    by_name = torch.tensor([expected[name] for name in d.SEEN_NAMES])
+    assert torch.allclose(out, by_name, atol=1e-6)
 
 
 def test_a_single_critic_update_reports_its_one_level():

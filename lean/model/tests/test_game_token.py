@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from lean import contract
 from lean.model import ModelConfig, Policy, parameter_counts
 from lean.model.policy import GAME_TOKEN_MODES
 from lean.model.tests.test_model import index_obs, make_obs, make_policy, step_all
@@ -46,8 +47,15 @@ def test_a_config_pickled_before_the_settings_loads_as_todays_model():
 
 def test_parameter_counts():
     """Catches a mode with weights it should not have (or missing ones): the game projection
-    (12,288 at the default position code) is gone in "none" and replaced by a 256-wide
-    constant in "register"; globals_in_ships widens the ship projection by 10 x 256."""
+    (12,288 parameters at the default position code and width) is gone in "none" and replaced
+    by a constant as wide as a first projection's output (twice the width) in "register";
+    globals_in_ships widens the ship projection's input by the globals' features."""
+    config = ModelConfig()
+    first_width = 2 * config.width  # a first projection's output (Encoder.shared's input)
+    encoder = Policy(ModelConfig(game_token="full")).encoder
+    assert encoder.shared.in_features == first_width
+    game_projection = sum(parameter.numel() for parameter in encoder.game.parameters())
+    assert game_projection > 0
     counts = {
         setting: parameter_counts(ModelConfig(game_token=setting[0], globals_in_ships=setting[1]))[
             "total"
@@ -56,10 +64,11 @@ def test_parameter_counts():
     }
     assert counts[("full", False)] == 2_248_967
     assert counts[("cross", False)] == 2_248_967
-    assert counts[("none", False)] == 2_248_967 - 12_288
-    assert counts[("register", False)] == 2_248_967 - 12_288 + 256
+    assert counts[("none", False)] == 2_248_967 - game_projection
+    assert counts[("register", False)] == 2_248_967 - game_projection + first_width
     for mode in GAME_TOKEN_MODES:
-        assert counts[(mode, True)] == counts[(mode, False)] + 10 * 256
+        widened = contract.GLOBAL_FEATURES * first_width
+        assert counts[(mode, True)] == counts[(mode, False)] + widened
 
 
 def test_an_unknown_mode_is_refused():

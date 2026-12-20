@@ -109,7 +109,8 @@ def test_sandbox_socket_advances_a_world():
 
 
 def test_session_applies_controls():
-    """session.run in-process: a held full left stick for some ticks turns the player."""
+    """session.run in-process: a held full left stick for some ticks turns the player, and
+    the process-global card the session flew its row on is the one from before again."""
 
     class Pipe:
         def __init__(self):
@@ -125,6 +126,7 @@ def test_session_applies_controls():
             return self.queue.pop(0)
 
     pipe = Pipe()
+    saved = card.CARD
     session.run(
         pipe,
         tuning.row_of("p51d"),
@@ -136,14 +138,14 @@ def test_session_applies_controls():
     frames = [m for m in pipe.sent if m["type"] == "frame"]
     assert len(frames) == 30
     assert abs(frames[-1]["ships"][0]["heading"] - math.pi / 2) > 0.05  # left of its start heading
-    assert card.CARD is not None
+    assert card.CARD is saved
 
 
 @pytest.mark.slow
 def test_the_sandbox_changes_the_hit_model_live():
-    """{"hit_model": {...}} reaches the running World (no restart): the answer carries the
-    sliders (core.HIT_MODEL) with the new value, the preset list is card.DEFLECTOR_PRESETS, and
-    the World's next tick flies it; a reset keeps it."""
+    """{"hit_model": {...}} reaches the running sandbox (no restart): the setup message carries
+    the sliders (core.HIT_MODEL) and the preset list card.DEFLECTOR_PRESETS, and the answer to
+    a change carries the sliders with the new values."""
     client = TestClient(app)
     with client.websocket_connect("/api/sandbox") as socket:
         socket.send_json({"preset": "p51d", "time_scale": 2.0, "opponent": True})

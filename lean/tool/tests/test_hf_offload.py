@@ -5,6 +5,8 @@ import os
 import sqlite3
 import time
 
+import pytest
+
 from lean.tool import hf_offload
 
 
@@ -22,12 +24,29 @@ def actions(entries):
     return {entry.remote: ("keep" if entry.keep else "offload") for entry in entries}
 
 
-def test_resume_checkpoint_matches_lean_train():
-    names = ["bc_000000000020.pt", "rl_000000000010.pt", "rl_000000000030.pt", "bc.pt"]
-    assert hf_offload.resume_checkpoint(names) == "rl_000000000030.pt"
-    assert hf_offload.resume_checkpoint(["bc_000000000010.pt", "bc_000000000020.pt"]) == (
-        "bc_000000000020.pt"
+def test_resume_checkpoint_matches_lean_train(tmp_path):
+    """The name resume_checkpoint picks from a checkpoints folder's names is the file
+    lean.train.latest_checkpoint resumes a run with those files from (RL after BC, then by
+    steps; only `.pt` files); neither finds one in a folder without any."""
+    from lean import train
+
+    cases = (
+        (
+            ["bc_000000000020.pt", "rl_000000000010.pt", "rl_000000000030.pt", "bc.pt"],
+            "rl_000000000030.pt",
+        ),
+        (["bc_000000000010.pt", "bc_000000000020.pt", "run.log"], "bc_000000000020.pt"),
     )
+    for index, (names, latest) in enumerate(cases):
+        run = tmp_path / f"run{index}"
+        for name in names:
+            make(run / train.CHECKPOINTS / name)
+        assert hf_offload.resume_checkpoint(names) == train.latest_checkpoint(run).name == latest
+    empty = tmp_path / "empty"
+    make(empty / train.CHECKPOINTS / "run.log")
+    assert hf_offload.resume_checkpoint(["run.log"]) is None
+    with pytest.raises(FileNotFoundError):
+        train.latest_checkpoint(empty)
 
 
 def test_plan_keeps_pool_named_latest_final_snapshots_and_small(tmp_path):

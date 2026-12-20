@@ -8,13 +8,17 @@ import pytest
 import torch
 
 from lean import game
+from lean.game import card
 from lean.game.core import ZONE_SCALE, field_slots
+from lean.game.tests.values import game_value
 from lean.model import ModelConfig, Policy
 from lean.model.state_critic import (
     ALIVE,
     CLOCK,
     ENEMY,
     FIELD_INPUTS,
+    GLOBAL_INPUTS,
+    OWN_INPUTS,
     SHIP_INPUTS,
     STATE_COLUMNS,
     StateCritic,
@@ -136,17 +140,30 @@ def make_critic(width: int = 32, outputs: int = 12, **keywords) -> StateCritic:
 
 
 def test_the_layout_and_its_widths():
-    """The input's width at 4v4 and 16v16 with the default game's 13 field slots, and the
-    network's shape."""
-    assert field_slots(game.GameConfig()) == ModelConfig().state_critic_fields == 13
-    assert sum(ego_layout(4, 13).values()) == 15 + 3 * 12 + 4 * 12 + 13 * 8 + 3 == 206
-    assert sum(ego_layout(16, 13).values()) == 15 + 15 * 12 + 16 * 12 + 13 * 8 + 3 == 494
-    critic = StateCritic(256, 63, 4, 13, trunk_width=128)
-    assert critic.hidden[0].linear.in_features == 206 + 128
+    """The input's width at 4v4 and 16v16 with the default game's field slots (the ship's own
+    inputs, a row of each other ship and of each field slot, the globals), the same width
+    ego_inputs builds, and the network's shape; the default scales are the game's gun range
+    and top level speed, the largest among the default lineup's types."""
+    config = game.GameConfig()
+    fields = field_slots(config)
+    assert ModelConfig().state_critic_fields == fields
+    for team_size in (4, 16):
+        others = 2 * team_size - 1
+        width = OWN_INPUTS + others * SHIP_INPUTS + fields * FIELD_INPUTS + GLOBAL_INPUTS
+        assert sum(ego_layout(team_size, fields).values()) == width
+    team_size, trunk_width = 4, 128
+    critic = StateCritic(256, ModelConfig().value_bins, team_size, fields, trunk_width=trunk_width)
+    obs = make_obs((1,), 2 * team_size, fields=fields)
+    record = make_state_record((1,), 2 * team_size)
+    built = critic.ego_inputs(record, obs.globals, obs.field, obs.field_pos, obs.field_mask)
+    assert built.shape[-1] == critic.inputs == sum(ego_layout(team_size, fields).values())
+    assert critic.hidden[0].linear.in_features == critic.inputs + trunk_width
     assert len(critic.hidden) == 3
     gun_range, speed_scale = lineup_scales()
     assert critic.gun_range == gun_range and critic.speed_scale == speed_scale
-    assert 500.0 < gun_range < 1000.0 and 200.0 < speed_scale < 500.0
+    types = [card.TYPE_NAMES.index(name) for name in config.lineup]
+    assert gun_range == pytest.approx(max(game_value("gun_range", config, t) for t in types))
+    assert speed_scale == pytest.approx(max(game_value("cruise_speed", config, t) for t in types))
     with pytest.raises(ValueError, match="at most"):
         obs = make_obs((1,), 10)
         critic(make_state_record((1,), 10), obs.globals, obs.field, obs.field_pos, obs.field_mask)
@@ -399,8 +416,12 @@ def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
 
     torch.manual_seed(0)
     config = ModelConfig()
+    centres = buffered_centres(-8.0, 8.0)
     critic = StateCritic(
-        config.state_critic_width, 63, config.state_critic_team_size, config.state_critic_fields
+        config.state_critic_width,
+        centres.shape[-1],
+        config.state_critic_team_size,
+        config.state_critic_fields,
     )
     seats, slots = 256, 8
     record = make_state_record((seats,), slots, seed=1)
@@ -410,7 +431,6 @@ def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
     zone = obs.globals[..., None, 0:2] * ZONE_SCALE
     target = difference.float() + (record[..., :2] - zone).norm(dim=-1) / 1000.0
     rows = alive & ~enemy
-    centres = buffered_centres(-8.0, 8.0)
     goal = hl_gauss_targets(target, centres)
     optimiser = torch.optim.Adam(critic.parameters(), lr=LearnConfig().learning_rate)
     for _ in range(60):

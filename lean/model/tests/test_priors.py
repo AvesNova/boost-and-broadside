@@ -50,4 +50,4 @@ def test_a_prior_is_a_floored_log_distribution_and_needs_its_own_support():
     assert len(records()["geometry/damage"]["marginal"]) == column.bins
     name = "geometry/damage"
     assert log_prior(name, column.bins, column.low, column.high + 1.0, column.knee) is None
-    assert log_prior(name, 63, column.low, column.high, column.knee) is None
+    assert log_prior(name, column.bins + 2, column.low, column.high, column.knee) is None

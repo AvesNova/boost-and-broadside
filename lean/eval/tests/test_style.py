@@ -265,9 +265,9 @@ def test_a_hit_on_the_nose_armour_is_no_hit():
 
 def test_the_rear_cone_edge_is_the_named_angle():
     """The target (nose +x, at the origin) with the shooter on its line of sight 10 degrees
-    either side of the 120 degree edge: a tail hit beyond it, not inside."""
+    either side of the edge (style.TAIL_CHASE_ANGLE from the nose): a tail hit beyond it, not
+    inside."""
     edge = math.degrees(style.TAIL_CHASE_ANGLE)
-    assert edge == pytest.approx(120.0)
     for degrees, tail in ((edge - 10.0, 0.0), (edge + 10.0, 1.0), (-(edge + 10.0), 1.0)):
         angle = math.radians(degrees)
         state = placed(
