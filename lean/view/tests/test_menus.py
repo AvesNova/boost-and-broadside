@@ -7,7 +7,14 @@ import pytest
 
 from lean.game import card, core
 from lean.view.maps import DEFAULT, PLACES, Map, Maps
-from lean.view.match import MAP_SETTINGS, SCRIPTED, SPAWN_RULES, MatchSettings
+from lean.view.match import (
+    MAP_SETTINGS,
+    OWN_TEMPERATURE,
+    SCRIPTED,
+    SPAWN_RULES,
+    TEMPERATURE_RANGE,
+    MatchSettings,
+)
 
 pytest.importorskip("imgui_bundle")
 
@@ -129,6 +136,30 @@ def test_the_drafts_match_is_its_form_its_seed_and_its_agents(tmp_path):
     game = {name: draft.form.values[name] for name in ("field_count", "fog", "spawn")}
     game["lineup"] = (card.TYPE_NAMES[0], card.TYPE_NAMES[-1])
     assert draft.settings() == MatchSettings((2, 3), 11, (SCRIPTED, NETWORK), game)
+
+
+def test_the_drafts_temperatures_are_the_matchs_and_stay_over_a_map_and_the_maps_page(tmp_path):
+    """A network side's sampling temperature is the draft's to edit; choosing a map, the Maps
+    page's Play and the map form's match keep the temperatures they are given."""
+    cold = 0.5 * (TEMPERATURE_RANGE[0] + OWN_TEMPERATURE)
+    played = MatchSettings(seed=3, agents=(SCRIPTED, NETWORK), temperatures=(OWN_TEMPERATURE, cold))
+    shell = session(tmp_path, played)
+    draft = menus.Draft.of(played, shell.maps)
+    assert draft.temperatures == list(played.temperatures) and draft.settings() == played
+    draft.choose_map(a_map().name, shell.maps)
+    assert draft.settings().temperatures == played.temperatures
+    draft.temperatures[1] = TEMPERATURE_RANGE[1]
+    assert draft.settings().temperatures == (OWN_TEMPERATURE, TEMPERATURE_RANGE[1])
+    draft.temperatures[1] = TEMPERATURE_RANGE[1] + 1.0  # no description takes it
+    with pytest.raises(ValueError, match="temperature"):
+        draft.settings()
+    editor = MapEditor(shell)
+    editor.open()
+    editor.play()
+    assert shell.started == [played]
+    form = MapForm.of(a_map())
+    assert form.match(7, played.agents, played.temperatures).temperatures == played.temperatures
+    assert form.match(7, played.agents).temperatures == MatchSettings().temperatures
 
 
 def test_the_agent_dropdown_keeps_a_typed_network_spec():

@@ -51,11 +51,11 @@ class MapPanel:
         return self.form
 
     def apply(self, session) -> None:
-        """Make the form the session's settings for the next match (the seed and the agents
-        stay); a form no match takes is refused with `message`."""
+        """Make the form the session's settings for the next match (the seed, the agents and
+        their temperatures stay); a form no match takes is refused with `message`."""
         current = session.settings
         try:
-            session.settings = self.form.match(current.seed, current.agents)
+            session.settings = self.form.match(current.seed, current.agents, current.temperatures)
         except ValueError as error:
             self.message = str(error)
             return

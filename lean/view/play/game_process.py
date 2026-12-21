@@ -1,13 +1,13 @@
 """The game process of the live window: the match, played ahead of the screen, that can go
-back to any tick it has played and play on from there with other agents, another ship card
-or a flown ship.
+back to any tick it has played and play on from there with other agents, other sampling
+temperatures, another ship card or a flown ship.
 
 `Game` is the match with its history. It keeps a `lean.view.match.Moment` of the ticks it has
 played (the game state, the generator's state, each network side's carry and offset, the
 description as of the tick and the flown ship) and the action the pilot gave on each flown
 tick. `branch(tick, settings, pilot)` goes back to `tick`, plays on from there as the
-description `settings` (its agents and its card may differ from the match's:
-`lean.view.match.BRANCHED`) with this pilot, and drops everything after the tick; a branch
+description `settings` (its agents, their temperatures and its card may differ from the
+match's: `lean.view.match.BRANCHED`) with this pilot, and drops everything after the tick; a branch
 that changes nothing plays the same ticks again, which is the test that a moment holds all
 the match consumes.
 
@@ -24,17 +24,19 @@ holds on the tick meanwhile. A branch's own tick always keeps its moment, since 
 or the card change there: those moments are counted in the budget but never thinned, so many
 branches of a large match can hold more than the budget.
 
-`produce` is the process: it deals the match and sends ("deal", (frame, index grid)), then
-plays ahead and sends ("ticks", frames) in batches of BATCH and ("end", None) at the match's
-end, and then waits for commands. It takes the window's commands between ticks:
+`produce` is the process: it deals the match and sends ("deal", (frame, index grid,
+warnings)), then plays ahead and sends ("ticks", frames) in batches of BATCH and ("end", None)
+at the match's end, and then waits for commands. It takes the window's commands between ticks:
 
     ("branch", tick, settings, pilot) go back to `tick` and play on as this description (a
-                                      MatchSettings: the match's with other agents, another
-                                      card, or neither) with this flown ship (None: none).
-                                      Answer: ("branched", (tick, settings, pilot)), then the
-                                      new ticks; or ("refused", (tick, text)) when an agent
-                                      does not load, the description differs in more than
-                                      its agents and its card, the game cannot fly the card,
+                                      MatchSettings: the match's with other agents, other
+                                      temperatures, another card, or none of them) with
+                                      this flown ship (None: none).
+                                      Answer: ("branched", (tick, settings, pilot,
+                                      warnings)), then the new ticks; or ("refused", (tick,
+                                      text)) when an agent does not load, the description
+                                      differs in more than
+                                      lean.view.match.BRANCHED, the game cannot fly the card,
                                       or the tick or the ship is not the match's, with
                                       nothing changed.
     ("input", tick, row)              the pilot's action [stick, power, fire] for the tick
@@ -42,6 +44,9 @@ end, and then waits for commands. It takes the window's commands between ticks:
                                       play ahead: it plays one tick per input and sends it at
                                       once. An input for another tick than the last played (one
                                       sent before a branch) is dropped.
+
+`warnings` is `Game.warnings`: per team, what differs between the game its network was
+trained on and the match as it plays from there (none for most sides); the window shows them.
 
 An error outside a branch is sent as ("failed", text) and ends the process.
 """
@@ -110,6 +115,12 @@ class Game:
         """Each team's agent spec, as of the last tick played."""
         return self.match.settings.agents
 
+    @property
+    def warnings(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Per team, how the match as of the last tick played differs from the game its
+        network was trained on (`Match.warnings`)."""
+        return self.match.warnings()
+
     def close(self) -> None:
         """Let go of the process's ship card (`Match.close`); the game plays no more."""
         self.match.close()
@@ -159,7 +170,7 @@ class Game:
         `tick` keeps its carry and a card that is the one in place at `tick` stays, so a
         branch that changes nothing plays the same match again. Fails, with nothing changed
         (`Refused`), when the tick was not played, the ship is not the match's, an agent does
-        not load, the description differs in more than its agents and its card, or the game
+        not load, the description differs in more than `lean.view.match.BRANCHED`, or the game
         cannot fly the card."""
         match = self.match
         if not 0 <= tick <= match.tick:
@@ -207,7 +218,7 @@ def produce(settings: MatchSettings, threads: int, out, commands, pilot: int | N
     torch.set_num_threads(threads)
     try:
         game = Game(settings, pilot)
-        out.put(("deal", (game.first, game.index)))
+        out.put(("deal", (game.first, game.index, game.warnings)))
         batch: list[Frame] = []
         ended = False  # this branch's "end" is sent
 
@@ -238,7 +249,7 @@ def produce(settings: MatchSettings, threads: int, out, commands, pilot: int | N
                     out.put(("refused", (tick, str(error))))
                     continue
                 batch, ended = [], False  # the frames not sent yet were all after `tick`
-                out.put(("branched", (tick, game.settings, game.pilot)))
+                out.put(("branched", (tick, game.settings, game.pilot, game.warnings)))
             elif command[0] == "input":
                 _, tick, row = command
                 if game.pilot is not None and tick == game.tick and not game.done:

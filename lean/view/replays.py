@@ -26,7 +26,8 @@ The file is `NAME.npz` (`np.savez_compressed`, read without pickle), written bes
 Reading: a frame field the file lacks takes its dataclass default, and a field without one
 is refused by name; an array no field takes is ignored; a file of a newer format is refused.
 A file of an older format reads: what its settings lack takes the description's default
-(`match.LATER_ENTRIES`: a replay saved before the ship card plays the game's own).
+(`match.LATER_ENTRIES`: a replay saved before the ship card plays the game's own, one saved
+before the sampling temperatures holds the policies' own).
 The fields' index grid is not saved: `lean.view.index_map.build` makes it again from the
 first frame's fields.
 
@@ -55,7 +56,9 @@ from lean.eval import versions
 from .match import MatchSettings, settings_from_json, settings_to_json, side_name
 from .snapshot import Snapshot
 
-FORMAT = 2  # 2: the settings hold the match's ship card (a format 1 file plays the game's own)
+# 2: the settings hold the match's ship card (a format 1 file plays the game's own).
+# 3: and each team's sampling temperature (an older file holds the policy's own).
+FORMAT = 3
 DIRECTORY = pathlib.Path(platformdirs.user_data_dir("boost-and-broadside")) / "replays"
 SUFFIX = ".npz"
 PARTIAL = ".partial"  # a file being written: NAME.npz.partial

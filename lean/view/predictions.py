@@ -7,11 +7,13 @@ A network side's tick is one full pass of its policy (`network_decision`:
 carry (lean.model.agent.network_step's, bit for bit on the CPU: lean/view/tests hold it) and
 the auxiliary heads with them. The joint action is sampled from the logits as network_step
 samples it, so the match is the one the evaluation runner would play, with or without anyone
-watching the predictions.
+watching the predictions. A side may sample at a temperature (`sampled_joint`; 1, the
+policy's own distribution, is that same draw); the logits a step returns and the frame's
+`Heads` are the network's own at any temperature.
 
 Decoding (`heads`) uses the model's own supports: the next-state bins
 (`Policy.next_state_centres`), the damage head's table (`Policy.support`) and, for the
-critic, the checkpoint's value range (`checkpoint_value_support`:
+critic, the checkpoint's value range (`learned_value_support`:
 lean.train.checkpoint_learn_config of the checkpoint's `learn_config`, then
 lean.learn.returns.value_support). The next-state head's
 target is a change against dead reckoning in the ship's frame
@@ -52,21 +54,26 @@ from lean.scripted.opponent import dead_reckon
 from .snapshot import Actions, Critic, Heads, Hidden, NextState, Predictions, Side, numpy
 
 
-def checkpoint_value_support(checkpoint: str, config) -> ValueSupport | None:
-    """The critic's support of a checkpoint's policy (its model config `config`): the value
-    range of the checkpoint's learn config, by the trainer's own reading of it
-    (lean.train.checkpoint_learn_config), on the model's bins. None when the learn config
-    does not rebuild (a field this tree's LearnConfig no longer has) or its levels are not
-    the model's: the values then have no known units and are not shown."""
+def learned_value_support(learn_config: dict, config) -> ValueSupport | None:
+    """The critic's support of a policy (its model config `config`) trained under a
+    checkpoint's `learn_config`: the learn config's value range, by the trainer's own reading
+    of it (lean.train.checkpoint_learn_config), on the model's bins. None when the learn
+    config does not rebuild (a field this tree's LearnConfig no longer has) or its levels are
+    not the model's: the values then have no known units and are not shown."""
     from lean.train import checkpoint_learn_config  # the trainer's module, only when asked
 
     try:
-        learned = checkpoint_learn_config(load_checkpoint(checkpoint, "cpu")["learn_config"])
+        learned = checkpoint_learn_config(learn_config)
     except TypeError:
         return None
     if tuple(learned.level_names) != tuple(config.value_level_names):
         return None
     return value_support(learned, config.value_bins, "cpu")
+
+
+def checkpoint_value_support(checkpoint: str, config) -> ValueSupport | None:
+    """`learned_value_support` of a checkpoint file's learn config."""
+    return learned_value_support(load_checkpoint(checkpoint, "cpu")["learn_config"], config)
 
 
 def critic_inputs(config, state: State, team: int, field_slots: int) -> tuple[Tensor | None, bool]:
@@ -92,6 +99,25 @@ def critic_inputs(config, state: State, team: int, field_slots: int) -> tuple[Te
     return state_critic_record(state, seat, seat_team), True
 
 
+OWN_TEMPERATURE = 1.0  # sampling the policy's own distribution
+GREEDY_TEMPERATURE = 0.0  # the most likely action, no sampling
+
+
+def sampled_joint(logits: Tensor, temperature: float, generator) -> Tensor:
+    """One joint action per row of categorical logits (..., JOINT) at a sampling temperature:
+    lean.model.agent.sample_joint of the logits over the temperature. At OWN_TEMPERATURE the
+    logits go in untouched, so the sample is the model's own draw bit for bit; at
+    GREEDY_TEMPERATURE the most likely action. `generator` gives the same draws at every
+    temperature (at GREEDY_TEMPERATURE they are made and not used), so what the match draws
+    after the sample does not depend on it."""
+    if temperature == OWN_TEMPERATURE:
+        return sample_joint(logits, generator)
+    if temperature == GREEDY_TEMPERATURE:
+        sample_joint(logits, generator)
+        return logits.argmax(-1)
+    return sample_joint(logits / temperature, generator)
+
+
 def full_step(
     policy,
     bf16: bool,
@@ -101,13 +127,15 @@ def full_step(
     generator,
     privileged: Tensor | None = None,
     acting_only: bool = False,
+    temperature: float = OWN_TEMPERATURE,
 ) -> tuple[AgentStep, Sequence]:
     """One tick of `policy` on `view` (rows E) with every head: the AgentStep
     lean.model.agent.network_step returns for the same weights (the joint action sampled
     from the logits the same way, the carry in the old carry's dtype) and the pass's Sequence
     (each output with a leading tick axis of 1). privileged: the critic's record (E, N,
     columns) when it reads one; acting_only: the value logits are not read (a critic whose
-    inputs cannot be given)."""
+    inputs cannot be given); temperature: the joint action is sampled at it (`sampled_joint`),
+    the step's logits staying the network's own."""
     one_tick = type(view)(
         **{field.name: getattr(view, field.name)[None] for field in dataclasses.fields(view)}
     )
@@ -123,7 +151,7 @@ def full_step(
         )
     logits = outputs.logits[0].float()
     step = AgentStep(
-        sample_joint(logits, generator),
+        sampled_joint(logits, temperature, generator),
         logits,
         outputs.value_logits[0],
         outputs.carry.to(carry.dtype),
@@ -248,15 +276,27 @@ class Decision(NamedTuple):
     heads: Heads
 
 
-def network_decision(side, view, state: State, team: int, generator) -> Decision:
+def network_decision(
+    side, view, state: State, team: int, generator, temperature: float = OWN_TEMPERATURE
+) -> Decision:
     """One tick of a network side (`lean.view.match.NetworkSide`: its policy, precision,
     carry, offset and value support) on `view`, `team`'s view of `state`: the full pass with
     the critic's record when the true state gives it, the joint action sampled from
-    `generator`. The side's carry is not changed here."""
+    `generator` at `temperature`. The heads are the network's own, whatever the temperature
+    (the Policy readout shows the distribution before it). The side's carry is not changed
+    here."""
     policy = side.policy
     privileged, valued = critic_inputs(policy.config, state, team, view.field.shape[-2])
     step, outputs = full_step(
-        policy, side.bf16, view, side.carry, side.offset, generator, privileged, not valued
+        policy,
+        side.bf16,
+        view,
+        side.carry,
+        side.offset,
+        generator,
+        privileged,
+        not valued,
+        temperature,
     )
     return Decision(step, heads(policy, side.support, view, state, outputs, valued))
 

@@ -1,5 +1,5 @@
-"""The running view imports nothing of the old game (src/bnb), nor the play shell files that
-are kept only as the reference to port from (lean/view/NOTES.md)."""
+"""The running view imports nothing of the old game (src/bnb), nor the play shell file that
+is kept only as the reference to port from (lean/view/NOTES.md)."""
 
 import json
 import os
@@ -10,11 +10,14 @@ import sys
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 OLD_GAME = "bnb"
 # What runs: the two entry points, the session, the window, its pages and its panels (the
-# Ships panel with the solver process's module and the saved designs' store).
+# Ships panel with the solver process's module and the saved designs' store), the local runs'
+# listing and the comparison of a network's training game with the match.
 RUNNING = (
     "lean.view.live",
     "lean.view.video",
     "lean.view.replays",
+    "lean.view.runs",
+    "lean.view.trained",
     "lean.view.play.app",
     "lean.view.play.loop",
     "lean.view.play.game_process",
@@ -39,12 +42,8 @@ RUNNING = (
     "lean.view.play.interface.map_form",
     "lean.view.play.interface.replay_list",
 )
-# The play shell's files of the features not ported yet: they import the old game.
-REFERENCE = (
-    "lean.view.play.sides",
-    "lean.view.play.benchmark",
-    "lean.view.play.maps",
-)
+# The play shell's file of the feature not ported yet, kept as the reference to port from.
+REFERENCE = ("lean.view.play.benchmark",)
 LOADED = """
 import importlib, json, sys
 for name in json.loads(sys.argv[1]):
@@ -55,7 +54,7 @@ print(json.dumps(sorted(sys.modules)))
 
 def test_the_running_view_imports_no_old_game_and_no_reference_file():
     """In a fresh interpreter with only the repository's root on the path (not src), importing
-    everything that runs loads no `bnb` module and none of the reference files."""
+    everything that runs loads no `bnb` module and no reference file."""
     environment = {**os.environ, "PYTHONPATH": str(REPOSITORY)}
     result = subprocess.run(
         [sys.executable, "-c", LOADED, json.dumps(RUNNING)],

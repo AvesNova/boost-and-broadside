@@ -13,7 +13,13 @@ import pytest
 import torch
 
 from lean.view.maps import DEFAULT, Map, Maps
-from lean.view.match import MAP_SETTINGS, SCRIPTED, MatchSettings
+from lean.view.match import (
+    MAP_SETTINGS,
+    OWN_TEMPERATURE,
+    SCRIPTED,
+    TEMPERATURE_RANGE,
+    MatchSettings,
+)
 from lean.view.play import flight
 
 WIDTH, HEIGHT = 1280, 900
@@ -38,6 +44,24 @@ class Shell:
             self.session.update(self.app.FRAME_SECONDS)
             self.session.draw(self.target)
         return self.app.read_pixels(self.target)
+
+    def click(self, control: str | None, across: float = 0.5) -> None:
+        """Press and release the left button on a control of the last frame, by name, at
+        `across` of its width from its left edge (None: in the middle of the screen, on the
+        battlefield)."""
+        from imgui_bundle import imgui
+
+        io = imgui.get_io()
+        if control is None:
+            io.add_mouse_pos_event(0.5 * WIDTH, 0.5 * HEIGHT)
+        else:
+            rect = self.session.interface.controls.rect(control)
+            io.add_mouse_pos_event(rect.x + across * rect.width, rect.y + 0.5 * rect.height)
+        self.draw()
+        io.add_mouse_button_event(0, True)
+        self.draw()
+        io.add_mouse_button_event(0, False)
+        self.draw(2)
 
     def controls(self, prefix: str) -> set[str]:
         """The names under `prefix/` of the controls the last frame drew."""
@@ -75,15 +99,16 @@ def answered(loop, last: int = 0) -> None:
         loop.receive(block=True)
 
 
-def fresh_checkpoint(directory) -> str:
-    """The `net:` spec of a fresh untrained network's checkpoint in `directory`."""
+def fresh_checkpoint(directory, name: str = "net", **extra) -> str:
+    """The `net:` spec of a fresh untrained network's checkpoint `name` in `directory`,
+    holding `extra` beside what every checkpoint holds (a run's plan)."""
     from lean import model
     from lean.learn import LearnConfig, WeightAverages, save_checkpoint
 
     torch.manual_seed(0)
     policy = model.Policy(model.ModelConfig())
-    path = directory / "net.pt"
-    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
+    path = directory / f"{name}.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig(), **extra)
     return f"net:{path}:ema"
 
 
@@ -329,3 +354,142 @@ def test_a_side_changed_in_the_fleets_card_plays_from_the_tick_on_screen(shell, 
     answered(session.loop)
     shell.draw()
     assert session.settings == settings == session.loop.settings
+
+
+def test_a_network_sides_temperature_slider_plays_from_the_tick_on_screen(shell, tmp_path):
+    """The fleets card shows the slider under a network's agent and not under a scripted
+    one. A click on it branches the match at the tick on screen to the temperature clicked;
+    the session's settings follow, so a restart plays it; the menu's New match page has the
+    same slider on its draft."""
+    from lean.view.play.interface import agents
+
+    session = shell.session
+    spec = fresh_checkpoint(tmp_path)
+    settings = MatchSettings((2, 2), 3, (spec, SCRIPTED), {"field_count": 0})
+    assert session.new_match(settings)
+    loop, tick = session.loop, 5
+    answered(loop, 4 * tick)
+    session.seek(tick)
+    session.loop.paused = True
+    shell.draw(2)
+    slider = "fleet/team0/agent/temperature"
+    current = session.interface.controls.current
+    assert slider in current and "fleet/team1/agent/temperature" not in current
+    before = list(loop.frames[: tick + 1])
+    shell.click(slider, across=0.25)
+    answered(loop, 2 * tick)
+    shell.draw()
+    low, _ = TEMPERATURE_RANGE
+    cold, other = loop.settings.temperatures
+    assert low < cold < OWN_TEMPERATURE == other
+    written = (agents.TEMPERATURE_FORMAT % cold).split()[-1]
+    assert cold == float(written)  # rounded to what the slider writes, so 1.00 is exactly 1
+    assert loop.settings == dataclasses.replace(settings, temperatures=(cold, other))
+    assert session.settings == loop.settings and loop.position == tick
+    assert all(old is new for old, new in zip(before, loop.frames))
+    assert session.interface.dragged_temperatures == [None, None]
+    assert not session.set_temperature(0, low - 1.0) and session.notice and loop.awaiting == 0
+    assert session.set_temperature(1, low) and loop.awaiting == 0  # a scripted side has none
+    assert session.restart() and session.loop.settings.temperatures == (cold, other)
+    session.interface.menu.show("new match")
+    shell.draw(2)
+    sliders = {name for name in shell.controls("new match") if name.startswith("agent")}
+    current = session.interface.controls.current
+    assert sliders == {"agent0", "agent1"} and "new match/agent0/temperature" in current
+    assert "new match/agent1/temperature" not in current
+    assert session.interface.menu.draft.temperatures == [cold, other]
+    session.interface.close_menu()
+
+
+def test_a_run_picked_from_the_runs_dropdown_plays_its_latest_checkpoint(shell, tmp_path):
+    """The fleets card's runs dropdown, beside a network's spec box, lists the runs directory
+    when it opens (none: it says so and nothing fails); a run clicked there plays its latest
+    checkpoint from the tick on screen. The New match page has the same dropdown."""
+    import shutil
+
+    from lean import train
+    from lean.view import runs
+
+    session = shell.session
+    spec = fresh_checkpoint(tmp_path)
+    settings = MatchSettings((2, 2), 3, (spec, SCRIPTED), {"field_count": 0})
+    assert session.new_match(settings)
+    loop = session.loop
+    answered(loop, 10)
+    loop.paused = True
+    local = session.interface.runs
+    assert local.directory == runs.DIRECTORY  # no --runs: the data directory's
+    local.directory = tmp_path / "runs"
+    shell.draw(2)
+    dropdown = "fleet/team0/agent/runs"
+    current = session.interface.controls.current
+    assert dropdown in current and "fleet/team1/agent/runs" not in current
+    shell.click(dropdown)  # no such directory: an empty list
+    assert local.listed == [] and not shell.controls(dropdown) and loop.awaiting == 0
+    shell.click(None)  # elsewhere: the dropdown closes
+    saved = local.directory / "first-run" / train.CHECKPOINTS / "rl_1.pt"
+    saved.parent.mkdir(parents=True)
+    shutil.copy(spec.removeprefix("net:").rsplit(":", 1)[0], saved)
+    shell.click(dropdown)  # listed again as it opens
+    (run,) = local.listed
+    assert run.checkpoint == train.latest_checkpoint(saved.parents[1])
+    assert shell.controls(dropdown) == {run.name}
+    shell.click(f"{dropdown}/{run.name}")
+    answered(loop, 10)
+    shell.draw()
+    assert loop.settings == dataclasses.replace(settings, agents=(run.spec, SCRIPTED))
+    assert session.settings == loop.settings and not shell.controls(dropdown)
+    session.interface.menu.show("new match")
+    shell.draw(2)
+    assert "new match/agent0/runs" in session.interface.controls.current
+    assert "new match/agent1/runs" not in session.interface.controls.current
+    shell.click("new match/agent0/runs")
+    shell.click(f"new match/agent0/runs/{run.name}")
+    assert session.interface.menu.draft.agents == [run.spec, SCRIPTED]
+    session.interface.close_menu()
+    local.directory = runs.DIRECTORY
+    session.select(None)
+
+
+def test_a_side_seated_from_a_checkpoint_trained_on_another_game_shows_the_warning(shell, tmp_path):
+    """Seated at the deal or during the match, a network whose checkpoint records another
+    game plays, with a notice and a mark before its agent on the fleets card; one whose
+    checkpoint records nothing, a scripted side and a network on its training game have
+    none."""
+    from lean.view import trained
+    from lean.view.play.interface import fleets
+
+    from .test_trained import other_game, plan
+
+    session = shell.session
+    final = fresh_checkpoint(tmp_path)
+    elsewhere = fresh_checkpoint(tmp_path, "elsewhere", plan=plan(**other_game()))
+    settings = MatchSettings((2, 2), 3, (elsewhere, SCRIPTED), {"field_count": 0})
+    expected = trained.differences(trained.recorded_game({"plan": plan(**other_game())}), settings)
+    assert expected
+    session.notice = ""
+    assert session.new_match(settings)  # seated at the deal: it plays, and says so
+    loop = session.loop
+    answered(loop, 5)
+    shell.draw(2)
+    assert loop.warnings == (expected, ()) and loop.replay.last >= 5
+    assert "another game" in session.notice and expected[0] in session.notice
+    assert shell.controls("fleet/team0") == {"agent", "warning"}
+    assert shell.controls("fleet/team1") == {"agent"}
+    assert all(line in fleets.warning_text(expected) for line in expected)
+    session.notice = ""
+    assert session.set_side(1, elsewhere) and session.set_side(0, final)
+    answered(loop, 10)
+    shell.draw(2)
+    assert loop.warnings == ((), expected) and expected[0] in session.notice
+    assert shell.controls("fleet/team0") == {"agent"}
+    assert shell.controls("fleet/team1") == {"agent", "warning"}
+    session.notice = ""
+    assert session.set_side(1, SCRIPTED)
+    answered(loop, 10)
+    shell.draw(2)
+    assert loop.warnings == ((), ()) and not session.notice
+    assert "warning" not in shell.controls("fleet/team0") | shell.controls("fleet/team1")
+    at_home = dataclasses.replace(settings, game=other_game())
+    assert session.new_match(at_home) and session.loop.warnings == ((), ())
+    assert not session.notice

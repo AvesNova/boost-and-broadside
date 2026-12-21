@@ -6,39 +6,42 @@ Watching matches: offscreen MP4 replays and the live window.
 
 Every way of starting a match fills the one description, `match.MatchSettings`: ships per
 team (the two teams may differ), the seed, each team's agent, `game`, the GameConfig
-fields a map sets (`match.MAP_SETTINGS`) where they differ from the game's own, and `card`,
+fields a map sets (`match.MAP_SETTINGS`) where they differ from the game's own, `card`,
 the ships' tuning: by ship type, the card fields that differ from the game's own row
-(`match.map_card`; The ships' tuning, below). A map is that description saved by name
-without the seed and the agents (`maps.Map`, `maps.Maps`: JSON files, yours or the
-project's; a map that tunes the ships holds its `card` inline). The command line
+(`match.map_card`; The ships' tuning, below), and `temperatures`, each team's sampling
+temperature (Network sides, below). A map is that description saved by name
+without the seed, the agents and their temperatures (`maps.Map`, `maps.Maps`: JSON files,
+yours or the project's; a map that tunes the ships holds its `card` inline). The command line
 (`play.app.Options.settings`), the menu's New match and Maps pages, the live Map / mode
 panel and the Ships panel all read and write it, and `Session.new_match(settings)` plays it.
 
 ## The running path (no import of the old game)
 
-`live`, `video` and everything they import load no `bnb` module and none of the reference
-files below (`tests/test_imports.py` holds this in a fresh interpreter).
+`live`, `video` and everything they import load no `bnb` module and not the reference
+file below (`tests/test_imports.py` holds this in a fresh interpreter).
 
 | Module | What it is |
 |---|---|
-| `match.py` | `MatchSettings`, `map_game`, `map_card`, `checked_agent`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side; `pilot`, one ship flown; `moment` / `restore` / `change`, the match kept at a tick, played on from it, its agents, its ship card and its pilot changed; `close`, the game's own card back), `place` (the process's ship card for one match), `record`. |
+| `match.py` | `MatchSettings`, `map_game`, `map_card`, `checked_agent`, `checked_temperatures`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side; `pilot`, one ship flown; `moment` / `restore` / `change`, the match kept at a tick, played on from it, its agents, their temperatures, its ship card and its pilot changed; `warnings`, what differs from the game a network side was trained on; `close`, the game's own card back), `place` (the process's ship card for one match), `record`. |
+| `runs.py` | The local runs a network side is picked from: `local_runs` (the folders of `data/runs` beside the checkout, newest first, each with its latest checkpoint and that checkpoint's `net:` spec). Network sides, below. |
+| `trained.py` | What a network was trained on against the match: `recorded_game` (the game a checkpoint's plan records) and `differences` (each setting that differs, and a tuned card). Network sides, below. |
 | `maps.py` | `Map` (with its ship card), `DEFAULT` (the game's own), `Maps` (saved maps by name). |
 | `replays.py` | A match saved as its frames: `save`, `load`, `Replays` (the directory of saved replays). The format is in its docstring; Replays, below. |
 | `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. `to_v2(frame)` fills the renderer's snapshot (`play.snapshot`: no zones, no respawns; the shrinking boundary shown at 0 once past it). |
-| `predictions.py` | What each side knows and predicts, made where the game runs and put on every frame as numpy (`snapshot.Predictions`): a network side's full pass (`network_decision`) and its heads decoded with the model's own supports, each team's last sighting of the enemies it does not see, a scripted side's dead reckoning of them. Prediction overlays, below. |
+| `predictions.py` | What each side knows and predicts, made where the game runs and put on every frame as numpy (`snapshot.Predictions`): a network side's full pass (`network_decision`), its joint action sampled at the side's temperature (`sampled_joint`), and its heads decoded with the model's own supports, each team's last sighting of the enemies it does not see, a scripted side's dead reckoning of them. Prediction overlays, below. |
 | `index_map.py` | The one field texture builder: ln n on a grid from `lean.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
 | `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
 | `interface.py` | The video's HUD: top bar, kill feed, minimap card, collision labels, the result card. |
 | `video.py` | Offscreen MP4 + PNG stills: EGL context, `play.render.Renderer`, `marks`, `interface`, ffmpeg. |
 | `live.py` | The entry point of the live window: `play.app.Options`, `Session`, `play.window.Window`; `--offscreen DIR --frames N` renders the session's frames to PNG (a check without a display). |
-| `play/loop.py` | `Playback`: the frames kept and played back (pause, step, x1/4 to x8, scrubber, seek, kill markers), with no game process. `MatchLoop` is the live match on it: the game runs in a child process ahead of the screen. `fly(ship)`, `play(agents)` and `retune(card)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. `ReplayLoop` is a saved match on it: its frames, whole from the start. |
-| `play/game_process.py` | The game process: `Game` (the match with its bounded history of moments; `branch(tick, settings, pilot)`: the description to play on as, its agents and its card) and `produce` (the messages both ways, in its docstring). |
+| `play/loop.py` | `Playback`: the frames kept and played back (pause, step, x1/4 to x8, scrubber, seek, kill markers), with no game process. `MatchLoop` is the live match on it: the game runs in a child process ahead of the screen. `fly(ship)`, `play(agents)`, `temper(temperatures)` and `retune(card)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. `ReplayLoop` is a saved match on it: its frames, whole from the start. |
+| `play/game_process.py` | The game process: `Game` (the match with its bounded history of moments; `branch(tick, settings, pilot)`: the description to play on as, its agents, their temperatures and its card) and `produce` (the messages both ways, in its docstring). |
 | `play/flight.py` | The pilot's inputs as an action (`INPUTS`, `action`), and the names an action is written with (`stick_name`, `POWER_NAMES`). |
 | `play/overlays.py` | The prediction overlays on the window's side: the table of them (`OVERLAYS`), the viewer's choices, and `Reading`, what they read from the frames with a tick on screen (which are offered, whose arrays, the bullet paths ahead, the ghosts). `render/predictions.py` turns the arrays into drawing tables, `interface/overlays.py` is the top bar's popup, and the selection card (`interface/inspector.py`) has the readouts. |
-| `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), `take_control`, `release`, `set_side`, `retune`, views, themes, camera, selection. |
+| `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), `take_control`, `release`, `set_side`, `set_temperature`, `retune`, `warn` (the notice for a network trained on another game), views, themes, camera, selection. |
 | `play/map_panel.py` | The Map / mode panel: New map, Restart match, Save map and the map form on the session's settings; an edit plays from the next match. |
 | `play/ships_panel.py` | The Ships panel: the design inputs' rows generated from the solver's "ready" message, the profile and the units, Reset, Restart match, the Live switch, Save design / Load design; `Solver`, the solver process (`lean.tool.worker`) as the panel talks to it. The ships' tuning, below. |
-| `play/interface/` | The cards and the menu. `agents.py` is a team's agent control (scripted, or a typed `net:` spec), shared by the New match page and the fleets card; `flying.py` the flying HUD; `shortcuts.py` the shortcuts and the flight keys. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself; the map's ship card is carried, shown as one line ("Ships: tuned, N values differ") with Clear. `sliders.py` has the rows of numbers (label, slider, number box, unit) the Ships panel draws. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
+| `play/interface/` | The cards and the menu. `agents.py` is a team's agent control (scripted, or a `net:` spec typed or picked from the local runs' dropdown, and a network's temperature slider), shared by the New match page and the fleets card; `flying.py` the flying HUD; `shortcuts.py` the shortcuts and the flight keys. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself; the map's ship card is carried, shown as one line ("Ships: tuned, N values differ") with Clear. `sliders.py` has the rows of numbers (label, slider, number box, unit) the Ships panel draws. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
 | `play/render/`, `play/snapshot.py`, `play/camera.py`, `play/themes.py`, ... | The renderer and its passes, as copied, reading numpy snapshots only. |
 
 The fog's sight test is the game's sight egg (lean.game.core.sight_pairs: the front half the
@@ -49,14 +52,16 @@ observers' fourth value is the heading and the three reaches a uniform `egg` (`r
 Commands (from the repository root, `PYTHONPATH=.`, `uv run --no-sync`):
 
     python -m lean.view.video --ships-per-team 4 --seeds 0 --out DIR [--no-fields]
-        [--agent0 SPEC] [--agent1 SPEC] [--name STEM] [--threads 4]
+        [--agent0 SPEC] [--agent1 SPEC] [--temperature0 T] [--temperature1 T]
+        [--name STEM] [--threads 4]
         [--view spectator|0|1] [--tracking on|off] [--draw-vision] [--theme NAME]
         [--stills 0.25 0.5 1.0]
     python -m lean.view.live [--map NAME] [--ships-per-team 4 | --ships-per-team 2 3]
-        [--seed 0] [--fields 0] [--agent0 SPEC] [--agent1 SPEC] [--no-tracking]
+        [--seed 0] [--fields 0] [--agent0 SPEC] [--agent1 SPEC]
+        [--temperature0 T] [--temperature1 T] [--no-tracking]
         [--draw-vision] [--view team0] [--theme NAME] [--threads 2] [--fly SHIP]
         [--offscreen DIR --frames N]
-        [--replay FILE] [--replays DIR] [--record]
+        [--replay FILE] [--replays DIR] [--record] [--runs DIR]
     python -m lean.view.video --replay FILE --out DIR [--name STEM] [the drawing flags]
     python -m pytest lean/view -q
 
@@ -67,7 +72,9 @@ starts the match with that ship flown (its index, team 0's ships first). `--repl
 opens a saved match instead of starting one (also with `--offscreen`), `--replays DIR` is
 where replays are kept (the user's data directory when not given) and `--record` saves every
 live match there by itself (Replays, below). The video's `--replay FILE` draws a saved match
-instead of simulating one.
+instead of simulating one. `--temperature0` / `--temperature1` are the temperatures the
+teams' networks sample at and `--runs DIR` is where the agent controls list the local runs
+from (Network sides, below).
 `--overlays NAME ...` turns prediction overlays on at the start (the names of
 `play.overlays.OVERLAYS`), `--overlay-side 0|1` picks whose arrays they draw and `--truth`
 draws the truth beside them.
@@ -103,6 +110,54 @@ On the CPU (bf16 only applies on a GPU, as in the runner), batch 1, `--threads` 
 Check: B16CR35C's averaged weights against the scripted yardstick at 4v4, seed 0, won on both
 sides (4:0 as team 0, 3:0 as team 1), as rated games say they should.
 
+- **The sampling temperature** (`MatchSettings.temperatures`, one per team, 1 by default):
+  a network side samples its joint action from its logits over the temperature
+  (`predictions.sampled_joint`: the model's own `sample_joint` of `logits / T`). 1 is the
+  policy's own distribution, and there the logits go to the model's sampler untouched, so
+  the match is the one played before the temperature existed (checked against the commit
+  before, 2026-12-21: 120 ticks of a scripted 4v4, a network on either side, on both, and
+  without fog, every array of every frame equal; `tests/test_predictions.py` holds the step
+  against `network_step`). 0 takes the most likely action; the range is 0 to 2, the old
+  fleets card slider's, and the description refuses a value outside it. The generator gives
+  the same draws at every temperature (at 0 they are made and not used). A scripted side
+  has no temperature: the description holds 1 for it and no control shows. It goes where the
+  description goes: `settings_to_json`, a replay's meta, the branch command, the command
+  line (`--temperature0`, `--temperature1`). The slider is under the side's agent on the
+  fleets card (let go, it plays from the tick on screen: `Session.set_temperature`, a
+  branch like a side change, the side keeping its carry) and on the New match page. It
+  writes two decimals and its value is rounded to them, so 1.00 is exactly 1.
+  The frame's `Heads` and the selection card's Policy readout are the network's own
+  distribution, before the temperature, at any temperature.
+- **The local runs** (`runs.py`): beside a network's spec box the agent control has a
+  dropdown of the runs in `data/runs` beside the checkout (`lean.tool.hf_backup.DATA`, the
+  data directory the backup, the ratings and the saved designs use; `--runs DIR` for
+  another), each run by its folder's name, the one whose checkpoint was written last first.
+  A run gives the `net:` spec of its latest checkpoint as the trainer finds it for a resume
+  (`lean.train.latest_checkpoint`: the newest of `checkpoints/`, RL after BC) with no
+  weights kind named, so the averaged weights. On the fleets card choosing a run plays it
+  from the tick on screen; on the New match page it fills the draft's spec. The typed spec
+  stays for everything else. The listing reads directory names and one file time per run,
+  opens no checkpoint, and is made again each time a dropdown opens; with no directory or
+  no runs the dropdown says where it looked. Not listed: a run without a file in
+  `checkpoints/` (one that kept only its stage's final `rl.pt` or `bc.pt`: type it), and
+  the runs kept outside `data/runs` (`data/remote`).
+- **A network trained on another game** (`trained.py`): a checkpoint from a run's
+  `checkpoints/` holds the run's plan, with the game settings the run changed; the game it
+  trained on is those over the trainer's game of this tree
+  (`lean.runcodes.resolve.game_defaults`). When a side is seated (at the deal or by a side
+  change) the game process compares that game with the match's (`Match.warnings`): every
+  GameConfig field but the trainer's own spawn, the lineup among them, and whether the
+  match tunes the ship card. A difference is a warning and never a refusal (flying a
+  network on another map is done on purpose): a notice names the first, and a mark before
+  the side's agent on the fleets card lists every one in its tooltip, the trained value
+  then the match's. The mark follows the match: a live retune adds or drops the card's
+  line. Recorded settings this tree's game no longer takes are one line saying so.
+  Nothing is compared, and nothing said, where the checkpoint records nothing: a stage's
+  final `rl.pt` or `bc.pt` and an averaged checkpoint hold no plan. No checkpoint records
+  the ship card it trained with (training flies the game's own) nor a game version, and
+  the team sizes a run was dealt are not compared with the match's fleets. A replay shows
+  no mark: nothing loads a checkpoint for it.
+
 The video prints a one-line summary per match (result and time, ships left, deaths by a ship
 or by the boundary, collisions, shots).
 
@@ -115,12 +170,14 @@ sight eggs and tracking circles (`--draw-vision`), death and collision marks wit
 damage.
 
 The live window: views, theme switch and theme editor, true size, grid, contours, follow and
-zoom, the fleets card (each team's agent in its heading, changed there during a match; teams
-of unequal size), the selection card (with the stick and the power the ship chose, in the
+zoom, the fleets card (each team's agent in its heading, changed there during a match, with a
+network's temperature slider and the mark of one trained on another game; teams of unequal
+size), the selection card (with the stick and the power the ship chose, in the
 game's level names), the kill feed, the minimap, pause, step, x1/4 to x8, the scrubber with
 kill markers and seek, flying a ship (below), and the three screens on the one match description: the menu's New match
 page (map, ships per team, field count, spawn rule, fog and tracking, lineup, seed, each
-team's agent: scripted or a typed `net:` spec), the menu's Maps page (every map setting;
+team's agent: scripted or a `net:` spec, typed or picked from the local runs, with its
+sampling temperature), the menu's Maps page (every map setting;
 Save, Rename, Delete, Play) and the Map / mode panel (New map, Restart match, Save map, every
 map setting; a change plays from the next match). The Ships panel (F2, or the top bar's
 Ships): the ships' design inputs, solved to a card that plays from the next match or live
@@ -195,12 +252,14 @@ the Maps page and the Map / mode panel).
   and what a network was trained at, so the description has none. The hit model's live
   inputs (`core.HIT_MODEL`: the deflector, the nose cone) are a possible later group of
   rows; the old panel's Rules section has no table in this game. One ship type is edited
-  (the game has one). A tuned card is not checked against what a network side was trained
-  with beyond the panel's note.
+  (the game has one). A tuned card under a network side is said by the panel's note and,
+  for a checkpoint that records its training game, by the fleets card's mark (Network
+  sides, above); no checkpoint records the card it trained with.
 
 ## Flying a ship, and changing a side (branching)
 
-These, and a live retune of the ships (The ships' tuning, below), go through one mechanism,
+These, a side's sampling temperature and a live retune of the ships (The ships' tuning,
+below) go through one mechanism,
 because the game runs ahead of the screen: the window asks the game process to go back to
 the tick on screen and play on from there as a description (the match's own with other
 agents or another ship card) with a pilot (`play/game_process.py` has the messages). The
@@ -231,7 +290,10 @@ network side and with a thinned history).
   that joins starts from a zero carry with a fresh position offset; the side that stays keeps
   its carry. The match's and the session's settings take the new agents, so Restart plays the
   agents on screen. A spec that does not load is a notice; the match and the settings stay,
-  and the typed spec stays in the box.
+  and the typed spec stays in the box. A run picked from the runs dropdown is entered the
+  same way, and a network's temperature slider under its agent is a branch too: the side
+  keeps its carry and samples at the new temperature from the tick on screen (Network
+  sides, above).
 - **The history's memory** (`game_process.HISTORY_BYTES`, 128 MiB of tensors): a moment at
   4v4 is 10.1 kB (4.7 kB of state, 5.1 kB the generator's state), about 15 kB resident with
   the objects around it; a 4v4 match of 1,557 ticks holds 16 MB, the longest possible game
@@ -265,7 +327,8 @@ saving is writing them out.
   fields, a ship's team, the arena's radius); the collision arrays, whose length differs from
   tick to tick, are joined with an offsets array; a value that is None on some frames has a
   mask. One `meta` entry (JSON) has the format number (2 since the settings hold
-  the match's ship card; a format 1 file reads and plays the game's own), the match's
+  the match's ship card; a format 1 file reads and plays the game's own; 3 since they hold
+  each team's sampling temperature; an older file holds the policies' own), the match's
   settings (`match.settings_to_json`), the tick count and length, the start (UTC), the
   game's and the inference's version numbers and source hashes, torch's version, and how
   each array is held.
@@ -322,7 +385,7 @@ action the card shows. A team's memory is of the frame's own state.
 | Next-state ghosts | a network side | The `next_state` head at the network's longest horizon: each column's expectation and spread over the model's own bins (`Policy.next_state_centres`), turned back into a world pose by inverting the target (`predictions.next_state_pose`: dead reckoning plus the along and across columns in the ship's frame, constant turn plus the heading column), for the rows the head trains on (the side's living ships and the living enemies in its sight). The sigma circle is the root mean square of the along and across spreads. Truth: the frame at the ghost's tick. |
 | Last seen | fog on, either kind of side | The game's own record (`core.enemy_view`: seen once, not seen dead, ticks since seen above 0), opacity by age (`FADE_SECONDS`). Replaces the old belief ghosts: there is no belief head. |
 | Dead reckoning | fog on, a scripted side | The scripted agent's own call (`scripted.opponent.dead_reckon` of the enemy view by the time since seen), opacity by age, a line back to the last sighting. |
-| Policy (card) | a network side | The marginals of its joint action distribution (stick, power, fire) for the selected ship of its own, the action taken outlined. |
+| Policy (card) | a network side | The marginals of its joint action distribution (stick, power, fire) for the selected ship of its own, the action taken outlined. The distribution is the network's own, before the side's sampling temperature: at another temperature than 1 the action was drawn from a sharper or flatter one. |
 | Value (card) | a network side whose value decodes | `value_logits` decoded per level (`lean.model.value.decode_value`) in the critic's units. There is no win-probability head, so no outcome meters. |
 | Shot outcome (card) | a network side | The `hit` head: P(enemy), P(team-mate) for the bullet of the tick. Replaces the old shot path's readout; there is no path head, so no path. |
 | Incoming hit (card) | a network side | The `incoming` head's P(bullet), P(collision) and the `damage` head's expected damage of a hit. |
@@ -361,11 +424,22 @@ so the bytes grow with the ship count.
 
 ## Not ported yet
 
-| Feature | Its reference in `play/` (unchanged, importing the old game, not imported) | What porting takes |
+| Feature | Its reference in `play/` (unchanged, not imported by what runs) | What porting takes |
 |---|---|---|
-| The rest of the old sides | `sides.py` | Changing a side is ported (above). Still only there: an agent's sampling temperature (the old fleets card's slider), the list of the local runs' policies to pick from, and the warning for an agent trained with another card or lineup. Its scripted agents (the chaser, Imugi and its doctrines) and its CUDA graph are the old game's. |
 | The frame-time benchmark | `benchmark.py` | It drives the old session's options. |
-| The old maps and modes | `maps.py` | Replaced by `lean.view.maps`; kept for its modes (team deathmatch, frontline) and fixed layouts, which the game does not have yet. It imports the old tuning module, deleted with the Ships panel's port. |
+
+Not ported, and with no reference file here any more (they need game code, not view code):
+
+- **Team deathmatch and frontline modes, and fixed spawn layouts.** The old maps had them;
+  this game has one mode (elimination under the shrinking boundary) and two spawn rules.
+  They live in git history at d360a367, `src/bnb/play/maps.py`. `lean.view.maps` is the
+  maps' port for what the game has.
+- **The old sides' scripted agents and its CUDA graph.** The chaser, Imugi and its doctrines
+  are the old game's agents (this game's scripted side is `lean.scripted`), and the graphed
+  GPU step served the old model; a network here steps on the CPU. In git history at
+  d360a367, `src/bnb/play/sides.py`. The rest of the old sides is ported: changing a side,
+  the sampling temperature, the local runs' list and the warning for a network trained on
+  another game (Network sides, above).
 
 Zones: the game has no frontline zones or respawn waves (the zone pass draws nothing, and
 the top bar's and the cards' code for those modes is still the copy's); its one zone is the
@@ -385,9 +459,11 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 
 - The review of the copied play shell (`play/`): trim it to what the game has (the zone,
   respawn and score code of modes it does not have), and the naming rule (`to_v2`).
-- Porting the features above; each port deletes its reference file (`interface/flying.py`
-  is the ported HUD now and `ships_panel.py` the tuning panel; `sides.py` stays for what the
-  table lists).
+- Porting the benchmark, the last reference file (the old sides and the old maps are
+  ported or noted above, and their files deleted).
+- Network sides: the runs dropdown lists `data/runs` only and a run's latest file of
+  `checkpoints/` (not a final `rl.pt`, not `data/remote`); the warning compares the game
+  settings and the card, not the team sizes a run trained at; a replay keeps no warning.
 - The ships' tuning: what its section lists under Not there.
 - Flying: a gamepad map (none existed); whether the view should switch to the pilot's team.
 - Replays: forking a live match from a replay's tick (above); reading a replay whose settings

@@ -17,8 +17,10 @@ from lean.view import replays
 from lean.view.index_map import build
 from lean.view.match import (
     LATER_ENTRIES,
+    OWN_TEMPERATURE,
     SCRIPTED,
     SETTINGS_ENTRIES,
+    TEMPERATURE_RANGE,
     Match,
     MatchSettings,
     settings_from_json,
@@ -417,6 +419,30 @@ def test_a_matchs_settings_come_back_from_json_with_a_map_setting_and_a_network_
     assert settings_from_json(settings_to_json(MatchSettings())) == MatchSettings()
     path = replays.save(tmp_path / "match.npz", frames, settings)  # and through a file
     assert replays.load(path)[1] == settings
+
+
+def test_a_description_with_temperatures_comes_back_from_json_and_a_replays_meta(frames, tmp_path):
+    """Each team's sampling temperature goes where the description goes; a file written
+    before it holds the policies' own, and a scripted side holds no other."""
+    greedy, hottest = TEMPERATURE_RANGE
+    both = dataclasses.replace(a_match(), agents=(NETWORK, NETWORK))
+    settings = dataclasses.replace(both, temperatures=(greedy, hottest))
+    assert settings.temperatures == (greedy, hottest) != MatchSettings().temperatures
+    data = json.loads(json.dumps(settings_to_json(settings)))
+    assert settings_from_json(data) == settings
+    path = replays.save(tmp_path / "match.npz", frames, settings)
+    assert replays.load(path)[1] == settings
+    before = {name: value for name, value in data.items() if name != "temperatures"}
+    older = rewritten(path, settings=before, format=replays.FORMAT - 1)
+    assert replays.load(older)[1] == both  # an older replay: the policies' own distributions
+    assert both.temperatures == (OWN_TEMPERATURE, OWN_TEMPERATURE)
+    scripted = dataclasses.replace(settings, agents=(NETWORK, SCRIPTED))
+    assert scripted.temperatures == (greedy, OWN_TEMPERATURE)  # a scripted side has none
+    for refused in ((greedy,), (hottest + 1.0, greedy), (greedy - 1.0, greedy), ("1", greedy)):
+        with pytest.raises(ValueError, match="temperature"):
+            dataclasses.replace(both, temperatures=refused)
+        with pytest.raises(ValueError, match="temperature"):
+            settings_from_json(data | {"temperatures": list(refused)})
 
 
 def test_settings_json_no_match_takes_is_refused_saying_what_is_wrong():

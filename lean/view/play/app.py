@@ -10,11 +10,12 @@ the game's marks (`lean.view.marks`: sight eggs, tracking circles, deaths, colli
 the minimap, and then draws the interface (`interface`). All input reaches the session
 through ImGui's input state, which the window (or a test) fills, so the same code serves a
 window and an offscreen test. The interface's controls call the session's methods
-(`toggle_pause`, `select`, `take_control`, `set_side`, `new_match`, ...).
+(`toggle_pause`, `select`, `take_control`, `set_side`, `set_temperature`, `new_match`, ...).
 
-Flying a ship, changing a team's agent and retuning the ships during a match are branches
-of the match loop (`loop.MatchLoop.fly`, `play`, `retune`): the match plays on from the tick
-on screen, so after a seek back they replace what was played after it.
+Flying a ship, changing a team's agent or its sampling temperature and retuning the ships
+during a match are branches of the match loop (`loop.MatchLoop.fly`, `play`, `temper`,
+`retune`): the match plays on from the tick on screen, so after a seek back they replace what
+was played after it.
 
 A saved match (`lean.view.replays`) plays in the same session: `open_replay` shows its frames
 on a `loop.ReplayLoop`, `save_replay` writes the frames of the match on screen, and with
@@ -39,7 +40,7 @@ from imgui_bundle import imgui
 
 from .. import marks, replays
 from ..maps import DEFAULT, Maps
-from ..match import SCRIPTED, MatchSettings, checked_agent
+from ..match import OWN_TEMPERATURE, SCRIPTED, MatchSettings, checked_agent, side_name
 from ..snapshot import sight_egg
 from . import themes
 from .camera import Camera, LookAhead
@@ -83,8 +84,8 @@ OverlayName = Literal[OVERLAY_NAMES]  # a prediction overlay (`overlays.OVERLAYS
 @dataclasses.dataclass
 class Options:
     """Watch a match. The match is a map by name with the flags given here over it
-    (`settings`): the team sizes, the field count, the seed, each team's agent and the
-    tracking circle."""
+    (`settings`): the team sizes, the field count, the seed, each team's agent with its
+    sampling temperature, and the tracking circle."""
 
     map: str = DEFAULT.name  # a map's name (lean.view.maps): the game's own, or a saved one
     ships_per_team: tuple[int, ...] | None = None  # one number: both teams; two: each team's
@@ -92,6 +93,8 @@ class Options:
     seed: int = 0
     agent0: str = SCRIPTED  # team 0's agent: scripted, or net:CHECKPOINT[:live|ema|uniform]
     agent1: str = SCRIPTED  # team 1's agent
+    temperature0: float = OWN_TEMPERATURE  # team 0's network samples at it (1: its own; 0: greedy)
+    temperature1: float = OWN_TEMPERATURE  # team 1's
     fly: int | None = None  # start flying this ship (its index, team 0's ships first)
     tracking: bool = True  # --no-tracking plays without the tracking circle
     draw_vision: bool = False  # draw each ship's sight egg, and the tracking circles
@@ -110,6 +113,7 @@ class Options:
     threads: int = 2  # torch's CPU threads in the game process
     replay: pathlib.Path | None = None  # open this replay file instead of starting a match
     replays: pathlib.Path | None = None  # the replays' directory (not given: the user's own)
+    runs: pathlib.Path | None = None  # the local runs' directory (not given: lean.view.runs)
     record: bool = False  # save every live match there by itself (the oldest are pruned)
     # The look settings are the theme's (`themes.Theme`, saved with it). Left None, the
     # loaded theme's value stands; given, a flag overrides it for this session.
@@ -145,7 +149,14 @@ class Options:
             game["field_count"] = self.fields
         if not self.tracking:
             game["fog_tracking"] = False
-        return MatchSettings(sizes, self.seed, (self.agent0, self.agent1), game, game_map.card)
+        return MatchSettings(
+            sizes,
+            self.seed,
+            (self.agent0, self.agent1),
+            game,
+            game_map.card,
+            (self.temperature0, self.temperature1),
+        )
 
 
 class Session:
@@ -258,9 +269,11 @@ class Session:
         self.last_shot = np.full(ships, -np.inf)
         self.selection, self.following = None, None
         self.interface.typed_sides = [None, None]
+        self.interface.dragged_temperatures = [None, None]
         self.renderer.set_map(frame, loop.index)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(loop.frames[0])
         self.camera.fit(frame.arena_radius)
+        self.warn(range(len(loop.sides)))
 
     def new_match(self, settings: MatchSettings) -> bool:
         """Start a match from a menu page or a panel; the menu closes when it starts."""
@@ -428,15 +441,67 @@ class Session:
             return False
         return True
 
+    def set_temperature(self, team: int, temperature: float) -> bool:
+        """From the tick on screen, `team`'s network samples its actions at this temperature
+        (`MatchSettings.temperatures`: 1 the policy's own distribution, 0 its most likely
+        action). A branch (`MatchLoop.temper`): after a seek back, what was played after the
+        tick on screen is replaced. Returns False, with a notice, in a replay or for a
+        temperature no description takes. A scripted side has none: nothing is asked. The
+        next Restart plays the temperatures on screen."""
+        if self.watched_only("Changing a side's temperature"):
+            return False
+        wanted = self.loop.wanted[0]
+        temperatures = list(wanted.temperatures)
+        temperatures[team] = temperature
+        try:
+            asked = dataclasses.replace(wanted, temperatures=tuple(temperatures))
+            if asked.temperatures != wanted.temperatures:
+                self.loop.temper(asked.temperatures)
+        except ValueError as error:
+            self.say(f"{TEAM_NAMES[team]}: {error}")
+            return False
+        return True
+
+    def warn(self, teams) -> None:
+        """Say, as a notice, that the network seated on each of `teams` was trained on
+        another game than the match on screen, when the game process found that it was
+        (`loop.warnings`; the fleets card's mark beside the side lists every difference). A
+        warning only: the side plays."""
+        loop = self.loop
+        said = []
+        for team in teams:
+            differences = loop.warnings[team]
+            if differences:
+                more = f" and {len(differences) - 1} more" if len(differences) > 1 else ""
+                name = side_name(loop.sides[team])
+                said.append(
+                    f"{TEAM_NAMES[team]}: {name} was trained on another game "
+                    f"({differences[0]}{more})"
+                )
+        if said:
+            self.say("; ".join(said))
+
     def _answers(self) -> None:
         """Take what the game process said to the branches asked: a refusal is a notice; a
-        branch taken makes the match's agents the next match's too."""
+        branch taken makes the match's agents and their temperatures the next match's too,
+        and a side it seated is warned about when its network was trained on another game
+        (`warn`)."""
         loop = self.loop
         for kind, said in loop.answers:
             if kind == "refused":
                 self.say(f"the match plays on as it was: {said}")
             else:
-                self.settings = dataclasses.replace(self.settings, agents=loop.settings.agents)
+                seated = [
+                    team
+                    for team, spec in enumerate(loop.settings.agents)
+                    if spec != self.settings.agents[team]
+                ]
+                self.settings = dataclasses.replace(
+                    self.settings,
+                    agents=loop.settings.agents,
+                    temperatures=loop.settings.temperatures,
+                )
+                self.warn(seated)
         loop.answers.clear()
 
     # Commands (the controls and their shortcuts) ---------------------------------------------

@@ -6,7 +6,7 @@ import pytest
 
 from lean.game import core
 from lean.view.maps import DEFAULT, Map, Maps
-from lean.view.match import SCRIPTED, MatchSettings
+from lean.view.match import SCRIPTED, TEMPERATURE_RANGE, MatchSettings
 
 pytest.importorskip("moderngl")
 tyro = pytest.importorskip("tyro")
@@ -38,6 +38,17 @@ def test_the_smoke_checks_flags_parse_to_a_four_against_four(tmp_path):
     options = parsed(*flags)
     assert options.settings(stores(tmp_path)) == MatchSettings((4, 4), 0)
     assert (options.offscreen, options.frames) == (frames, 30)
+
+
+def test_the_temperature_flags_are_the_network_sides_sampling_temperatures(tmp_path):
+    low, high = TEMPERATURE_RANGE
+    maps = stores(tmp_path)
+    flags = ("--agent0", NETWORK, "--agent1", NETWORK)
+    assert parsed(*flags).settings(maps).temperatures == MatchSettings().temperatures
+    options = parsed(*flags, "--temperature0", str(low), "--temperature1", str(high))
+    assert options.settings(maps).temperatures == (low, high)
+    with pytest.raises(ValueError, match="temperature"):
+        parsed(*flags, "--temperature0", str(high + 1.0)).settings(maps)
 
 
 def test_the_fly_flag_names_the_ship_flown_from_the_deal():

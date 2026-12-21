@@ -15,9 +15,10 @@ When the screen catches up with the game, it holds on the last tick received.
 `ReplayLoop` is a saved match (`lean.view.replays`): the playback of its frames, whole from
 the start, with nothing behind it to branch.
 
-Changing who plays, or what the ships fly, is a branch (`MatchLoop.fly`, `MatchLoop.play`,
-`MatchLoop.retune`): the window asks the game process to go back to the tick on screen and
-play on from there with other agents, another ship card or a flown ship. The screen holds on
+Changing who plays, how a network samples, or what the ships fly, is a branch
+(`MatchLoop.fly`, `MatchLoop.play`, `MatchLoop.temper`, `MatchLoop.retune`): the window asks
+the game process to go back to the tick on screen and play on from there with other agents,
+other sampling temperatures, another ship card or a flown ship. The screen holds on
 that tick until the process answers; on its answer every frame after the tick is dropped (the
 frames, the timeline's events, the counts) and the new ones follow. After a seek back, a
 branch therefore replaces everything that was played after the tick on screen: that is
@@ -107,8 +108,10 @@ class Playback:
     What only a live match changes reads the same here, so the session and the interface
     ask one kind of loop: `pilot` (the flown ship: None), `inputs` (the flight inputs held
     now, which the interface fills each frame), `wanted` (the description and the pilot
-    asked for), `awaiting` (the branches not answered yet: 0) and `answers` (what was said to
-    them: none). `replaying` says the match is a saved one.
+    asked for), `awaiting` (the branches not answered yet: 0), `answers` (what was said to
+    them: none) and `warnings` (per team, how the match differs from the game its network
+    was trained on: none, since only a game process loads a checkpoint). `replaying` says
+    the match is a saved one.
     """
 
     replaying = False
@@ -136,6 +139,7 @@ class Playback:
         self.wanted: tuple[MatchSettings, int | None] = (settings, None)
         self.awaiting = 0
         self.answers: list[tuple[str, object]] = []
+        self.warnings: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
         self.owed = False  # a single step waits for its tick
         self.time_scale = 1.0
         self.paused = False
@@ -282,7 +286,8 @@ class MatchLoop(Playback):
     """One live match, shown from the frames its game process sends.
 
     `settings` is the match as it plays now (a branch that changes a side changes its
-    `agents`, one that retunes the ships its `card`); `index` comes with the deal.
+    `agents`, one that changes a side's sampling its `temperatures`, one that retunes the
+    ships its `card`); `index` comes with the deal.
     `finished`: the game process has sent the whole match; `failure`: why it stopped early,
     if it did.
 
@@ -291,7 +296,9 @@ class MatchLoop(Playback):
     frame). `wanted` is the description and the pilot last asked for, which become `settings`
     and `pilot` when the process answers; `awaiting` counts the branches not answered yet (the
     screen holds meanwhile) and `answers` collects what the process said to each, ("branched",
-    tick) or ("refused", text), for the session to read and clear.
+    tick) or ("refused", text), for the session to read and clear. `warnings` is, per team,
+    what the game process said differs between the game the team's network was trained on
+    and the match as it plays now (`lean.view.match.Match.warnings`).
     """
 
     def __init__(self, settings: MatchSettings, threads: int = 2, pilot: int | None = None) -> None:
@@ -310,8 +317,9 @@ class MatchLoop(Playback):
         if kind != "deal":
             self.close()
             raise ValueError(f"the match did not start: {payload}")
-        frame, index = payload
+        frame, index, warnings = payload
         super().__init__(settings, [frame], index)
+        self.warnings = warnings
         self.pilot = pilot
         self.wanted = (settings, pilot)
         self.asked = -1  # the tick the pilot's last action was sent for
@@ -334,9 +342,11 @@ class MatchLoop(Playback):
                 except queue.Empty:
                     return STOPPED
 
-    def _branched(self, tick: int, settings: MatchSettings, pilot: int | None) -> None:
+    def _branched(
+        self, tick: int, settings: MatchSettings, pilot: int | None, warnings: tuple
+    ) -> None:
         """The game process went back to `tick`: drop every frame after it, and take the
-        description and the pilot it plays on with."""
+        description and the pilot it plays on with, and its warnings as of there."""
         del self.frames[tick + 1 :], self.shown[tick + 1 :]
         self.replay.events = [event for event in self.replay.events if event.tick <= tick]
         self.replay.last = tick
@@ -344,6 +354,7 @@ class MatchLoop(Playback):
             self._show(tick)
         self.settings = settings
         self.pilot = pilot
+        self.warnings = warnings
         self.finished, self.asked = False, -1
 
     def receive(self, block: bool = False) -> None:
@@ -393,6 +404,15 @@ class MatchLoop(Playback):
         not load is refused by the game process (`answers`) and the match stays as it was."""
         agents = tuple(checked_agent(spec) for spec in agents)
         self.wanted = (dataclasses.replace(self.wanted[0], agents=agents), self.wanted[1])
+        self._branch()
+
+    def temper(self, temperatures: tuple[float, float]) -> None:
+        """From the tick on screen, each team's network samples its actions at these
+        temperatures (`MatchSettings.temperatures`). A branch: what was played after the tick
+        on screen is replaced; a side keeps its carry. Fails, with nothing asked, for a
+        temperature no description takes."""
+        wanted = dataclasses.replace(self.wanted[0], temperatures=tuple(temperatures))
+        self.wanted = (wanted, self.wanted[1])
         self._branch()
 
     def retune(self, card: dict) -> None:

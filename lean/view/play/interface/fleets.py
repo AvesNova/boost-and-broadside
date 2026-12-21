@@ -4,19 +4,24 @@ type, shield and energy bars, and alive or dead ("you" on the ship the player fl
 teams may differ in size. Clicking a row selects its ship. A team's agent is changed in its
 heading, with the New match page's control (`agents.agent_control`): choosing scripted, or
 Enter on a typed `net:` spec, plays it from the tick on screen (`Session.set_side`); a spec
-that does not load stays in the box to be corrected. The card is wide enough for the longest
-ship name (`width`), whose column both teams share, so their bars line up."""
+that does not load stays in the box to be corrected; a run chosen from the runs dropdown
+beside the box plays its latest checkpoint the same way. Under a network's agent is its
+sampling temperature (`agents.temperature_control`), which plays from the tick on screen
+when the slider is let go (`Session.set_temperature`). A network that the game process
+found was trained on another game than the match (`loop.warnings`) has a mark before its
+agent, with the differences in its tooltip. The card is wide enough for the longest ship
+name (`width`), whose column both teams share, so their bars line up."""
 
 from typing import TYPE_CHECKING
 
 import numpy as np
 from imgui_bundle import imgui
 
-from ...match import side_name
+from ...match import SCRIPTED, side_name
 from ..selection import Selection
 from . import cards
-from .agents import agent_control, agent_kind
-from .controls import bar, right_edge, u32
+from .agents import agent_control, agent_kind, temperature_control
+from .controls import bar, right_edge, tooltip, u32
 from .layout import FLEETS_WIDTH
 from .text import TEAM_NAMES, ship_name
 
@@ -28,11 +33,39 @@ BAR_WIDTH = 46.0
 BAR_HEIGHT = 6.0
 STATES = ("alive", "dead", "you")  # what a row's last column reads ("you": the flown ship)
 AGENT_WIDTH = 150.0  # the agent dropdown, pixels at scale 1
+WARNING_MARK = "(!)"  # before the agent of a network trained on another game
+WARNING_HELP = "Trained on another game than this match (the side plays all the same):"
 
 
 def side_label(loop, team: int) -> str:
     """A team's agent as the card and the selection card name it."""
     return side_name(loop.sides[team])
+
+
+def warning_text(differences: tuple[str, ...]) -> str:
+    """The warning mark's tooltip: one line per difference between the network's training
+    game and the match, each the trained value then the match's."""
+    return "\n".join([WARNING_HELP, *(f"  {difference}" for difference in differences)])
+
+
+def mark_width() -> float:
+    """The room the warning mark takes before an agent's dropdown, in pixels."""
+    return imgui.calc_text_size(WARNING_MARK).x + imgui.get_style().item_spacing.x
+
+
+def warning_mark(interface: Interface, team: int) -> None:
+    """The mark before the agent of a team whose network was trained on another game,
+    recorded as `fleet/team<team>/warning`; the tooltip names the differences. Nothing for
+    any other side."""
+    session = interface.session
+    differences = session.loop.warnings[team]
+    if not differences:
+        return
+    imgui.align_text_to_frame_padding()
+    imgui.text_colored(imgui.ImVec4(*session.theme.selection.floats()), WARNING_MARK)
+    interface.controls.record(f"fleet/team{team}/warning")
+    tooltip(warning_text(differences))
+    imgui.same_line()
 
 
 def side_control(interface: Interface, team: int) -> None:
@@ -51,12 +84,31 @@ def side_control(interface: Interface, team: int) -> None:
         team,
         playing if typed is None else typed,
         AGENT_WIDTH * session.scale,
+        interface.runs,
         preview=side_label(loop, team) if typed is None else agent_kind(typed),
         inline=False,
     )
     if entered:
         session.set_side(team, spec.strip())
     interface.typed_sides[team] = None if spec == playing else spec
+    if playing != SCRIPTED:
+        side_temperature(interface, team)
+
+
+def side_temperature(interface: Interface, team: int) -> None:
+    """A network side's temperature slider, under its agent. It shows the temperature asked
+    for (the match's, once the game process has answered), or the value under the mouse
+    while it is dragged (`interface.dragged_temperatures`); letting go plays it from the tick
+    on screen."""
+    session = interface.session
+    dragged = interface.dragged_temperatures[team]
+    asked = session.loop.wanted[0].temperatures[team]
+    value, released = temperature_control(
+        interface.controls, f"fleet/team{team}/agent", asked if dragged is None else dragged, -1.0
+    )
+    interface.dragged_temperatures[team] = None if released or value == asked else value
+    if released:
+        session.set_temperature(team, value)
 
 
 def draw(interface: Interface, layout: Layout) -> None:
@@ -89,7 +141,9 @@ def draw(interface: Interface, layout: Layout) -> None:
         imgui.align_text_to_frame_padding()
         imgui.text(TEAM_NAMES[team])
         imgui.pop_font()
-        imgui.same_line(max(right - AGENT_WIDTH * scale, 0.0))
+        mark = mark_width() if loop.warnings[team] else 0.0
+        imgui.same_line(max(right - AGENT_WIDTH * scale - mark, 0.0))
+        warning_mark(interface, team)
         side_control(interface, team)
         flags = imgui.TableFlags_.sizing_fixed_fit | imgui.TableFlags_.no_pad_outer_x
         if imgui.begin_table(f"team {team}", 4, flags):
@@ -172,6 +226,7 @@ def width(interface: Interface) -> float:
     heading = (
         imgui.get_frame_height()
         + max(text(f"{name}  ") for name in TEAM_NAMES)
+        + (mark_width() if any(session.loop.warnings) else 0.0)
         + AGENT_WIDTH * scale
         + padding
     )

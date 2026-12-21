@@ -8,11 +8,15 @@ live match by itself.
 
     PYTHONPATH=. uv run --no-sync python -m lean.view.live [--map NAME]
         [--ships-per-team 4 | --ships-per-team 2 3] [--seed 0] [--fields 0]
-        [--agent0 SPEC] [--agent1 SPEC] [--no-tracking] [--draw-vision]
+        [--agent0 SPEC] [--agent1 SPEC] [--temperature0 T] [--temperature1 T]
+        [--no-tracking] [--draw-vision]
         [--view team0] [--theme NAME] [--fly SHIP] [--offscreen DIR --frames N]
-        [--replay FILE] [--replays DIR] [--record]
+        [--replay FILE] [--replays DIR] [--record] [--runs DIR]
 
 SPEC: scripted (default) or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES].
+T: the temperature a network side samples its actions at (1, the policy's own distribution, by
+default; 0 takes its most likely action). `--runs DIR`: where the agent controls list the local
+runs from (`lean.view.runs`: `data/runs` beside the checkout when not given).
 SHIP: the index of a ship to fly from the deal (team 0's ships first).
 See lean/view/NOTES.md.
 """

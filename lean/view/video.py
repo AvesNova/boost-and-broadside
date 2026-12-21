@@ -5,16 +5,19 @@ OpenGL context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One fr
 
     CUDA_VISIBLE_DEVICES="" PYTHONPATH=. uv run --no-sync python -m lean.view.video \
         --ships-per-team 4 --seeds 0 --out DIR [--no-fields] [--view spectator|0|1]
-        [--agent0 SPEC] [--agent1 SPEC] [--name STEM] [--tracking on|off] [--draw-vision]
-        [--theme NAME] [--stills T ...]
+        [--agent0 SPEC] [--agent1 SPEC] [--temperature0 T] [--temperature1 T] [--name STEM]
+        [--tracking on|off] [--draw-vision] [--theme NAME] [--stills T ...]
     ... python -m lean.view.video --replay FILE --out DIR [--name STEM] [the drawing flags]
 
 `--replay FILE` draws a saved match (`lean.view.replays`) instead of simulating one: the team
 sizes, the seed, the agents and the map are the file's, and the flags that choose a match
-(--seeds, --ships-per-team, --agent0, --agent1, --no-fields, --tracking) are not read.
+(--seeds, --ships-per-team, --agent0, --agent1, --temperature0, --temperature1, --no-fields,
+--tracking) are not read.
 
 SPEC: scripted (default) or net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES], ema
-by default (lean.eval.store.network_agents); networks run on the CPU at batch 1.
+by default (lean.eval.store.network_agents); networks run on the CPU at batch 1. T: the
+temperature a network side samples its actions at (1, the policy's own distribution, by
+default; 0 takes its most likely action).
 
 See lean/view/NOTES.md.
 """
@@ -36,7 +39,7 @@ from . import marks as lean_marks
 from . import replays
 from .index_map import IndexGrid, build
 from .interface import Interface, Shown, start
-from .match import SCRIPTED, MatchSettings, record, side_name
+from .match import OWN_TEMPERATURE, SCRIPTED, MatchSettings, record, side_name
 from .play import themes
 from .play.camera import Camera
 from .play.render.arcs import arcs
@@ -288,6 +291,13 @@ def main() -> None:
         "--agent0", default=SCRIPTED, help="team 0's agent: scripted or net:CHECKPOINT[:ema|...]"
     )
     parser.add_argument("--agent1", default=SCRIPTED, help="team 1's agent (as --agent0)")
+    for team in range(2):
+        parser.add_argument(
+            f"--temperature{team}",
+            type=float,
+            default=OWN_TEMPERATURE,
+            help=f"team {team}'s network samples at this temperature (1: its own; 0: greedy)",
+        )
     parser.add_argument("--name", default=None, help="the file stem before -<size>-seed<k>")
     parser.add_argument("--tracking", choices=("on", "off"), default="on")
     parser.add_argument(
@@ -321,7 +331,13 @@ def main() -> None:
         game = {"field_count": 0} if arguments.no_fields else {}
         if arguments.tracking == "off":
             game["fog_tracking"] = False
-        settings = MatchSettings(ships_per_team=(size, size), seed=seed, agents=agents, game=game)
+        settings = MatchSettings(
+            ships_per_team=(size, size),
+            seed=seed,
+            agents=agents,
+            game=game,
+            temperatures=(arguments.temperature0, arguments.temperature1),
+        )
         frames, index = record(settings)
         if arguments.name is not None:
             stem = f"{arguments.name}-{size}v{size}-seed{seed}"

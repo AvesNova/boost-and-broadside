@@ -7,7 +7,8 @@
   `lean.view.match.MatchSettings` in the making): the map (the game's own and the saved ones,
   `lean.view.maps`; choosing one loads its ships per team and settings), ships per team, the
   field count, the spawn rule, fog and tracking, the lineup, the seed, and each team's agent
-  (scripted, or a network by its `net:` spec); "Start";
+  (scripted, or a network by its `net:` spec, typed or picked from the local runs, with its
+  sampling temperature); "Start";
 - Maps: make, edit, save, rename and delete maps (`map_editor`);
 - Replays: the saved matches, newest first, to open or delete (`replay_list`);
 - Settings: theme (and the theme editor), the dot grid, the distance contours, the
@@ -21,9 +22,9 @@ from typing import TYPE_CHECKING
 from imgui_bundle import imgui
 
 from ...maps import Map, Maps
-from ...match import SCRIPTED, MatchSettings
+from ...match import OWN_TEMPERATURE, SCRIPTED, MatchSettings
 from ..render.bullets import STYLES as BULLET_STYLES
-from .agents import agent_control
+from .agents import NETWORK, agent_control, agent_kind, temperature_control
 from .controls import button, switch, tooltip
 from .map_editor import MapEditor
 from .map_form import LABEL_WIDTH, MapForm, draw_card, draw_fleets, draw_rows
@@ -62,19 +63,24 @@ NEW_MATCH_ROWS = ("field_count", "spawn", "fog", "fog_tracking", "lineup")
 @dataclasses.dataclass
 class Draft:
     """The New match page's match, as its widgets hold it: the map's form (ships per team
-    and the map settings), the seed, each team's agent spec, and the map the form was last
-    loaded from (None: from a match that is no saved map)."""
+    and the map settings), the seed, each team's agent spec and sampling temperature, and
+    the map the form was last loaded from (None: from a match that is no saved map)."""
 
     form: MapForm
     seed: int = 0
     agents: list[str] = dataclasses.field(default_factory=lambda: [SCRIPTED, SCRIPTED])
+    temperatures: list[float] = dataclasses.field(
+        default_factory=lambda: [OWN_TEMPERATURE, OWN_TEMPERATURE]
+    )
     loaded: Map | None = None
 
     @classmethod
     def of(cls, settings: MatchSettings, maps: Maps) -> Draft:
         """The draft of a match: its settings, on the first map that is its fleets, game
         settings and ship card, if any is."""
-        draft = cls(MapForm.of(settings), settings.seed, list(settings.agents))
+        draft = cls(
+            MapForm.of(settings), settings.seed, list(settings.agents), list(settings.temperatures)
+        )
         for name in maps.names():
             game_map = maps.find(name)
             if draft.on(game_map):
@@ -98,14 +104,15 @@ class Draft:
         return loaded.name if loaded is not None and self.on(loaded) else None
 
     def choose_map(self, name: str, maps: Maps) -> None:
-        """Load a map by name: its ships per team and its settings (the seed and the agents
-        stay); fails for an unknown name."""
+        """Load a map by name: its ships per team and its settings (the seed, the agents and
+        their temperatures stay); fails for an unknown name."""
         self.loaded = maps.find(name)
         self.form = MapForm.of(self.loaded)
 
     def settings(self) -> MatchSettings:
         """The match of the draft; fails saying what is wrong with it."""
-        return self.form.match(self.seed, tuple(spec.strip() for spec in self.agents))
+        agents = tuple(spec.strip() for spec in self.agents)
+        return self.form.match(self.seed, agents, tuple(self.temperatures))
 
 
 class Menu:
@@ -331,15 +338,25 @@ class Menu:
 
     def _agent(self, interface: Interface, team: int) -> None:
         """A team's agent (`agents.agent_control`), recorded as `new match/agent<team>`,
-        `new match/agent<team>/<kind>` and `new match/agent<team>/spec`."""
+        `new match/agent<team>/<kind>`, `new match/agent<team>/spec` and
+        `new match/agent<team>/runs`, and under a network its sampling temperature
+        (`new match/agent<team>/temperature`)."""
         draft = self.draft
+        name = f"new match/agent{team}"
         draft.agents[team], _ = agent_control(
             interface.controls,
-            f"new match/agent{team}",
+            name,
             team,
             draft.agents[team],
             110.0 * self.session.scale,
+            interface.runs,
         )
+        if agent_kind(draft.agents[team]) == NETWORK:
+            imgui.dummy(imgui.ImVec2(0.0, 0.0))
+            imgui.same_line(LABEL_WIDTH * self.session.scale)
+            draft.temperatures[team], _ = temperature_control(
+                interface.controls, name, draft.temperatures[team], -1.0
+            )
 
     def _choices(
         self,

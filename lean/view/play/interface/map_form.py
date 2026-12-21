@@ -30,7 +30,14 @@ from imgui_bundle import imgui
 from lean.game import core
 
 from ...maps import Map
-from ...match import MAP_SETTINGS, SCRIPTED, SPAWN_RULES, MatchSettings, tuned_values
+from ...match import (
+    MAP_SETTINGS,
+    OWN_TEMPERATURE,
+    SCRIPTED,
+    SPAWN_RULES,
+    MatchSettings,
+    tuned_values,
+)
 from .controls import button, switch, tooltip
 from .lineups import lineup_row
 from .text import TEAM_NAMES
@@ -124,10 +131,21 @@ class MapForm:
         """The form as a map of this name and place; fails saying what is wrong with it."""
         return Map(name, tuple(self.ships_per_team), self.game(), place, self.card)
 
-    def match(self, seed: int = 0, agents: tuple[str, str] = (SCRIPTED, SCRIPTED)) -> MatchSettings:
-        """A match on the form's map; fails saying what is wrong with it."""
+    def match(
+        self,
+        seed: int = 0,
+        agents: tuple[str, str] = (SCRIPTED, SCRIPTED),
+        temperatures: tuple[float, float] = (OWN_TEMPERATURE, OWN_TEMPERATURE),
+    ) -> MatchSettings:
+        """A match on the form's map (`temperatures`: each team's sampling temperature);
+        fails saying what is wrong with it."""
         return MatchSettings(
-            tuple(self.ships_per_team), seed, tuple(agents), self.game(), self.card
+            tuple(self.ships_per_team),
+            seed,
+            tuple(agents),
+            self.game(),
+            self.card,
+            tuple(temperatures),
         )
 
 

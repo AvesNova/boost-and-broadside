@@ -16,6 +16,7 @@ from imgui_bundle import imgui
 from .. import flight
 from ..selection import hit_test
 from . import fleets, flying, inspector, kill_feed, menus, minimap, scrubber, top_bar
+from .agents import LocalRuns
 from .controls import Controls
 from .layout import CARDS, Layout
 from .shortcuts import FLIGHT_KEYS, KEYS, SHORTCUTS
@@ -42,6 +43,9 @@ class Interface:
         self.scrubbing = False  # the scrubber's timeline is being dragged
         # A team's agent spec while it is typed in the fleets card (None: the match's shows).
         self.typed_sides: list[str | None] = [None, None]
+        # A team's temperature while its slider is dragged there (None: the match's shows).
+        self.dragged_temperatures: list[float | None] = [None, None]
+        self.runs = LocalRuns(session.options.runs)  # the runs an agent control offers
         self.styled = None  # the theme and scale the style was last set from
 
     # Cards ------------------------------------------------------------------------------------

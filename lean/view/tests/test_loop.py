@@ -8,11 +8,12 @@ import dataclasses
 
 import pytest
 
-from lean.view.match import SCRIPTED
+from lean.view.match import OWN_TEMPERATURE, SCRIPTED
 from lean.view.play import flight
+from lean.view.play.game_process import Game
 from lean.view.play.loop import MatchLoop
 
-from .test_branching import BRANCH, FLOWN, SETTINGS, TICKS, held_action, retuned, same
+from .test_branching import BRANCH, FLOWN, SETTINGS, TICKS, held_action, retuned, same, tempered
 
 pytestmark = pytest.mark.slow
 
@@ -141,6 +142,46 @@ def test_a_spec_that_does_not_load_leaves_the_match_and_the_settings_unchanged(l
     assert all(old is new for old, new in zip(frames, loop.frames)) and loop.failure is None
     assert loop.replay.last >= len(frames) - 1
     assert loop.step() and loop.position == BRANCH + 1  # the screen plays the match on
+
+
+def test_a_temperature_changed_mid_match_samples_at_it_from_the_tick_on_screen(checkpoint):
+    """Through the game process: the frames up to the tick stay the ones played, the frames
+    after it are the ones the match plays in this process when branched the same way (whose
+    actions the branching tests check against the network's logits), the settings take the
+    temperatures when the process answers, and the policy's own temperature again plays the
+    match as it went."""
+    own = tempered(checkpoint, OWN_TEMPERATURE)
+    greedy = tempered(checkpoint)
+    assert greedy.temperatures[0] != OWN_TEMPERATURE
+    expected = Game(own)
+    for _ in range(BRANCH):
+        expected.step()
+    expected.branch(BRANCH, greedy, None)
+    after = [expected.step() for _ in range(TICKS - BRANCH)]
+    loop = MatchLoop(own)
+    try:
+        received(loop, TICKS)
+        before = list(loop.frames[: TICKS + 1])
+        loop.seek(BRANCH)
+        loop.temper(greedy.temperatures)
+        assert loop.settings == own and loop.awaiting == 1  # until the process answers
+        received(loop, TICKS)
+        assert loop.settings == greedy and loop.wanted == (greedy, None)
+        assert loop.answers == [("branched", BRANCH)]
+        assert all(old is new for old, new in zip(before, loop.frames[: BRANCH + 1]))
+        played = loop.frames[BRANCH + 1 : TICKS + 1]
+        assert all(same(*pair) for pair in zip(played, after, strict=True))
+        assert not all(same(*pair) for pair in zip(played, before[BRANCH + 1 :], strict=True))
+        with pytest.raises(ValueError):  # no description takes it: nothing is asked
+            loop.temper((greedy.temperatures[0] - 1.0, OWN_TEMPERATURE))
+        assert loop.awaiting == 0 and loop.wanted == (greedy, None)
+        loop.seek(BRANCH)
+        loop.temper(own.temperatures)
+        received(loop, TICKS)
+        assert loop.settings == own
+        assert all(same(*pair) for pair in zip(before, loop.frames[: TICKS + 1], strict=True))
+    finally:
+        loop.close()
 
 
 def test_a_match_dealt_with_a_pilot_waits_for_its_inputs():

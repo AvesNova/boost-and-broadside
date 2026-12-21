@@ -111,11 +111,12 @@ class MapEditor:
         self.chosen = THIS_MATCH
 
     def play(self) -> None:
-        """A new match on the form, with the current match's seed and agents."""
+        """A new match on the form, with the current match's seed, agents and
+        temperatures."""
         session = self.session
         current = session.settings
         try:
-            settings = self.form.match(current.seed, current.agents)
+            settings = self.form.match(current.seed, current.agents, current.temperatures)
         except ValueError as error:
             self.message = str(error)
             return

@@ -11,14 +11,14 @@ import torch
 from lean import contract, game, model, scripted
 from lean.game import core
 from lean.learn import LearnConfig, WeightAverages, save_checkpoint, value_centres, value_knees
-from lean.model.agent import network, network_step
+from lean.model.agent import network, network_step, sample_joint
 from lean.model.policy import motion_after, motion_before, next_state_change
 from lean.model.privileged import privileged_record
 from lean.model.state_critic import state_critic_record
 from lean.model.value import decode_value, hl_gauss_targets, symexp
 from lean.scripted.opponent import dead_reckon
 from lean.view import predictions
-from lean.view.match import SCRIPTED, Match, MatchSettings
+from lean.view.match import OWN_TEMPERATURE, SCRIPTED, TEMPERATURE_RANGE, Match, MatchSettings
 from lean.view.play.game_process import Game
 from lean.view.snapshot import Snapshot
 
@@ -140,6 +140,77 @@ def test_the_full_pass_gives_the_acting_steps_joint_action_logits_and_carry(fiel
             assert made.value is None  # no support given: nothing to decode with
             carry = step.carry
             state, _ = game.tick(config, state, contract.split_joint(step.joint), generator)
+
+
+def test_the_policys_own_temperature_is_the_acting_steps_draw_and_another_keeps_its_logits():
+    """At the policy's own temperature the full pass samples network_step's joint action bit
+    for bit. At any other the logits, the carry and the generator's draws are the same, and
+    at the greedy one the action is the logits' most likely."""
+    policy = fresh_policy()
+    config, state, generator = dealt()
+    acting = network(policy, bf16=False)
+    carry = policy.initial_carry(1, sum(SIZES), "cpu")
+    offset = model.draw_position_offset(policy.config, 1, generator, "cpu")
+    greedy, hottest = TEMPERATURE_RANGE
+    others = (greedy, 0.5 * (greedy + OWN_TEMPERATURE), hottest)
+    differed = False
+    with torch.no_grad():
+        for tick in range(6):
+            view = game.observe(config, state, 0)
+            draw = torch.Generator().manual_seed(tick)
+            step = network_step(acting, view, carry, offset, draw)
+            own, _ = predictions.full_step(
+                policy,
+                False,
+                view,
+                carry,
+                offset,
+                torch.Generator().manual_seed(tick),
+                temperature=OWN_TEMPERATURE,
+            )
+            assert torch.equal(own.joint, step.joint)
+            assert torch.equal(own.logits, step.logits) and torch.equal(own.carry, step.carry)
+            for temperature in others:
+                drawn = torch.Generator().manual_seed(tick)
+                other, _ = predictions.full_step(
+                    policy, False, view, carry, offset, drawn, temperature=temperature
+                )
+                assert torch.equal(other.logits, step.logits)
+                assert torch.equal(other.carry, step.carry)
+                assert torch.equal(drawn.get_state(), draw.get_state())
+                differed = differed or not torch.equal(other.joint, step.joint)
+                if temperature == greedy:
+                    assert torch.equal(other.joint, step.logits.argmax(-1))
+            carry = step.carry
+            state, _ = game.tick(config, state, contract.split_joint(step.joint), generator)
+    assert differed  # another temperature is another match
+
+
+def test_a_colder_temperature_raises_the_modes_share_of_the_sampled_actions():
+    """One row of joint logits sampled many times at each temperature from the same draws:
+    the most likely action's share is all of them at the greedy temperature, falls as the
+    temperature rises, and is near the tempered distribution's own at each."""
+    rows = 4096
+    logits = torch.linspace(-1.0, 1.0, contract.JOINT).expand(rows, contract.JOINT)
+    mode = int(logits[0].argmax())
+    greedy, hottest = TEMPERATURE_RANGE
+    cold = 0.5 * (greedy + OWN_TEMPERATURE)
+    assert greedy < cold < OWN_TEMPERATURE < hottest
+    shares = {}
+    for temperature in (greedy, cold, OWN_TEMPERATURE, hottest):
+        generator = torch.Generator().manual_seed(SEED)
+        joint = predictions.sampled_joint(logits, temperature, generator)
+        assert joint.shape == (rows,) and int(joint.max()) < contract.JOINT
+        shares[temperature] = float((joint == mode).float().mean())
+    assert shares[greedy] == 1.0
+    assert shares[greedy] > shares[cold] > shares[OWN_TEMPERATURE] > shares[hottest]
+    for temperature in (cold, OWN_TEMPERATURE, hottest):
+        expected = float(torch.softmax(logits[0] / temperature, -1)[mode])
+        deviation = (expected * (1.0 - expected) / rows) ** 0.5
+        assert abs(shares[temperature] - expected) < 5.0 * deviation
+    own = predictions.sampled_joint(logits, OWN_TEMPERATURE, torch.Generator().manual_seed(SEED))
+    model_own = sample_joint(logits, torch.Generator().manual_seed(SEED))
+    assert torch.equal(own, model_own)
 
 
 def test_a_state_critic_too_small_for_the_match_steps_acting_only():

@@ -1,5 +1,6 @@
 """The game process's match without a process (`game_process.Game`): going back to a tick, a
-flown ship, a changed side, another ship card, and the bounded history."""
+flown ship, a changed side, another sampling temperature, another ship card, and the bounded
+history."""
 
 import dataclasses
 
@@ -7,9 +8,19 @@ import numpy as np
 import pytest
 import torch
 
-from lean.contract import FIRES
+from lean import game as rules
+from lean.contract import FIRES, split_joint
 from lean.game import card
-from lean.view.match import NEUTRAL, PLACED, SCRIPTED, MatchSettings, own_row
+from lean.view import predictions
+from lean.view.match import (
+    NEUTRAL,
+    OWN_TEMPERATURE,
+    PLACED,
+    SCRIPTED,
+    TEMPERATURE_RANGE,
+    MatchSettings,
+    own_row,
+)
 from lean.view.play import flight
 from lean.view.play.game_process import Game, Refused
 
@@ -191,6 +202,47 @@ def test_a_spec_that_does_not_load_leaves_the_game_as_it_was(unbranched, tmp_pat
         assert (game.tick, game.settings, game.pilot) == (BRANCH + 5, SETTINGS, None)
         assert game.moments == kept
     assert same(game.step(), unbranched[BRANCH + 6])
+
+
+# Another sampling temperature from a tick ---------------------------------------------------
+
+
+def tempered(checkpoint: str, temperature: float = TEMPERATURE_RANGE[0]) -> MatchSettings:
+    """SETTINGS with a network on team 0, sampling at `temperature` (the greedy one when not
+    given), against the scripted agent."""
+    return dataclasses.replace(
+        SETTINGS, agents=(checkpoint, SCRIPTED), temperatures=(temperature, OWN_TEMPERATURE)
+    )
+
+
+def test_a_temperature_changed_at_a_tick_samples_at_it_from_there_and_keeps_the_carry(checkpoint):
+    """From the branch's tick a greedy side's ships take the most likely joint action of the
+    network's own logits there (worked out here from the kept moment); the frames up to the
+    tick are another match's no more than before, the side keeps its carry, and going back
+    to the policy's own temperature plays the match as it went."""
+    own = tempered(checkpoint, OWN_TEMPERATURE)
+    game, before = played(own)
+    kept = game.moments[BRANCH]
+    greedy = tempered(checkpoint)
+    game.branch(BRANCH, greedy, None)
+    match = game.match
+    assert game.settings == greedy and game.tick == BRANCH
+    assert match.sides[0].carry is kept.sides[0].carry  # the side stays: no zero carry
+    with torch.no_grad():
+        view = rules.observe(match.config, kept.state, 0)
+        decided = predictions.network_decision(
+            kept.sides[0], view, kept.state, 0, torch.Generator()
+        )
+    likely = split_joint(decided.step.logits.argmax(-1))[0][match.ship_slots].numpy()
+    again = [game.step() for _ in range(TICKS - BRANCH)]
+    team = before[0].ships.team == 0
+    assert np.array_equal(again[0].ships.action[team], likely[team])
+    theirs = [frame.ships.action[team] for frame in before[BRANCH + 1 :]]
+    assert not np.array_equal([frame.ships.action[team] for frame in again], theirs)
+    game.branch(BRANCH, own, None)
+    assert all(same(game.step(), frame) for frame in before[BRANCH + 1 :])
+    with pytest.raises(Refused):  # no description takes it: the game stays as it was
+        game.branch(BRANCH, dataclasses.replace(own, seed=own.seed + 1), None)
 
 
 # Another ship card from a tick --------------------------------------------------------------

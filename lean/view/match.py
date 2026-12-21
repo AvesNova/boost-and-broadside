@@ -7,10 +7,12 @@ evaluation runner plays its seats: the policy from lean.eval.evaluator.load_poli
 checkpoint's model config, `nearest` applied), run on the team's view (lean.game.observe),
 its recurrent carry zeroed at the deal and carried from tick to tick, a position offset
 drawn once per game (scaled by the network's offset_span), the joint action sampled from its
-logits. The step is the policy's full pass (lean.view.predictions.network_decision), which
-gives lean.model.agent.network_step's joint action, logits and carry and the other heads
-with them. The scripted agent decides for every ship in one call; each team's ships take
-their own side's moves. The game half of the tick is lean.game.tick.
+logits, at the side's sampling temperature (`MatchSettings.temperatures`; 1, the policy's own
+distribution, by default). The step is the policy's full pass
+(lean.view.predictions.network_decision), which gives lean.model.agent.network_step's joint
+action, logits and carry and the other heads with them. The scripted agent decides for
+every ship in one call; each team's ships take their own side's moves. The game half of the
+tick is lean.game.tick.
 
 Every frame carries what each side knows and predicts (lean.view.snapshot.Predictions): a
 network side's outputs of the tick that led to it, and each team's memory of the enemies it
@@ -20,8 +22,8 @@ plays the same whether or not anyone reads them.
 One ship may be flown (`Match.pilot`): its side still decides for the whole team (a network
 side's carry moves on as ever) and the pilot's action then replaces that ship's row. A match
 can be kept at a tick and played on from there exactly as it went (`Match.moment`,
-`Match.restore`), and its agents, its ship card and its pilot can change between ticks
-(`Match.change`): the live window's branching (lean.view.play.game_process).
+`Match.restore`), and its agents, their temperatures, its ship card and its pilot can change
+between ticks (`Match.change`): the live window's branching (lean.view.play.game_process).
 
 A match may tune the ships (`MatchSettings.card`: the card fields that differ from the game's
 own, by ship type). The ship card is the process's (lean.game.card.CARD), so a tuned match
@@ -44,9 +46,10 @@ from lean.contract import State, split_joint
 from lean.eval.evaluator import load_policy
 from lean.eval.store import network_agents
 from lean.game import card, core, tuning
+from lean.learn import load_checkpoint
 from lean.model import draw_position_offset
 
-from . import predictions
+from . import predictions, trained
 from .index_map import IndexGrid, build
 from .snapshot import Fields, Heads, Predictions, Snapshot, fields_of, snapshot
 
@@ -234,6 +237,29 @@ def checked_agent(spec: str) -> str:
     return spec
 
 
+# A network side's sampling temperature: 1 samples the policy's own distribution, 0 takes its
+# most likely action. The range is the old fleets card's slider's.
+OWN_TEMPERATURE = predictions.OWN_TEMPERATURE
+TEMPERATURE_RANGE = (predictions.GREEDY_TEMPERATURE, 2.0)
+
+
+def checked_temperatures(temperatures, agents: tuple[str, str]) -> tuple[float, float]:
+    """Each team's sampling temperature as a description holds it: a number within
+    TEMPERATURE_RANGE per team (a whole number stands for a float), and OWN_TEMPERATURE for
+    a scripted side, which has none. Fails naming the value."""
+    if not isinstance(temperatures, list | tuple) or len(temperatures) != len(agents):
+        raise ValueError(f"temperatures {temperatures!r}: one per team")
+    low, high = TEMPERATURE_RANGE
+    checked = []
+    for spec, value in zip(agents, temperatures, strict=True):
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = float(value)
+        if type(value) is not float or not low <= value <= high:
+            raise ValueError(f"temperature {value!r}: a number from {low:g} to {high:g}")
+        checked.append(OWN_TEMPERATURE if spec == SCRIPTED else value)
+    return tuple(checked)
+
+
 def side_name(spec: str) -> str:
     """A short name for an agent spec: "scripted", or the checkpoint's run folder (or file)
     with its options."""
@@ -252,15 +278,18 @@ class MatchSettings:
     """One match, the one description every way of starting one fills (the videos, the live
     window, a saved map): ships per team, the map's game settings (`game`: the GameConfig
     fields of MAP_SETTINGS that differ from the game's own), the seed, each team's agent
-    (`agents`: "scripted" or a `net:` spec, team 0 first; `checked_agent`) and the ships'
+    (`agents`: "scripted" or a `net:` spec, team 0 first; `checked_agent`), the ships'
     tuning (`card`: by ship type, the card fields that differ from the game's own row;
-    `map_card`)."""
+    `map_card`) and each team's sampling temperature (`temperatures`: a network side samples
+    its actions at it, OWN_TEMPERATURE being the policy's own distribution; a scripted side
+    has none and holds OWN_TEMPERATURE; `checked_temperatures`)."""
 
     ships_per_team: tuple[int, int] = (4, 4)
     seed: int = 0
     agents: tuple[str, str] = (SCRIPTED, SCRIPTED)
     game: dict = dataclasses.field(default_factory=dict)
     card: dict = dataclasses.field(default_factory=dict)
+    temperatures: tuple[float, float] = (OWN_TEMPERATURE, OWN_TEMPERATURE)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "game", map_game(self.game))
@@ -275,6 +304,8 @@ class MatchSettings:
             raise ValueError(f"agents {self.agents}: one per team")
         for spec in self.agents:
             checked_agent(spec)
+        temperatures = checked_temperatures(self.temperatures, self.agents)
+        object.__setattr__(self, "temperatures", temperatures)
 
     def game_config(self) -> core.GameConfig:
         """The core game (GameConfig()) with this match's map settings."""
@@ -288,10 +319,10 @@ class MatchSettings:
 
 # What a match can change between ticks (`Match.change`); the rest of a description is the
 # deal's.
-BRANCHED = ("agents", "card")
+BRANCHED = ("agents", "card", "temperatures")
 SETTINGS_ENTRIES = ("ships_per_team", "seed", "agents", "game")
 # The entries added since, with what a file written before them means.
-LATER_ENTRIES = {"card": {}}
+LATER_ENTRIES = {"card": {}, "temperatures": [OWN_TEMPERATURE, OWN_TEMPERATURE]}
 
 
 def settings_to_json(settings: MatchSettings) -> dict:
@@ -308,6 +339,7 @@ def settings_to_json(settings: MatchSettings) -> dict:
         "agents": list(settings.agents),
         "game": game,
         "card": {name: dict(fields) for name, fields in settings.card.items()},
+        "temperatures": list(settings.temperatures),
     }
 
 
@@ -336,8 +368,10 @@ def settings_from_json(data: dict) -> MatchSettings:
 @dataclasses.dataclass
 class NetworkSide:
     """A team played by a network: its policy (the weights, in eval mode) and precision, its
-    policy config, its recurrent carry and its position offset for this game, and the
-    critic's support its values are decoded with (None: not known, no values shown)."""
+    policy config, its recurrent carry and its position offset for this game, the critic's
+    support its values are decoded with (None: not known, no values shown) and the game its
+    checkpoint records it was trained on (`lean.view.trained.Recorded`; None: none
+    recorded)."""
 
     policy: object
     bf16: bool
@@ -345,28 +379,32 @@ class NetworkSide:
     carry: torch.Tensor
     offset: torch.Tensor
     support: object = None
+    trained: trained.Recorded | None = None
 
 
 def load_side(spec: str) -> tuple:
     """The policy of one `net:` spec (a single weights kind) on the CPU and its bf16 setting,
-    as lean.eval.evaluator.load_policy gives them, and the critic's support from the
-    checkpoint's learn config (lean.view.predictions.checkpoint_value_support; None when it
-    is not known). Fails when the spec does not load."""
+    as lean.eval.evaluator.load_policy gives them, the critic's support from the
+    checkpoint's learn config (lean.view.predictions.learned_value_support; None when it is
+    not known) and the game the checkpoint records it was trained on
+    (lean.view.trained.recorded_game; None when it records none). Fails when the spec does
+    not load."""
     agents = network_agents(spec)
     if len(agents) != 1:
         raise ValueError(f"{spec!r}: one weights kind per side, not {len(agents)}")
     policy, bf16 = load_policy(agents[0], "cpu")
-    return policy, bf16, predictions.checkpoint_value_support(agents[0].checkpoint, policy.config)
+    checkpoint = load_checkpoint(agents[0].checkpoint, "cpu")
+    support = predictions.learned_value_support(checkpoint["learn_config"], policy.config)
+    return policy, bf16, support, trained.recorded_game(checkpoint)
 
 
 def seated(loaded: tuple, slots: int, generator: torch.Generator) -> NetworkSide:
     """A loaded policy (`load_side`) as a side: a zero carry for `slots` ships and a position
     offset drawn from `generator`."""
-    policy, bf16, support = loaded
+    policy, bf16, support, recorded = loaded
     offset = draw_position_offset(policy.config, 1, generator, "cpu")
-    return NetworkSide(
-        policy, bf16, policy.config, policy.initial_carry(1, slots, "cpu"), offset, support
-    )
+    carry = policy.initial_carry(1, slots, "cpu")
+    return NetworkSide(policy, bf16, policy.config, carry, offset, support, recorded)
 
 
 NEUTRAL = (0, 0, 0)  # an action row [stick, power, fire] that flies straight, coasting, no shot
@@ -376,10 +414,11 @@ NEUTRAL = (0, 0, 0)  # an action row [stick, power, fire] that flies straight, c
 class Moment:
     """A match at one tick, with all it takes to play on from there exactly as it went: the
     game state (its ship constants with it), the generator's state, the description as of
-    this tick (its agents and its card: `BRANCHED`), each team's network side (the weights,
-    the carry and the offset as of this tick; None for a scripted side), the flown ship and
-    whether the game is over. The tensors are the match's own, never changed in place (every
-    tick makes new ones), so keeping a moment copies only the generator's state."""
+    this tick (its agents, their temperatures and its card: `BRANCHED`), each team's network
+    side (the weights, the carry and the offset as of this tick; None for a scripted side),
+    the flown ship and whether the game is over. The tensors are the match's own, never
+    changed in place (every tick makes new ones), so keeping a moment copies only the
+    generator's state."""
 
     state: object
     generator: torch.Tensor
@@ -451,6 +490,16 @@ class Match:
         """The ticks played so far."""
         return int(self.state.tick[0])
 
+    def warnings(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Per team, what differs between the game its network's checkpoint records it was
+        trained on and the match as it plays now (`lean.view.trained.differences`). None
+        for a scripted side, a checkpoint that records no game, and a network flown on its
+        training game: a warning to show, never a reason to refuse the side."""
+        return tuple(
+            () if side is None else trained.differences(side.trained, self.settings)
+            for side in self.sides
+        )
+
     def checked_pilot(self, pilot: int | None) -> int | None:
         """A flown ship as the match takes it: None, or the index of one of its ships."""
         if pilot is not None and not 0 <= pilot < len(self.ship_slots):
@@ -471,7 +520,7 @@ class Match:
                 continue
             view = game.observe(self.config, state, team)
             step, self.decided[team] = predictions.network_decision(
-                side, view, state, team, self.generator
+                side, view, state, team, self.generator, self.settings.temperatures[team]
             )
             side.carry = step.carry
             mine = (state.team == team)[..., None]
@@ -553,8 +602,9 @@ class Match:
         self.settings = moment.settings
 
     def checked_change(self, settings: MatchSettings) -> MatchSettings:
-        """A description this match can play on as: its own but for the entries of BRANCHED,
-        with a card the game can fly (`flown_row`). Fails naming what else differs."""
+        """A description this match can play on as: its own but for the entries of BRANCHED
+        (its agents, their temperatures and its card), with a card the game can fly
+        (`flown_row`). Fails naming what else differs."""
         fixed = [
             field.name
             for field in dataclasses.fields(MatchSettings)
@@ -613,9 +663,10 @@ class Match:
         self.settings = dataclasses.replace(self.settings, card=tuned)
 
     def change(self, settings: MatchSettings, loaded: dict, pilot: int | None) -> None:
-        """From this tick on the match plays as `settings` (`checked_change`: its agents and
-        its card may differ) and this ship is flown (None: none). A card that differs goes
-        in place first (`retune`). A side whose spec stays keeps its carry; a network side
+        """From this tick on the match plays as `settings` (`checked_change`: its agents,
+        their temperatures and its card may differ) and this ship is flown (None: none). A
+        card that differs goes in place first (`retune`). A side whose spec stays keeps its
+        carry and samples at the description's temperature from here; a network side
         that joins (`loaded`: its policy, from `load`) starts from a zero carry, its position
         offset drawn from the match's generator, team 0 first. A description that differs in
         nothing changes nothing: the match plays on as it would have."""
