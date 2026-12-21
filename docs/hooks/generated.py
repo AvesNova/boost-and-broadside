@@ -16,6 +16,7 @@ The code's package name is written once, in `CODE`: every generator imports thro
 `_module`, so a rename of the package is one edit here.
 """
 
+import argparse
 import ast
 import dataclasses
 import importlib
@@ -390,6 +391,189 @@ def versions() -> str:
     return f"{table}\n\nExtras: {extras}. Dependency groups installed by default: {groups}."
 
 
+# Guides
+
+
+class _Parsed(Exception):
+    """Raised in place of a parse: carries the parser a command built."""
+
+
+def _parser(module: str, function: str = "main") -> argparse.ArgumentParser:
+    """The argparse parser the command `module.function` builds, taken at its `parse_args`
+    call: the function runs with an empty command line up to the parse and no further."""
+
+    def taken(self, *arguments, **keywords):
+        raise _Parsed(self)
+
+    originals = argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args
+    argv, sys.argv = sys.argv, [module]
+    argparse.ArgumentParser.parse_args = argparse.ArgumentParser.parse_known_args = taken
+    try:
+        getattr(_module(module), function)()
+    except _Parsed as parsed:
+        return parsed.args[0]
+    finally:
+        argparse.ArgumentParser.parse_args, argparse.ArgumentParser.parse_known_args = originals
+        sys.argv = argv
+    raise ValueError(f"{module}.{function} parsed no command line")
+
+
+def _conditional_defaults(module: str, function: str = "main") -> dict[str, str]:
+    """Flag to the source of its `default=`, for the `add_argument` calls of a function whose
+    default is chosen by a condition (the device: the build machine's is not the reader's)."""
+    tree = ast.parse(inspect.getsource(_module(module))).body
+    body = next(node for node in tree if getattr(node, "name", None) == function)
+    out = {}
+    for node in ast.walk(body):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "add_argument":
+            flags = [a.value for a in node.args if isinstance(a, ast.Constant)]
+            for keyword in node.keywords:
+                conditional = any(isinstance(part, ast.IfExp) for part in ast.walk(keyword.value))
+                if keyword.arg == "default" and flags and conditional:
+                    out[flags[0]] = ast.unparse(keyword.value)
+    return out
+
+
+def _takes(action: argparse.Action) -> str:
+    """What an argument takes: its choices, its metavar or its type's name; "" for a switch."""
+    if action.nargs == 0:
+        return ""
+    if action.choices is not None:
+        return ", ".join(_code(choice) for choice in action.choices)
+    if isinstance(action.metavar, tuple):
+        return _code(" ".join(action.metavar))
+    name = action.metavar or getattr(action.type, "__name__", "str" if action.type is None else "")
+    many = " ..." if action.nargs in ("+", "*") or isinstance(action.nargs, int) else ""
+    return _code(f"{name}{many}")
+
+
+def _parser_default(action: argparse.Action, conditional: dict[str, str]) -> str:
+    """An argument's default as a cell: "required", blank for none, a conditional default's
+    source, a path relative to the repository root."""
+    name = (action.option_strings or [action.dest])[0]
+    if action.required or (not action.option_strings and action.nargs is None):
+        return "required"
+    if name in conditional:
+        return _code(conditional[name])
+    default = action.default
+    if default is None or default in ("", [], ()):
+        return ""
+    if isinstance(default, pathlib.Path) and default.is_absolute():
+        default = posixpath.relpath(default.as_posix(), ROOT.as_posix())
+    return _code(_number(default))
+
+
+def _parser_table(parser: argparse.ArgumentParser, conditional: dict[str, str] | None = None):
+    """A parser's arguments and flags: what each takes, its default and its help text."""
+    rows = []
+    for action in parser._actions:
+        if isinstance(action, argparse._HelpAction | argparse._SubParsersAction):
+            continue
+        names = ", ".join(_code(name) for name in action.option_strings) or _code(action.dest)
+        text = (action.help or "") % {**vars(action), "prog": parser.prog}
+        rows.append((
+            names,
+            _takes(action),
+            _parser_default(action, conditional or {}),
+            _text(" ".join(text.split())),
+        ))  # fmt: skip
+    return _table(("Argument or flag", "Takes", "Default", "Help in the source"), rows)
+
+
+def _subcommand_tables(parser: argparse.ArgumentParser) -> str:
+    """One table per subcommand of a parser that has arguments, under the subcommand's name;
+    then the subcommands without arguments."""
+    commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {choice.dest: choice.help for choice in commands._choices_actions}
+    blocks, bare = [], []
+    for name, sub in commands.choices.items():
+        if len(sub._actions) == 1:  # the help flag alone
+            bare.append(_code(name))
+            continue
+        title = f"**{_code(name)}**" + (f": {helps[name]}" if helps.get(name) else "")
+        blocks.append(f"{title}\n\n{_parser_table(sub)}")
+    if bare:
+        blocks.append("Without arguments: " + ", ".join(bare) + ".")
+    return "\n\n".join(blocks)
+
+
+def train_flags() -> str:
+    """The trainer's flags (the parser train.main builds): what each takes, its default and
+    its help text."""
+    return _parser_table(_parser("train"), _conditional_defaults("train"))
+
+
+def smoke_settings() -> str:
+    """The LearnConfig fields the trainer's smoke run changes (train.smoke_config), beside
+    their defaults."""
+    smoke = _module("train").smoke_config()
+    default = _module("learn.config").LearnConfig()
+    rows = [
+        (
+            _code(field.name),
+            _code(_number(getattr(smoke, field.name))),
+            _code(_number(getattr(default, field.name))),
+        )
+        for field in dataclasses.fields(smoke)
+        if getattr(smoke, field.name) != getattr(default, field.name)
+    ]
+    return _table(("Field", "Smoke run", "Default"), rows)
+
+
+def eval_flags() -> str:
+    """The flags of the evaluation's store commands (the parser eval.__main__.main builds for
+    play, report, elo, styles, crossover, ladder and ratio)."""
+    return _parser_table(_parser("eval.__main__"), _conditional_defaults("eval.__main__"))
+
+
+def rate_flags() -> str:
+    """The flags of the evaluation's rate command (the parser eval.rate.main builds)."""
+    return _parser_table(_parser("eval.rate"))
+
+
+def leaderboard_flags() -> str:
+    """The arguments of the evaluation's leaderboard and gap commands (the subparsers
+    eval.leaderboard.main builds)."""
+    return _subcommand_tables(_parser("eval.leaderboard"))
+
+
+def experiment_flags() -> str:
+    """The experiment runner's arguments and flags (the parser experiment.__main__.main
+    builds)."""
+    return _parser_table(_parser("experiment.__main__"))
+
+
+def runcodes_flags() -> str:
+    """The run-code commands and their arguments (the subparsers of
+    runcodes.__main__.build_parser)."""
+    return _subcommand_tables(_module("runcodes.__main__").build_parser())
+
+
+def video_flags() -> str:
+    """The flags of the video command (the parser view.video.main builds)."""
+    return _parser_table(_parser("view.video"))
+
+
+def overlay_names() -> str:
+    """The live window's prediction overlays (play.overlays.OVERLAYS): name, label and what
+    each draws."""
+    rows = [
+        (_code(name), _text(label), _text(text))
+        for name, label, text in _module("view.play.overlays").OVERLAYS
+    ]
+    return _table(("Name", "Label", "Draws"), rows)
+
+
+def backup_flags() -> str:
+    """The flags of the backup command (the parser tool.hf_backup.main builds)."""
+    return _parser_table(_parser("tool.hf_backup"))
+
+
+def offload_flags() -> str:
+    """The flags of the offload command (the parser tool.hf_offload.main builds)."""
+    return _parser_table(_parser("tool.hf_offload"))
+
+
 # ------------------------------------------------------------------ the hook
 
 BLOCKS: dict[str, Callable[..., str]] = {
@@ -411,6 +595,18 @@ BLOCKS: dict[str, Callable[..., str]] = {
     "play-themes": play_themes,
     "packages": packages,
     "versions": versions,
+    # Guides
+    "train-flags": train_flags,
+    "smoke-settings": smoke_settings,
+    "eval-flags": eval_flags,
+    "rate-flags": rate_flags,
+    "leaderboard-flags": leaderboard_flags,
+    "experiment-flags": experiment_flags,
+    "runcodes-flags": runcodes_flags,
+    "video-flags": video_flags,
+    "overlay-names": overlay_names,
+    "backup-flags": backup_flags,
+    "offload-flags": offload_flags,
     "block-names": lambda: block_names(),
 }
 
