@@ -768,7 +768,16 @@
   "model.aggression_input": false,
   "model.ship_attention_nearest": null,
   "learn.aggression_in_bc": false,
-  "learn.aggression_scales_rewards": false
+  "learn.aggression_scales_rewards": false,
+  "learn.aggression_mode": "dial",
+  "learn.aggression_varied_levels": [
+   "damage_dealt",
+   "damage_taken",
+   "kill",
+   "death",
+   "outcome"
+  ],
+  "model.aggression_level_inputs": 0
  },
  "epochs": [
   {

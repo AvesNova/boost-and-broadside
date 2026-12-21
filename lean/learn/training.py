@@ -976,14 +976,19 @@ def reward_tally(reward: Tensor, own: Tensor, aggression: Tensor | None) -> Tens
     """(LEVELS + 3,) float64, to be summed over batches: each critic level's reward summed over
     the own rows (reward (..., LEVELS), own (...) bool), the own rows' count, then among them
     the rows at the neutral dial (a = 1; every row without an "aggression" record) and the sum
-    of their ln a (`aggression` (...) or None)."""
+    of their ln a (`aggression` (...) or None). Weights per level (`aggression` (..., K),
+    aggression_mode "levels"): neutral when every weight is 1, and each row's mean |ln w| in
+    place of ln a."""
     weight = own.to(reward.dtype)
     count = weight.sum()
     if aggression is None:
         neutral, log_sum = count, torch.zeros_like(count)
     else:
-        neutral = ((aggression == 1.0).to(reward.dtype) * weight).sum()
-        log_sum = (aggression.log() * weight).sum()
+        at_one, log_aggression = aggression == 1.0, aggression.log()
+        if aggression.dim() > own.dim():
+            at_one, log_aggression = at_one.all(-1), log_aggression.abs().mean(-1)
+        neutral = (at_one.to(reward.dtype) * weight).sum()
+        log_sum = (log_aggression * weight).sum()
     level_sums = (reward * weight[..., None]).flatten(0, -2).sum(0)
     return torch.cat([level_sums, torch.stack([count, neutral, log_sum])]).double()
 

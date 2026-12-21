@@ -784,6 +784,40 @@ def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_pa
     assert starts and all("speed" not in start for start in starts)
 
 
+def test_a_levels_run_starts_rl_from_a_dial_bc_checkpoint(monkeypatch, tmp_path):
+    """--start from a dial run's BC checkpoint with {"aggression_mode": "levels"}: the dial's
+    one-column encoder is dropped, the per-level one starts at zero, the rest loads; RL trains
+    with (E, N, 5) weights and the checkpoints load as the evaluator loads them."""
+    dial = tmp_path / "dial.json"
+    dial.write_text(json.dumps({"learn": {"aggression_dial": True}}))
+    levels = tmp_path / "levels.json"
+    levels.write_text(json.dumps({"learn": {"aggression_dial": True, "aggression_mode": "levels"}}))
+    run(monkeypatch, "--stage", "bc", "--settings", str(dial), "--out", str(tmp_path / "bc"))
+    out = tmp_path / "rl"
+    start = tmp_path / "bc" / "bc.pt"
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--settings",
+        str(levels),
+        "--start",
+        str(start),
+        "--out",
+        str(out),
+    )
+    checkpoint = load_checkpoint(out / "rl.pt", "cpu")
+    config = checkpoint["model_config"]
+    assert not config.aggression_input and config.aggression_level_inputs == 5
+    weights = policy_weights(checkpoint, "ema")
+    assert "aggression_encoder.weight" not in weights
+    assert weights["aggression_level_encoder.weight"].shape[1] == 5
+    model.Policy(config).load_state_dict(weights)
+    (resumable,) = sorted((out / "checkpoints").glob("rl_*.pt"))
+    carry = load_checkpoint(resumable, "cpu")["carry"]
+    assert carry.aggression.shape[-1] == 5
+
+
 @pytest.mark.parametrize(
     "learn_settings",
     [

@@ -337,7 +337,8 @@ def checkpoint_learn_config(saved: dict) -> LearnConfig:
 # heads' (lean.model.policy.OPTIONAL_HEADS: one group of heads, fresh whenever its heads
 # change; the horizon heads need a checkpoint with a longer next-state horizon, and
 # angle_column is not among them: it widens the next-state head) and the aggression dial's
-# input (set from LearnConfig.aggression_dial).
+# inputs (set from LearnConfig.aggression_dial and aggression_mode: a dial checkpoint may start
+# a "levels" run, whose per-level encoder starts fresh and the dial's is dropped).
 START_MODEL_FIELDS = (
     "privileged_critic",
     "privileged_hidden",
@@ -353,6 +354,7 @@ START_MODEL_FIELDS = (
     "horizon_incoming",
     "horizon_shield",
     "aggression_input",
+    "aggression_level_inputs",
 )
 # The policy's optional modules and the ModelConfig fields that shape each: from --start, a
 # module whose fields differ from the checkpoint's takes the new policy's fresh weights (or
@@ -369,6 +371,7 @@ OPTIONAL_MODULES = {
     "opponent_win_rate_encoder.": ("opponent_win_rate_critic",),
     "optional_heads.": ("enemy_action_head", "horizon_fate", "horizon_incoming", "horizon_shield"),
     "aggression_encoder.": ("aggression_input",),
+    "aggression_level_encoder.": ("aggression_level_inputs",),
 }
 
 
@@ -1248,7 +1251,7 @@ def fresh_model_config(arguments, game_config, config: LearnConfig, model_settin
         model.ModelConfig.for_arena(
             game_config.arena_radius,
             value_level_names=config.level_names,
-            aggression_input=config.aggression_dial,
+            **config.aggression_model_fields,
             **architecture,
         ),
         model_settings,
@@ -1289,10 +1292,11 @@ def start_model_config(
 ):
     """The model of a run from --start: the checkpoint's `start_config` with the model
     settings' START_MODEL_FIELDS and then the model flags (model_flags), the state critic
-    sized for the run (run_sized); aggression_input follows the learner's aggression_dial (a
-    checkpoint without the dial's input gets a fresh, zero one)."""
+    sized for the run (run_sized); the dial's inputs follow the learner's
+    (LearnConfig.aggression_model_fields: a checkpoint without the run's input gets a fresh,
+    zero one)."""
     changes = {name: value for name, value in model_settings.items() if name in START_MODEL_FIELDS}
-    changes["aggression_input"] = config.aggression_dial
+    changes.update(config.aggression_model_fields)
     flags = {
         name: value for name, value in model_flags(arguments).items() if name in START_MODEL_FIELDS
     }
@@ -1988,11 +1992,14 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             f"{config.level_names} (LearnConfig.objective_levels, single_critic): a checkpoint "
             "from before the objective levels were optional has 5; a single critic has 1"
         )
-    if policy.config.aggression_input != config.aggression_dial:
+    needed = config.aggression_model_fields
+    held = {name: getattr(policy.config, name) for name in needed}
+    if held != needed:
         raise ValueError(
-            f"the policy's aggression_input is {policy.config.aggression_input} and the "
-            f"learner's aggression_dial {config.aggression_dial}: the dial needs the input "
-            "(a checkpoint's model keeps its own; start a fresh run to change it)"
+            f"the policy's dial inputs are {held} and the learner's dial (aggression_dial "
+            f"{config.aggression_dial}, aggression_mode {config.aggression_mode!r}) needs "
+            f"{needed} (a checkpoint's model keeps its own; start a fresh run or --start to "
+            "change it)"
         )
     target_network = None
     score = None

@@ -79,8 +79,9 @@ class Evaluator:
     def policy(self, agent: NetworkAgent) -> tuple:
         """(the agent's lean.model.Policy, its precision: the bf16 setting it was trained with);
         the checkpoint's model config, with the agent's ship_attention_nearest when set, playing
-        at the agent's aggression dial (ValueError for a dial other than 1 on a network trained
-        without the dial's input)."""
+        at the agent's aggression dial or level weights (ValueError for a dial other than 1 on
+        a network trained without the dial's input, or level weights not matching the
+        network's aggression_level_inputs)."""
         if agent.id not in self.policies:
             checkpoint = load_checkpoint(agent.checkpoint, self.device)
             config = checkpoint["model_config"]
@@ -97,6 +98,14 @@ class Evaluator:
                         f"only at aggression 1, not {agent.aggression}"
                     )
                 policy.log_aggression.fill_(math.log(agent.aggression))
+            if agent.levels is not None:
+                if len(agent.levels) != config.aggression_level_inputs:
+                    raise ValueError(
+                        f"{agent.checkpoint} has {config.aggression_level_inputs} level "
+                        f"weights (aggression_level_inputs), not the {len(agent.levels)} of "
+                        f"levels={'/'.join(f'{weight:g}' for weight in agent.levels)}"
+                    )
+                policy.log_aggression.copy_(torch.tensor(agent.levels, device=self.device).log())
             self.policies[agent.id] = (policy.eval(), checkpoint["learn_config"]["bf16"])
         return self.policies[agent.id]
 

@@ -13,7 +13,7 @@ from lean.learn.rewards import aggression_scales
 from lean.learn.rollout import act, draw_aggression, seats, with_aggression
 from lean.learn.store import RolloutStore
 from lean.learn.tests.setting import small
-from lean.learn.training import mixed_advantages, target_pass
+from lean.learn.training import mixed_advantages, reward_tally, target_pass
 from lean.model.feedforward import SAME_TEAM
 
 DIAL = model.ModelConfig(aggression_input=True)
@@ -270,3 +270,174 @@ def test_the_dial_refuses_packed_games():
             packing="fixed_row",
             team_size_maximum=4,
         )
+
+
+LEVELS = LearnConfig(aggression_dial=True, aggression_mode="levels")
+LEVEL_INPUTS = model.ModelConfig(**LEVELS.aggression_model_fields)
+
+
+def levels_run(envs: int = 4, sampling: str = "team", **overrides):
+    """small()'s run with weights per level and their input."""
+    return small(
+        envs,
+        model_config=model.ModelConfig(
+            **dataclasses.replace(LEVELS, **overrides).aggression_model_fields
+        ),
+        aggression_dial=True,
+        aggression_mode="levels",
+        aggression_sampling=sampling,
+        **overrides,
+    )
+
+
+def test_the_model_fields_follow_the_mode():
+    assert LearnConfig().aggression_model_fields == {
+        "aggression_input": False,
+        "aggression_level_inputs": 0,
+    }
+    assert LearnConfig(aggression_dial=True).aggression_model_fields == {
+        "aggression_input": True,
+        "aggression_level_inputs": 0,
+    }
+    assert LEVELS.aggression_model_fields == {
+        "aggression_input": False,
+        "aggression_level_inputs": 5,
+    }
+    four = LearnConfig(
+        aggression_dial=True,
+        aggression_mode="levels",
+        aggression_varied_levels=("damage_dealt", "damage_taken", "kill", "death"),
+    )
+    assert four.aggression_model_fields["aggression_level_inputs"] == 4
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"aggression_mode": "both"},
+        {"aggression_mode": "levels", "aggression_varied_levels": ("kill",)},
+        {"aggression_mode": "levels", "aggression_varied_levels": ("kill", "kill")},
+        {"aggression_mode": "levels", "aggression_varied_levels": ("kill", "objective")},
+    ],
+)
+def test_the_levels_mode_refuses_bad_settings(fields):
+    with pytest.raises(ValueError, match="aggression_"):
+        LearnConfig(aggression_dial=True, **fields)
+
+
+@pytest.mark.parametrize("sampling", ["team", "ship"])
+def test_the_level_weights_are_log_uniform_with_geometric_mean_one(sampling):
+    """Each ship's five weights: ln w a uniform draw in [ln 0.5, ln 2] less the five draws'
+    mean (so their product is 1); a quarter of the deals all 1; per team shared ("team") or
+    per ship ("ship")."""
+    config = dataclasses.replace(LEVELS, aggression_sampling=sampling)
+    deals, slots = 20_000, 6
+    team = torch.tensor([0, 0, 0, 1, 1, 1]).expand(deals, slots)
+    weights = draw_aggression(config, team, torch.Generator().manual_seed(1))
+    assert weights.shape == (deals, slots, 5)
+    logs = weights.log()
+    assert torch.allclose(logs.sum(-1), torch.zeros(deals, slots), atol=1e-5)
+    neutral = (weights == 1.0).all(-1).all(-1)
+    assert abs(neutral.float().mean().item() - 0.25) < 0.015
+    drawn = logs[~neutral]
+    # A uniform's variance (ln 4)^2 / 12, times 4/5 after taking off the mean of five.
+    assert abs(drawn.var().item() - 0.8 * math.log(4.0) ** 2 / 12) < 0.01
+    assert drawn.abs().max() <= 0.8 * math.log(4.0) + 1e-5
+    first, second = weights[~neutral][:, :3], weights[~neutral][:, 3:]
+    if sampling == "team":
+        assert (first == first[:, :1]).all() and (second == second[:, :1]).all()
+        assert (first[:, 0] != second[:, 0]).all(-1).float().mean() > 0.99
+    else:
+        assert (first[:, 0] != first[:, 1]).all(-1).float().mean() > 0.99
+    ones = draw_aggression(config, team[:3], torch.Generator(), False)
+    assert torch.equal(ones, torch.ones(3, slots, 5))
+
+
+def test_the_level_scales_put_each_weight_on_its_level_and_one_elsewhere():
+    """aggression_scales in "levels" mode: each varied level takes its column's weight, the
+    rest (the outcome when it does not vary) 1; the mix multiplies the advantages so."""
+    weights = torch.tensor([[2.0, 0.5, 1.5, 1.0, 0.25]])
+    scales = aggression_scales(LEVELS, weights)
+    for column, name in enumerate(LEVELS.aggression_varied_levels):
+        assert scales[0, LEVELS.level(name)] == weights[0, column]
+    four = LearnConfig(
+        aggression_dial=True,
+        aggression_mode="levels",
+        aggression_varied_levels=("damage_dealt", "damage_taken", "kill", "death"),
+    )
+    scales = aggression_scales(four, weights[:, :4])
+    assert scales[0, four.level("outcome")] == 1.0
+    assert torch.equal(
+        scales[0, [four.level(name) for name in four.aggression_varied_levels]], weights[0, :4]
+    )
+    advantages = torch.randn(1, len(LEVELS.level_names))
+    assert torch.allclose(
+        mixed_advantages(LEVELS, advantages, weights),
+        advantages * aggression_scales(LEVELS, weights),
+    )
+
+
+def test_the_level_input_at_one_leaves_the_policy_as_without_it_and_the_buffer_fills_rows():
+    """ln w = 0 everywhere adds nothing (the outputs of the same weights without the input);
+    an observation without the columns takes them from the (K,) buffer on every own-team row."""
+    torch.manual_seed(0)
+    plain = model.Policy(model.ModelConfig())
+    levelled = model.Policy(LEVEL_INPUTS)
+    levelled.load_state_dict(plain.state_dict(), strict=False)
+    assert levelled.aggression_encoder is None
+    assert levelled.aggression_level_encoder.weight.shape[1] == 5
+    with torch.no_grad():
+        levelled.aggression_level_encoder.weight.normal_()
+    _, game_config, _, _, state, _, _ = small(2)
+    view = game.observe(game_config, state, 0)
+    blank = plain.initial_carry(2, state.exists.shape[1], "cpu")
+    zero = dataclasses.replace(
+        view,
+        ship=torch.cat(
+            [view.ship, torch.zeros_like(view.ship[..., :1]).expand(*view.ship.shape[:-1], 5)], -1
+        ),
+    )
+    wanted = plain.step(view, blank)
+    for observation in (zero, view):
+        for a, b in zip(levelled.step(observation, blank), wanted, strict=True):
+            assert torch.allclose(a, b)
+    logs = torch.tensor([0.5, -0.2, 0.1, 0.3, -0.7])
+    levelled.log_aggression.copy_(logs)
+    filled = dataclasses.replace(
+        view, ship=torch.cat([view.ship, logs.expand(*view.ship.shape[:-1], 5)], -1)
+    )
+    tilted = levelled.step(view, blank)
+    for a, b in zip(tilted, levelled.step(filled, blank), strict=True):
+        assert torch.allclose(a, b)
+    assert not torch.allclose(tilted[0], wanted[0])
+    with pytest.raises(ValueError, match="exclude"):
+        model.ModelConfig(aggression_input=True, aggression_level_inputs=5)
+
+
+def test_a_levels_rollout_records_the_weights_and_the_target_pass_mixes_them():
+    """The levels mode end to end on the CPU: the views carry K columns of ln w on own-team
+    rows, the rollout records (T, S, N, K) weights constant within an episode, and the target
+    pass mixes them (ones give the plain advantages); the tally logs mean |ln w|."""
+    config, game_config, policy, opponent, state, carry, generator = levels_run(4, "ship")
+    assert carry.aggression.shape == (*state.exists.shape, 5)
+    rollout = collect(config, game_config, policy, opponent, state, carry, 12, generator)
+    assert rollout.aggression.shape == (*rollout.reward.shape[:-1], 5)
+    assert rollout.observation.ship.shape[-1] == contract.SHIP_FEATURES + 5
+    store = RolloutStore.of(rollout)
+    index = store.chain_index(4)
+    target_pass(config, policy, store, index, None)
+    drawn = store.advantage.clone()
+    store.data["aggression"] = torch.ones_like(store.data["aggression"])
+    target_pass(config, policy, store, index, None)
+    neutral = store.advantage.clone()
+    del store.data["aggression"]
+    target_pass(config, policy, store, index, None)
+    assert torch.equal(store.advantage, neutral)
+    if not (rollout.aggression == 1.0).all():
+        assert not torch.allclose(drawn, neutral)
+    own = torch.ones(2, 3, dtype=torch.bool)
+    weights = torch.tensor([2.0, 0.5, 1.0, 1.0, 1.0]).expand(2, 3, 5)
+    tally = reward_tally(torch.zeros(2, 3, 5), own, weights)
+    assert tally[-2] == 0 and torch.isclose(
+        tally[-1], torch.tensor(6 * 2 * math.log(2) / 5, dtype=tally.dtype)
+    )

@@ -386,6 +386,20 @@ class LearnConfig:
     aggression_both_neutral_share: float = 0.25
     aggression_minimum: float = 0.5
     aggression_maximum: float = 2.0
+    # What the dial is: "dial" (the default) one a per ship as above; "levels" a weight per
+    # level of aggression_varied_levels per ship, drawn by the same team, ship and neutral
+    # rules, each ln w uniform in [ln aggression_minimum, ln aggression_maximum], then the
+    # ship's logs less their mean (geometric mean 1). Each varied level's advantage (or reward,
+    # with aggression_scales_rewards) is multiplied by its weight, the other levels by 1; the
+    # model reads the ln w as one column each (ModelConfig.aggression_level_inputs).
+    aggression_mode: str = "dial"
+    aggression_varied_levels: tuple[str, ...] = (
+        "damage_dealt",
+        "damage_taken",
+        "kill",
+        "death",
+        "outcome",
+    )
 
     # Scenario draws at reset.
     team_size_minimum: int = 4
@@ -494,9 +508,34 @@ class LearnConfig:
             raise ValueError("aggression_both_neutral_share must lie in [0, 1]")
         if self.aggression_dial and self.packing != "off":
             raise ValueError("the aggression dial does not support packed games (packing)")
+        if self.aggression_mode not in AGGRESSION_MODES:
+            raise ValueError(
+                f"aggression_mode is {self.aggression_mode!r}, not one of {AGGRESSION_MODES}"
+            )
+        varied = self.aggression_varied_levels
+        if self.aggression_mode == "levels" and (
+            len(varied) < 2
+            or len(set(varied)) != len(varied)
+            or not set(varied) <= set(self.reward_level_names)
+        ):
+            raise ValueError(
+                f"aggression_varied_levels {varied} must be two or more distinct rewarded "
+                f"levels of {self.reward_level_names}"
+            )
         for name in ("aggression_scales_rewards", "aggression_in_bc"):
             if getattr(self, name) and not self.aggression_dial:
                 raise ValueError(f"{name} needs the aggression dial (aggression_dial)")
+
+    @property
+    def aggression_model_fields(self) -> dict:
+        """The ModelConfig fields of the dial's input that this learner needs:
+        aggression_input for the dial, aggression_level_inputs (one column per varied level)
+        in "levels" mode, neither without the dial."""
+        levels = self.aggression_dial and self.aggression_mode == "levels"
+        return {
+            "aggression_input": self.aggression_dial and not levels,
+            "aggression_level_inputs": len(self.aggression_varied_levels) if levels else 0,
+        }
 
     @property
     def rewards_scaled_by_aggression(self) -> bool:
@@ -548,6 +587,7 @@ class LearnConfig:
 
 PER_LEVEL_FIELDS = ("value_low", "value_high", "value_knee", "reward_weights")
 AGGRESSION_SAMPLINGS = ("team", "ship")
+AGGRESSION_MODES = ("dial", "levels")
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
 LEARNING_RATE_COOLDOWNS = ("off", "linear", "cosine")
 PACKING_LAYOUTS = ("off", "fixed_row", "row_per_size")

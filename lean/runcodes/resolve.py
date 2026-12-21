@@ -168,12 +168,13 @@ def from_settings(
         base = model.ModelConfig.for_arena(
             game_config.arena_radius,
             value_level_names=learn.level_names,
-            aggression_input=learn.aggression_dial,
+            **learn.aggression_model_fields,
         )
         model_config = with_settings(base, settings["model"])
     else:
         start_model = load_checkpoint(start_source(str(start))[0], "cpu")["model_config"]
         changes = {k: v for k, v in settings["model"].items() if k in START_MODEL_FIELDS}
+        changes.update(learn.aggression_model_fields)  # as lean.train.start_model_config
         model_config = with_settings(start_model, changes)
     plan = {
         "stage": stage,

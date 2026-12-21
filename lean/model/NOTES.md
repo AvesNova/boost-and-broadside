@@ -702,6 +702,15 @@ needs no entry: the default is off). lean.train sets the option from
 `LearnConfig.aggression_dial` and refuses a policy whose option disagrees; from `--start` a
 checkpoint without the input gets a fresh (zero) one (lean.train OPTIONAL_MODULES).
 
+Weights per level (`ModelConfig.aggression_level_inputs` K > 0, off by default; set from
+`LearnConfig.aggression_mode` "levels"): the same input with K columns of ln w (one per varied
+reward level) in place of the one ln a, through `aggression_level_encoder` (one Linear K -> 2
+width, no bias, zero at the start) and a `log_aggression` buffer of K entries (lean.eval's
+`:levels=W1/...`). It excludes `aggression_input`. The encoder has its own name, so from
+`--start` a dial checkpoint's one-column `aggression_encoder` is dropped and the per-level one
+starts at zero (OPTIONAL_MODULES); from a BC checkpoint that played every dial at 1 (its dial
+encoder still zero) that start is the same policy.
+
 Tests: `lean/learn/tests/test_aggression.py` (a = 1 equals the policy without the input,
 through the column and the buffer; one ship's dial changes that ship's outputs and no other
 row's; the buffer equals the column filled on every row).

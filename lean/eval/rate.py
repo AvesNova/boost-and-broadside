@@ -59,9 +59,9 @@ GUARD_SIZES = (1, 4, 16)
 
 
 def agents_of(text: str) -> list:
-    """`net:CHECKPOINT[:live|ema|uniform][:nearest=A,E][:aggression=A]` (ema by default; `:live,ema`
-    gives both; lean.eval.store.network_agents), `yardstick`, `random`, or an agent id (a
-    string, resolved from the pool)."""
+    """`net:CHECKPOINT[:live|ema|uniform][:nearest=A,E][:aggression=A][:levels=W1/...]` (ema
+    by default; `:live,ema` gives both; lean.eval.store.network_agents), `yardstick`,
+    `random`, or an agent id (a string, resolved from the pool)."""
     if text.startswith("net:"):
         return network_agents(text, absolute=True)
     if text == "yardstick":

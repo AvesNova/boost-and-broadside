@@ -1122,6 +1122,20 @@ advantages as they are (`LearnConfig.rewards_scaled_by_aggression`: the switch o
 critic). The scaled returns reach up to sqrt(a_max) times the unscaled ones; the value
 supports keep their ranges, so watch the range monitoring.
 
+- Weights per level (`aggression_mode` "levels", default "dial"): each ship draws one weight
+  per level of `aggression_varied_levels` (default the five: damage_dealt, damage_taken, kill,
+  death, outcome; without outcome the four own levels vary and the outcome stays at 1), by
+  the same neutral share and team or ship rule, each ln w uniform in [ln
+  `aggression_minimum`, ln `aggression_maximum`], then the ship's logs less their mean
+  (geometric mean 1; so a single weight can reach past the range: with five levels and the
+  range 0.5-2, ln w within +-(4/5) ln 4, w in [0.33, 3.0]). Each varied level's advantage (or
+  reward, with `aggression_scales_rewards`) is multiplied by its weight, the others by 1
+  (`rewards.aggression_scales`). The carry, deals and record hold (..., K) weights; the views
+  K columns of ln w; the model `ModelConfig.aggression_level_inputs` K
+  (`LearnConfig.aggression_model_fields`). `aggression/mean_log` logs the mean |ln w| over the
+  levels in this mode (the mean ln w is 0 by construction). Neither the mode nor the varied
+  levels may change by `--fork` (the model's input differs); an RL stage may `--start` from a
+  dial run's BC checkpoint (its per-level encoder starts at zero).
 - Draws, per deal (`rollout.draw_aggression`, drawn with each segment's deals after
   everything else, so the deals without the dial are unchanged): with probability
   `aggression_both_neutral_share` 0.25 every ship of the deal plays at 1; otherwise log-uniform

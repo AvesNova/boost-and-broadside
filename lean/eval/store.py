@@ -172,12 +172,17 @@ class NetworkAgent:
     own id; None, the default, keeps the checkpoint's config and the id it always had);
     `aggression` the aggression dial every ship of its team plays at (a network trained with
     the dial, ModelConfig.aggression_input; another network takes only 1): 1, the default,
-    keeps the id the agent has without it, any other value is a different agent."""
+    keeps the id the agent has without it, any other value is a different agent; `levels`
+    the weight per varied level (LearnConfig.aggression_varied_levels order) every ship of
+    its team plays at, for a network trained with weights per level
+    (ModelConfig.aggression_level_inputs): None, the default, plays every weight at 1 with
+    the id the agent has without it."""
 
     checkpoint: str
     weights: str = "ema"
     ship_attention_nearest: tuple[int, int] | None = None
     aggression: float = 1.0
+    levels: tuple[float, ...] | None = None
 
     @property
     def id(self) -> str:
@@ -186,6 +191,8 @@ class NetworkAgent:
             parts.append({"ship_attention_nearest": list(self.ship_attention_nearest)})
         if self.aggression != 1.0:
             parts.append({"aggression": self.aggression})
+        if self.levels is not None:
+            parts.append({"levels": list(self.levels)})
         return short_hash(*parts)
 
     def description(self) -> dict:
@@ -199,41 +206,48 @@ class NetworkAgent:
             description["ship_attention_nearest"] = list(self.ship_attention_nearest)
         if self.aggression != 1.0:
             description["aggression"] = self.aggression
+        if self.levels is not None:
+            description["levels"] = list(self.levels)
         return description
 
     @classmethod
     def of(cls, description: dict) -> NetworkAgent:
         """The agent of a stored description (`description`'s dict)."""
         nearest = description.get("ship_attention_nearest")
+        levels = description.get("levels")
         return cls(
             description["checkpoint"],
             description["weights"],
             None if nearest is None else (int(nearest[0]), int(nearest[1])),
             float(description.get("aggression", 1.0)),
+            None if levels is None else tuple(float(weight) for weight in levels),
         )
 
     @property
     def label(self) -> str:
-        """The weights, with the nearest-ship setting and the aggression dial when set: "ema",
-        "ema nearest=3,4", "ema aggression=2"."""
+        """The weights, with the nearest-ship setting, the aggression dial and the level
+        weights when set: "ema", "ema nearest=3,4", "ema aggression=2", "ema levels=2/1/1/1/0.5"."""
         parts = [self.weights]
         if self.ship_attention_nearest is not None:
             allies, enemies = self.ship_attention_nearest
             parts.append(f"nearest={allies},{enemies}")
         if self.aggression != 1.0:
             parts.append(f"aggression={self.aggression:g}")
+        if self.levels is not None:
+            parts.append("levels=" + "/".join(f"{weight:g}" for weight in self.levels))
         return " ".join(parts)
 
 
 def network_agents(text: str, absolute: bool = False) -> list[NetworkAgent]:
     """The agents of
-    `net:CHECKPOINT[:WEIGHTS[,WEIGHTS ...]][:nearest=ALLIES,ENEMIES][:aggression=A]`: one per
-    weights ("live", "ema", "uniform"; ema when none is given), each with the nearest-ship
-    attention setting when given (NetworkAgent.ship_attention_nearest) and the aggression dial
-    A > 0 (NetworkAgent.aggression; 1 when not given). `absolute`: the checkpoint path made
-    absolute."""
+    `net:CHECKPOINT[:WEIGHTS[,WEIGHTS ...]][:nearest=ALLIES,ENEMIES][:aggression=A]
+    [:levels=W1/W2/...]`: one per weights ("live", "ema", "uniform"; ema when none is given),
+    each with the nearest-ship attention setting when given (NetworkAgent
+    .ship_attention_nearest), the aggression dial A > 0 (NetworkAgent.aggression; 1 when not
+    given) or the weights per level W > 0 (NetworkAgent.levels; all 1 when not given; levels=
+    with every W 1 is the agent without it). `absolute`: the checkpoint path made absolute."""
     path, *options = text.removeprefix("net:").split(":")
-    weights, nearest, aggression = "ema", None, 1.0
+    weights, nearest, aggression, levels = "ema", None, 1.0, None
     for index, option in enumerate(options):
         if option.startswith("nearest="):
             counts = option.removeprefix("nearest=").split(",")
@@ -244,13 +258,21 @@ def network_agents(text: str, absolute: bool = False) -> list[NetworkAgent]:
             aggression = float(option.removeprefix("aggression="))
             if not aggression > 0.0 or not math.isfinite(aggression):
                 raise ValueError(f"aggression= takes a finite A > 0, not {option!r} in {text!r}")
+        elif option.startswith("levels="):
+            levels = tuple(float(weight) for weight in option.removeprefix("levels=").split("/"))
+            if not all(weight > 0.0 and math.isfinite(weight) for weight in levels):
+                raise ValueError(f"levels= takes finite W > 0, not {option!r} in {text!r}")
+            if all(weight == 1.0 for weight in levels):
+                levels = None
         elif index == 0 and option:
             weights = option
         elif option:
             raise ValueError(f"unknown network option {option!r} in {text!r}")
+    if levels is not None and aggression != 1.0:
+        raise ValueError(f"aggression= and levels= exclude each other, in {text!r}")
     if absolute:
         path = str(Path(path).absolute())
-    return [NetworkAgent(path, name, nearest, aggression) for name in weights.split(",")]
+    return [NetworkAgent(path, name, nearest, aggression, levels) for name in weights.split(",")]
 
 
 @functools.cache

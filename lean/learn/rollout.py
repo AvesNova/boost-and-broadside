@@ -150,7 +150,8 @@ class NextEpisodes:
     taken: Tensor  # () long
     blocks: int = 1
     group_games: int = 0
-    # (P, N) each deal's ships' aggression dials (draw_aggression); None with the dial off.
+    # (P, N) each deal's ships' aggression dials (draw_aggression; (P, N, K) in "levels"
+    # mode); None with the dial off.
     aggression: Tensor | None = None
 
 
@@ -191,7 +192,7 @@ class CollectCarry:
     # League.draw_splits); None without the lopsided league.
     split: Tensor | None = None
     # (E, N) float32, each ship's aggression dial this episode (LearnConfig.aggression_dial;
-    # draw_aggression), both teams' ships; None with the dial off.
+    # draw_aggression; (E, N, K) in "levels" mode), both teams' ships; None with the dial off.
     aggression: Tensor | None = None
 
     def with_member(self, member: Tensor) -> CollectCarry:
@@ -260,7 +261,8 @@ class Rollout:
     opponent_win_rate: (T, S) float32, the opponent-win-rate critic's input on that tick
     (seat_win_rates); None with the option off (ModelConfig.opponent_win_rate_critic).
     aggression: (T, S, N) float32, each row's ship's aggression dial on that tick (the
-    advantages' scales, rewards.aggression_scales); None with the dial off
+    advantages' scales, rewards.aggression_scales; (T, S, N, K) weights in aggression_mode
+    "levels"); None with the dial off
     (LearnConfig.aggression_dial).
     bootstrap_value: (S, N, LEVELS) value after the last tick, zero outside `own` except on
     fallen ships' team-wide levels (returns.fallen_team_values).
@@ -527,38 +529,57 @@ def draw_team_sizes(config: LearnConfig, envs: int, generator, device=None) -> T
     return sizes
 
 
+def aggression_shape(config: LearnConfig, shape: tuple) -> tuple:
+    """The shape of the dials of ships of `shape`: `shape` itself for the dial, with a last
+    axis of one weight per varied level in LearnConfig.aggression_mode "levels"."""
+    if config.aggression_mode == "levels":
+        return (*shape, len(config.aggression_varied_levels))
+    return tuple(shape)
+
+
 def draw_aggression(config: LearnConfig, team: Tensor, generator, draws: bool = True) -> Tensor:
     """(P, N) float32, the aggression dial of every ship slot of P deals (LearnConfig
     aggression_dial; `team` (P, N) long, the deals' teams): with probability
     aggression_both_neutral_share a deal's ships all play at 1; otherwise each team's ships share
     one draw (aggression_sampling "team") or each ship draws its own ("ship"), log-uniform in
-    [aggression_minimum, aggression_maximum]. Without `draws` (the BC stage) every dial is 1
-    and nothing is drawn."""
+    [aggression_minimum, aggression_maximum]. In aggression_mode "levels" (P, N, K): K such
+    draws per team or ship, one per varied level, their logs less their mean (geometric mean
+    1). Without `draws` (the BC stage unless aggression_in_bc) every dial is 1 and nothing is
+    drawn."""
+    shape = aggression_shape(config, tuple(team.shape))
     if not draws:
-        return torch.ones(team.shape, device=team.device)
+        return torch.ones(shape, device=team.device)
     deals, slots = team.shape
+    columns = shape[2:]
     keywords = random_keywords(generator, team.device)
     neutral = torch.rand(deals, **keywords) < config.aggression_both_neutral_share
     low, high = math.log(config.aggression_minimum), math.log(config.aggression_maximum)
     if config.aggression_sampling == "team":
-        drawn = (low + (high - low) * torch.rand(deals, 2, **keywords)).gather(1, team)
+        drawn = low + (high - low) * torch.rand(deals, 2, *columns, **keywords)
+        drawn = drawn.gather(1, team.view(deals, slots, *(1 for _ in columns)).expand(shape))
     else:
-        drawn = low + (high - low) * torch.rand(deals, slots, **keywords)
-    return torch.where(neutral[:, None], 1.0, drawn.exp())
+        drawn = low + (high - low) * torch.rand(shape, **keywords)
+    if columns:
+        drawn = drawn - drawn.mean(-1, keepdim=True)
+    neutral = neutral.view(deals, 1, *(1 for _ in columns))
+    return torch.where(neutral, 1.0, drawn.exp())
 
 
 def with_aggression(views: tuple[Obs, Obs], team: Tensor, aggression: Tensor) -> tuple[Obs, Obs]:
     """Both teams' views with the aggression column (ModelConfig.aggression_input) appended to
     Obs.ship: ln a of each of the view's own team's ships (`aggression` (E, N), `team` (E, N)
-    long, by slot), 0 on the other team's rows."""
+    long, by slot), 0 on the other team's rows; with weights per level (`aggression` (E, N,
+    K), ModelConfig.aggression_level_inputs) K columns of ln w."""
     log_aggression = aggression.log()
+    if log_aggression.dim() == team.dim():
+        log_aggression = log_aggression[..., None]
     return tuple(
         dataclasses.replace(
             view,
             ship=torch.cat(
                 [
                     view.ship,
-                    torch.where(team == side, log_aggression, 0.0)[..., None].to(view.ship.dtype),
+                    torch.where((team == side)[..., None], log_aggression, 0.0).to(view.ship.dtype),
                 ],
                 -1,
             ),
@@ -1502,7 +1523,10 @@ def collect(
     if not config.aggression_dial:
         carry = dataclasses.replace(carry, aggression=None)
     elif carry.aggression is None:
-        carry = dataclasses.replace(carry, aggression=torch.ones(state.exists.shape, device=device))
+        carry = dataclasses.replace(
+            carry,
+            aggression=torch.ones(aggression_shape(config, state.exists.shape), device=device),
+        )
     if carry.split is None and opponent.league is not None and opponent.league.lopsided:
         # Games from a checkpoint without the lopsided league were dealt at rung 0.
         carry = dataclasses.replace(carry, split=torch.zeros_like(carry.member))
