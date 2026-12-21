@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from lean.runcodes.codes import RunCode, parse
+from lean.runcodes.codes import SCRATCH_BC_NUMBER, RunCode, parse
 from lean.runcodes.manifest import Row
 from lean.runcodes.registry import EPOCH_KEY, Registry
 
@@ -36,7 +36,8 @@ def plan_codes(
 ) -> Plan:
     """The codes of a run, allocating a number in `registry` for a stage whose state has none
     (the caller saves it, or works on a copy to look only). An RL-only run names the BC run it
-    starts from (`bc_code`, in the manifest). Never gives a used number to a different state:
+    starts from (`bc_code`, in the manifest), or none when it starts from freshly initialised
+    weights (BC number SCRATCH_BC_NUMBER). Never gives a used number to a different state:
     a number comes from the registry's match or is new. `repeat` is the suffix of a repeat of an
     earlier run; `epoch` the code epoch of the run (default: the registry's current one)."""
     meta = resolved["meta"]
@@ -48,6 +49,9 @@ def plan_codes(
     rl = None
     if rl_flat is not None:
         source = bc
+        if source is None and bc_code is None and meta.get("start") is None:
+            # RL from freshly initialised weights: BC number 0, no BC stage.
+            source = RunCode(SCRATCH_BC_NUMBER, seed)
         if source is None:
             if bc_code is None:
                 raise ValueError("an RL-only run needs the BC run it starts from (--bc)")

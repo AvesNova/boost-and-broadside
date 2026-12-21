@@ -120,12 +120,14 @@ def check(rows: list[Row], registry: Registry) -> list[str]:
         if row.code in seen:
             problems.append(f"{row.code}: twice in the manifest")
         seen.add(row.code)
-        for number in (code.bc_number, code.rl_number):
+        for number in (None if code.is_scratch else code.bc_number, code.rl_number):
             if number is not None and number not in registry.states:
                 problems.append(f"{row.code}: number {number} is not in the registry")
         if code.repeat > 1 and str(replace(code, repeat=1)) not in codes:
             problems.append(f"{row.code}: the run it repeats has no row")
-        if code.is_rl and str(code.bc_code) not in codes:
+        if code.is_scratch and not code.is_rl:
+            problems.append(f"{row.code}: a scratch (B0) code needs its RL stage")
+        elif code.is_rl and not code.is_scratch and str(code.bc_code) not in codes:
             problems.append(f"{row.code}: its BC run {code.bc_code} has no row")
         if not re.fullmatch(r"verified|unverified: .+", row.state):
             problems.append(f"{row.code}: state must be 'verified' or 'unverified: <reason>'")

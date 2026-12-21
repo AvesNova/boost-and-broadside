@@ -93,7 +93,10 @@ Run from the repository root with `uv run --no-sync python -m lean.runcodes`:
     check     # manifest consistent with the registry; the map covers the defaults
     verify    # each row's code against its resolved config
 
-`--bc` names the BC run an RL-only run starts from (it must be in the manifest). A stage-`all`
+`--bc` names the BC run an RL-only run starts from (it must be in the manifest). An RL-only run
+with neither `--bc` nor a start checkpoint starts from freshly initialised weights: its BC number
+is 0 (`B0<seed>R<m><seed>`, e.g. B0CR59C), it has no BC row, its BC source reads
+"none (fresh weights)", and its name forms say "scratch (no BC)". A stage-`all`
 run (BC then RL in one process) gets a BC row and an RL row. `register` refuses a code that is
 already in the manifest unless `--repeat N` is given (the same state and seed is a repeat). A resolved config is `{meta, run, learn, model,
 game}`; the generator drops the seed, paths and `none` settings. It is copied to
