@@ -1,0 +1,126 @@
+site_name: Boost and Broadside
+site_description: The game and its training stack
+repo_name: AvesNova/boost-and-broadside
+repo_url: https://github.com/AvesNova/boost-and-broadside
+edit_uri: ""
+copyright: MIT license
+
+docs_dir: docs
+# docs/rewrite/ (the old working docs) and the two working files beside it stay out of the
+# site. The hook is a build input, not a page.
+exclude_docs: |
+  rewrite/
+  hooks/
+  questions.md
+  provenance.md
+
+theme:
+  name: material
+  font: false
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+
+hooks:
+  - docs/hooks/generated.py
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [.]
+          options:
+            # Keeps bracket pairs in docstrings as text (see the file's docstring).
+            extensions:
+              - docs/hooks/literal_brackets.py:LiteralBrackets
+            docstring_style: google
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: true
+            show_submodules: true
+            show_signature_annotations: true
+            separate_signature: true
+            members_order: source
+            heading_level: 2
+            filters: ["!^_", "!^tests$", "!^conftest$"]
+            merge_init_into_class: true
+            show_if_no_docstring: true
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+# The strict build turns every one of these warnings into a failure.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: getting-started/install.md
+      - A first run: getting-started/first-run.md
+  - Guides:
+      - guides/index.md
+  - Explanation:
+      - explanation/index.md
+  - Reference:
+      - reference/index.md
+      - contract: reference/contract.md
+      - game: reference/game.md
+      - scripted: reference/scripted.md
+      - model: reference/model.md
+      - learn: reference/learn.md
+      - train: reference/train.md
+      - eval: reference/eval.md
+      - experiment: reference/experiment.md
+      - exploit: reference/exploit.md
+      - runcodes: reference/runcodes.md
+      - sandbox: reference/sandbox.md
+      - tool: reference/tool.md
+      - view: reference/view.md
+      - wandb_log: reference/wandb_log.md
+      - wandb_views: reference/wandb_views.md
+      - toolbox: reference/toolbox.md
+  - Results:
+      - results/index.md
+  # Uncomment the next line when docs/lessons/index.md is in the tree (a missing nav file fails the build).
+  # - Lessons learned: lessons/index.md
+  - Contributing:
+      - Writing docs: contributing/writing-docs.md
+      - Code style: contributing/code-style.md

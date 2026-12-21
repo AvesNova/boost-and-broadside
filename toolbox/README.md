@@ -42,4 +42,5 @@ script's docstring has the details.
 ## tests
 
 `tests/` holds the tests of these scripts; `pytest` runs them with the package's
-(`pyproject.toml`'s `testpaths`).
+(`pyproject.toml`'s `testpaths`). `tests/docs/` holds the checks of the documentation site
+(`docs/`, `mkdocs.yml`): what each checks is in `docs/contributing/writing-docs.md`.

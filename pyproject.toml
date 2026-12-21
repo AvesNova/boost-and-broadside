@@ -57,8 +57,7 @@ dev = [
     "pytest-xdist",
     "ruff",
 ]
-# The documentation tools. Temporary: there is no site to build until the docs step
-# (mkdocs.yml went with the old docs); the group stays because uv.lock records it.
+# The documentation tools: the site (mkdocs.yml, docs/) and its checks (toolbox/tests/docs).
 docs = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.8.0",
@@ -89,15 +88,15 @@ explicit = true
 
 [tool.ruff]
 line-length = 100
-# Design-record scripts are kept as written.
-extend-exclude = ["docs"]
+# Design-record scripts are kept as written. The site's hooks (docs/hooks) are linted.
+extend-exclude = ["docs/rewrite"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
-# Design-record scripts under docs/ keep their long table and chart strings.
-"docs/**/*.py" = ["E501"]
+# Design-record scripts under docs/rewrite keep their long table and chart strings.
+"docs/rewrite/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
 # The suite is lean's, with the tests of the toolbox's scripts. In parallel, a file's tests in

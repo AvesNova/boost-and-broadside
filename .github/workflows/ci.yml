@@ -11,6 +11,11 @@
 # render: the live window's full UI drawn without a GPU or a display (Mesa's software OpenGL
 #        through EGL), 30 frames; the last one is uploaded to look at.
 #
+# docs:  the site's strict build (mkdocs.yml, docs/) and its checks (toolbox/tests/docs, fast
+#        and slow: references, examples, staleness). The staleness check compares commits, so
+#        this job alone fetches the whole history. The fast and slow jobs run the same tests
+#        with the rest of the suite, without the history (the staleness check skips there).
+#
 # pytest runs in parallel by default (pyproject.toml's addopts, lean/conftest.py); tests that
 # need a GPU skip. Each test job uploads a JUnit report and lists its slowest tests in the
 # run's summary.
@@ -143,3 +148,32 @@ jobs:
         with:
           name: live-window-frame
           path: frames/frame_0029.png
+
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # A page is stale when its covered code changed in a later commit: the check needs
+          # the history, and a shallow clone (the default, depth 1) has none.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (uv.lock, all extras)
+        run: uv sync --locked --all-extras
+      - name: Software OpenGL (the viewer's offscreen example skips without EGL)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
+      - name: mkdocs build --strict
+        run: uv run --no-sync mkdocs build --strict --site-dir "$RUNNER_TEMP/site"
+      - name: pytest toolbox/tests/docs
+        env:
+          # No history is a failure here, not a skip.
+          BNB_DOCS_NEED_HISTORY: "1"
+          OMP_NUM_THREADS: "2"
+        # One process: the examples start processes of their own (a training run, a render).
+        run: uv run --no-sync pytest toolbox/tests/docs -n 0 -q --durations=10 --junitxml=reports/docs.xml
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: junit-docs
+          path: reports/docs.xml

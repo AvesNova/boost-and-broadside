@@ -18,6 +18,9 @@ wandb/
 /tmp/
 /.tmp/
 
+# The docs site, when someone builds it in the tree (build with --site-dir outside it)
+/site/
+
 # Local outputs (play replays, review and dry-run material); kept in ../data/, not in git
 /replays/
 /review/
