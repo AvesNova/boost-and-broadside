@@ -1,6 +1,5 @@
 ---
-covers: [docs/rewrite/]
-reviewed: 2026-12-21
+covers: []
 ---
 
 # Game and scripted opponent

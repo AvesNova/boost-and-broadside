@@ -43,6 +43,7 @@ uv run --no-sync mkdocs build --strict --site-dir /tmp/site
 | Explanation | `docs/explanation/` | understanding | how a part works and why it is built that way |
 | Reference | `docs/reference/` | looking something up | generated from docstrings and signatures; never written by hand |
 | Results | `docs/results/` | what was measured | tables and charts generated from recorded data |
+| Lessons learned | `docs/lessons/` | not repeating a mistake | what was tried, dropped or reversed, with where the working notes of the time record it |
 | Contributing | `docs/contributing/` | changing the docs or the code | these rules |
 
 - A **reference** page is one `:::` directive for one package or top-level module. The
@@ -51,6 +52,9 @@ uv run --no-sync mkdocs build --strict --site-dir /tmp/site
   ([Code style](code-style.md#docstrings)).
 - An **explanation** page describes what exists. It does not record how a design was
   argued or what is planned (the owner's rules).
+- A **lessons** page is dated: it speaks of the code at the commit it names and covers no
+  file (`covers: []`), so it does not go stale; a lesson the code has since overturned is
+  rewritten or cut by hand.
 
 ## Add a page
 

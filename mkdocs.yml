@@ -119,8 +119,13 @@ nav:
       - toolbox: reference/toolbox.md
   - Results:
       - results/index.md
-  # Uncomment the next line when docs/lessons/index.md is in the tree (a missing nav file fails the build).
-  # - Lessons learned: lessons/index.md
+  - Lessons learned:
+      - lessons/index.md
+      - Game and scripted opponent: lessons/game-and-scripted.md
+      - Model and training: lessons/model-and-training.md
+      - Evaluation and experiments: lessons/evaluation.md
+      - Performance and compilation: lessons/performance.md
+      - Process: lessons/process.md
   - Contributing:
       - Writing docs: contributing/writing-docs.md
       - Code style: contributing/code-style.md
