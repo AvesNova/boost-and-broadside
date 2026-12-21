@@ -1115,6 +1115,12 @@ critic; the critic and the policy see ln a as an input, `ModelConfig.aggression_
 breaking the zero sum costs the critic nothing: the dial only changes how the advantage weighs
 the levels. Under `single_critic` (no levels to weigh later) the summed reward is scaled per
 ship instead (`reward_step`'s `aggression`), so its value target depends on the dial.
+`aggression_scales_rewards` (off by default) does the same with a critic per level: each
+level's reward is scaled by its ship's dial in `reward_step`, so each critic learns the scaled
+return (its target depends on a, which it reads as an input) and `mixed_advantages` leaves the
+advantages as they are (`LearnConfig.rewards_scaled_by_aggression`: the switch or the single
+critic). The scaled returns reach up to sqrt(a_max) times the unscaled ones; the value
+supports keep their ranges, so watch the range monitoring.
 
 - Draws, per deal (`rollout.draw_aggression`, drawn with each segment's deals after
   everything else, so the deals without the dial are unchanged): with probability
@@ -1126,7 +1132,10 @@ ship instead (`reward_step`'s `aggression`), so its value target depends on the 
   league member's side each get their draws; a network member of this run is conditioned and
   reads its own ships' dials (the views carry them); scripted members ignore them.
 - BC stage: every ship at 1 (`collect`'s and `start`'s `aggression_draws` False; ln 1 = 0 is
-  fed), nothing drawn.
+  fed), nothing drawn, so the dial's input gets no gradient in BC. `aggression_in_bc` (off by
+  default) draws the dials in BC too, by the same rule; BC's policy targets (the scripted
+  actions) do not depend on a, its value targets do with `aggression_scales_rewards`. Both
+  switches need `aggression_dial`.
 - The input: each own-team ship's ln a in one more Obs.ship column (`rollout.with_aggression`),
   0 on the other team's rows; the model reads it as one more own-team ship feature at the
   ship token's input, so team-mates see each other's dials through attention; the other
@@ -1139,7 +1148,7 @@ ship instead (`reward_step`'s `aggression`), so its value target depends on the 
   (lean.train refuses otherwise); `--start` from a checkpoint without it gets a fresh zero one.
 - Packed games (`packing`) are refused with the dial (not implemented).
 - Logs per update: `reward/<level>` (each level's weighted reward per own row-tick, unscaled by
-  the dial), `aggression/neutral_share` (the share of own row-ticks at a = 1; 1.0 in BC and
+  the dial unless `aggression_scales_rewards`), `aggression/neutral_share` (the share of own row-ticks at a = 1; 1.0 in BC and
   with the dial off) and `aggression/mean_log` (their mean ln a).
 - Evaluation: `net:...:aggression=A` plays every ship of the agent's team at A
   (lean/eval/NOTES.md).

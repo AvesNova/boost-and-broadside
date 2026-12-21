@@ -188,6 +188,30 @@ def test_the_mixed_advantage_scales_gains_up_and_payments_down():
     single = LearnConfig(single_critic=True)
     total = torch.randn(3, 2, 4, 1)
     assert torch.equal(mixed_advantages(single, total, 4.0 * ones), total)
+    scaled_rewards = LearnConfig(aggression_dial=True, aggression_scales_rewards=True)
+    assert torch.equal(mixed_advantages(scaled_rewards, advantages, 4.0 * ones), advantages)
+
+
+@pytest.mark.parametrize("name", ["aggression_scales_rewards", "aggression_in_bc"])
+def test_the_dial_switches_need_the_dial(name):
+    with pytest.raises(ValueError, match="needs the aggression dial"):
+        LearnConfig(**{name: True})
+    LearnConfig(aggression_dial=True, **{name: True})
+
+
+def test_with_scaled_rewards_the_rollout_rewards_and_targets_follow_the_dial():
+    """aggression_scales_rewards: the collected rewards are the dial-scaled levels (the same
+    rollout without the switch, scaled per row), so the critics' targets depend on the dial."""
+    plain_run = dial_run(4, "ship")
+    scaled_run = dial_run(4, "ship", aggression_scales_rewards=True)
+    rollouts = []
+    for config, game_config, policy, opponent, state, carry, generator in (plain_run, scaled_run):
+        torch.manual_seed(5)
+        rollouts.append(collect(config, game_config, policy, opponent, state, carry, 12, generator))
+    plain, scaled = rollouts
+    assert torch.equal(plain.aggression, scaled.aggression)
+    expected = plain.reward * aggression_scales(scaled_run[0], plain.aggression)
+    assert torch.allclose(scaled.reward, expected)
 
 
 @pytest.mark.parametrize("sampling", ["team", "ship"])

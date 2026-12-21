@@ -298,8 +298,9 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 # (forked_run). live_snapshots only writes the live weights after each RL update.
 # micro_batch_views, policy_step_chunks and stream_rollout are speed and memory only (the same
 # training to rounding): each GPU has its own best, so a run may change them on another one.
-# aggression_minimum and aggression_maximum set the RL stage's dial range only (BC plays every
-# dial at 1), so a fork of a BC stage's last checkpoint may start RL with another range.
+# aggression_minimum and aggression_maximum set the RL stage's dial range (BC plays every dial
+# at 1 unless aggression_in_bc), so a fork of a BC stage's last checkpoint may start RL with
+# another range.
 FORK_FIELDS = (
     "learning_rate",
     "learning_rate_cooldown",
@@ -572,7 +573,7 @@ def new_stage(
         envs,
         generator,
         deals=deals,
-        aggression_draws=name != "bc",
+        aggression_draws=name != "bc" or config.aggression_in_bc,
     )
     if parallel is not None:  # the first deals' members, counted over every process
         league.merge(tallies, parallel.sum_many)
@@ -740,7 +741,7 @@ def run_stage(
                 segment=segment,
                 teacher=teacher,
                 deals=deals,
-                aggression_draws=stage.name != "bc",
+                aggression_draws=stage.name != "bc" or config.aggression_in_bc,
             )
             stage.state, stage.carry = rollout.state, rollout.carry
             game_sums = rollout.game_sums if game_sums is None else game_sums + rollout.game_sums

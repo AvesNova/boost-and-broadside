@@ -64,6 +64,8 @@
  "learn.reward_weights": "both",
  "learn.damage_unit": "both",
  "learn.aggression_dial": "both",
+ "learn.aggression_scales_rewards": "both",
+ "learn.aggression_in_bc": "bc",
  "learn.aggression_sampling": "rl",
  "learn.aggression_both_neutral_share": "rl",
  "learn.aggression_minimum": "rl",

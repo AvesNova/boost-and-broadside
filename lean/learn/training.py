@@ -866,8 +866,8 @@ def target_pass(
     `index`, rows of store.chain_index; None takes the values stored at collection), zero
     outside `own`, run through GAE per level (one discount and lambda for every level),
     summed over levels (each level scaled by its row's aggression dial,
-    rewards.aggression_scales, when the rollout holds an "aggression" record and the critic
-    has a level per rewarded level) and normalised over the whole rollout. GAE runs over each seat's
+    rewards.aggression_scales, when the rollout holds an "aggression" record and the rewards
+    are unscaled: mixed_advantages) and normalised over the whole rollout. GAE runs over each seat's
     segments chained in time (returns.join_segments: the value after a segment's last tick
     is the next segment's first value), bootstrapped only after the last segment from the
     value stored at collection; an episode end cuts as anywhere else.
@@ -965,9 +965,9 @@ def target_pass(
 def mixed_advantages(config: LearnConfig, advantages: Tensor, aggression: Tensor | None) -> Tensor:
     """The per-level advantages (..., LEVELS) as they are summed: each level scaled by its
     row's aggression dial (`aggression` (...), rewards.aggression_scales) when there is one and
-    the critic has a level per rewarded level; unchanged otherwise (no dial, or the single
-    critic, whose reward the dial has already scaled)."""
-    if aggression is None or config.single_critic:
+    the rewards are unscaled; unchanged otherwise (no dial, or rewards the dial has already
+    scaled: LearnConfig.rewards_scaled_by_aggression)."""
+    if aggression is None or config.rewards_scaled_by_aggression:
         return advantages
     return advantages * aggression_scales(config, aggression)
 

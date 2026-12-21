@@ -365,9 +365,19 @@ class LearnConfig:
     # ship token, none on the other team's (ModelConfig.aggression_input, which a run sets
     # from this switch). Drawn per deal in RL,
     # in self-play and league games alike (a league network gets its own draws as input); the
-    # BC stage plays every ship at a = 1. Off by default (an ablation arm judged against
-    # the existing controls; the project's rule is features on by default).
+    # BC stage plays every ship at a = 1 unless aggression_in_bc. Off by default (an ablation
+    # arm judged against the existing controls; the project's rule is features on by default).
     aggression_dial: bool = False
+    # With the dial: True scales each level's reward by its ship's dial before the critics
+    # (rewards.reward_step), so each critic learns the scaled return and the advantages are
+    # not scaled again; False (the default) keeps the rewards and the critics unscaled and
+    # scales the advantages (training.mixed_advantages). The single critic always takes the
+    # scaled reward.
+    aggression_scales_rewards: bool = False
+    # With the dial: True draws the dials in the BC stage too, by the same rule as in RL, so
+    # BC's value targets (with aggression_scales_rewards) depend on the dial and the dial's
+    # input gets a gradient; False (the default): BC plays every dial at 1.
+    aggression_in_bc: bool = False
     # How a deal's dials are drawn: with probability aggression_both_neutral_share every ship
     # of the deal plays at a = 1; otherwise "team": each team draws one a, log-uniform in
     # [aggression_minimum, aggression_maximum], shared by its ships, or "ship": every ship
@@ -484,6 +494,16 @@ class LearnConfig:
             raise ValueError("aggression_both_neutral_share must lie in [0, 1]")
         if self.aggression_dial and self.packing != "off":
             raise ValueError("the aggression dial does not support packed games (packing)")
+        for name in ("aggression_scales_rewards", "aggression_in_bc"):
+            if getattr(self, name) and not self.aggression_dial:
+                raise ValueError(f"{name} needs the aggression dial (aggression_dial)")
+
+    @property
+    def rewards_scaled_by_aggression(self) -> bool:
+        """Whether the dial scales the rewards themselves (and so the critics' targets): with
+        aggression_scales_rewards, and always under single_critic; otherwise the advantages
+        are scaled (training.mixed_advantages)."""
+        return self.aggression_scales_rewards or self.single_critic
 
     @property
     def reward_level_names(self) -> tuple[str, ...]:

@@ -766,7 +766,9 @@
   "learn.aggression_minimum": 0.5,
   "learn.aggression_sampling": "team",
   "model.aggression_input": false,
-  "model.ship_attention_nearest": null
+  "model.ship_attention_nearest": null,
+  "learn.aggression_in_bc": false,
+  "learn.aggression_scales_rewards": false
  },
  "epochs": [
   {

@@ -789,15 +789,25 @@ def test_a_cpu_run_applies_no_speed_profile_and_records_none(monkeypatch, tmp_pa
     [
         {"aggression_dial": True},
         {"aggression_dial": True, "aggression_sampling": "ship", "single_critic": True},
+        {"aggression_dial": True, "aggression_scales_rewards": True, "aggression_in_bc": True},
     ],
 )
 def test_an_aggression_dial_run_trains_bc_and_rl(monkeypatch, tmp_path, capsys, learn_settings):
-    """--settings {"learn": {"aggression_dial": true, ...}}: BC (every ship at 1), then RL from
-    the BC checkpoint (drawn dials), the policy with the dial's input; the checkpoints load as
-    the evaluator loads them."""
+    """--settings {"learn": {"aggression_dial": true, ...}}: BC (every ship at 1, or drawn
+    dials with aggression_in_bc, which then trains the dial's input), then RL from the BC
+    checkpoint (drawn dials), the policy with the dial's input; the checkpoints load as the
+    evaluator loads them."""
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"learn": learn_settings}))
     run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(tmp_path))
+    (bc_checkpoint,) = sorted((tmp_path / "checkpoints").glob("bc_*.pt"))
+    bc_dials = load_checkpoint(bc_checkpoint, "cpu")["carry"].aggression
+    bc_encoder = policy_weights(load_checkpoint(tmp_path / "bc.pt", "cpu"), "live")[
+        "aggression_encoder.weight"
+    ]
+    in_bc = learn_settings.get("aggression_in_bc", False)
+    assert (bc_dials != 1.0).any() == in_bc
+    assert bool(bc_encoder.abs().sum() > 0) == in_bc
     run(
         monkeypatch,
         "--stage",
