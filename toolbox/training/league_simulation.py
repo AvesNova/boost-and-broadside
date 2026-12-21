@@ -2,7 +2,7 @@
 are from the PFSP targets, and how often a member is held back by its capacity, at a run's
 shape (league item 24, 2026-11-29).
 
-    PYTHONPATH=. python docs/rewrite/sections/league-24/simulate.py [--envs 8192]
+    PYTHONPATH=. python toolbox/training/league_simulation.py [--envs 8192]
         [--segments 1] [--updates 300] [--spare 4] [--seed 0]
 
 The real League with stand-in networks (the weights are copied, never run). L = envs / 2
@@ -144,7 +144,8 @@ def main() -> None:
         f"{sum(windows) / len(windows):.3f} max {max(windows):.3f} (past the first fifth); "
         f"updates with a capped member {capped_updates} / {arguments.updates}, with an "
         f"unhoused member {unhoused_updates}; network calls a tick: mean "
-        f"{sum(calls) / len(calls):.1f}, rows {sum(calls) * league.width / len(calls) / league_envs:.2f} L"
+        f"{sum(calls) / len(calls):.1f}, rows "
+        f"{sum(calls) * league.width / len(calls) / league_envs:.2f} L"
     )
 
 

@@ -6,7 +6,8 @@ networks of the latest full rating table at that size that are not already in th
 adds the yardstick and the arm7b rungs itself. Without --dry-run the script appends the chosen
 sets to the round log and runs one rate.sh call per size, one after another.
 
-    uv run --no-sync python scripts/rating_round.py --new PATH... --sizes "1 4 16 64" --dry-run
+    uv run --no-sync python toolbox/ratings/rating_round.py --new PATH...
+        --sizes "1 4 16 64" --dry-run
 """
 
 import argparse
@@ -19,11 +20,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPOSITORY = Path(__file__).resolve().parents[1]
+REPOSITORY = Path(__file__).resolve().parents[2]
 DATA = REPOSITORY.parent / "data"
 RATINGS = DATA / "ratings"
 RUNS = DATA / "runs"
-DEFAULT_ANCHORS = REPOSITORY / "scripts" / "rating_anchors.txt"
+DEFAULT_ANCHORS = Path(__file__).with_name("rating_anchors.txt")
 DEFAULT_TABLES = RATINGS / "out-roster-2026-12-04"
 # The 64v64 table of the roster directory is used when it exists, else the first of these.
 FALLBACK_TABLES_64 = ("out-roster-2026-12-04-64", "out-B4AR4C", "out-seed1-pair")

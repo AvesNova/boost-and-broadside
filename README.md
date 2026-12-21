@@ -35,6 +35,7 @@ Training, evaluation, experiments and the web tool: the commands are in
 ## Where things are written down
 
 - Each package's notes: `lean/*/NOTES.md`, listed in `lean/README.md`.
+- Scripts run by hand (benchmarks, rating rounds, one-off checks): `toolbox/README.md`.
 - Goals and standards: `docs/rewrite/core-brief.md`. Decisions: `docs/rewrite/core-decisions.md`.
 - The previous codebase (the `bnb` package under `src/`, its tests, benchmarks and docs
   site) is not in the tree. It is in git history at commit d360a367.

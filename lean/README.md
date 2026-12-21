@@ -52,7 +52,7 @@ Run from the repository root, each with `uv run --no-sync` in front and `PYTHONP
     uv sync --extra tools                           # once: fastapi, uvicorn, websockets
     python -m lean.tool [--port 8000]               # web tool at http://127.0.0.1:8000/
 
-    PYTHONPATH=. python docs/rewrite/sections/scoreboard/compile_check.py   # the compile tripwire
+    PYTHONPATH=. python toolbox/benchmarks/compile_check.py   # the compile tripwire
 
 Training and evaluation use a GPU when there is one, and training compiles; `--device cpu` and `--no-compile`
 run eagerly. The compile tripwire needs the GPU (a cold compile of about 2 minutes on the

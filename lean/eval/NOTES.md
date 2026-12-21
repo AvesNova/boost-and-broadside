@@ -504,7 +504,7 @@ the analysis); on the CPU (backend aot_eager, the 4v4 graphs of a network call) 
 AOT took 188 s with them dynamic and 89 s folded. A one-row scripted table is padded to two
 rows (`MINIMUM_SCRIPTED_ROWS`): Dynamo specialises a size of 1, so a call with one scripted
 agent compiled other graphs than a call with two (two cache entries per game graph, and a
-recompile in a process that met both). `bench/rate_startup.py` times a rating process's first segment per size.
+recompile in a process that met both). `toolbox/benchmarks/rate_startup.py` times a rating process's first segment per size.
 
 ## Numbers
 

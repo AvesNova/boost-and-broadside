@@ -26,7 +26,7 @@ suffices.
 
 Run (CPU, a few minutes):
     systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 nice -n 15 \
-        env CUDA_VISIBLE_DEVICES="" PYTHONPATH=src .venv/bin/python bench/rotary_aliasing.py \
+        env CUDA_VISIBLE_DEVICES="" .venv/bin/python toolbox/model/rotary_aliasing.py \
         --out docs/rewrite/sections/position-codes
 """
 

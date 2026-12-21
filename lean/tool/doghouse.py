@@ -1,7 +1,7 @@
-"""Turn-performance (doghouse) charts of lean's flight model, in game units and at 1x real time
-(speeds, turn rates and Ps divided by the time factor; radii and loads in g unchanged), so a real
-aircraft's chart reads against published energy-manoeuvrability diagrams. The web tool
-(lean/tool) draws its charts with this module's functions: one drawing, matplotlib.
+"""Turn-performance (doghouse) charts of the game's flight model, in game units and at 1x real
+time (speeds, turn rates and Ps divided by the time factor; radii and loads in g unchanged), so
+a real aircraft's chart reads against published energy-manoeuvrability diagrams. The web tool
+(lean.tool.design) draws its charts with this module's functions: one drawing, matplotlib.
 
 For every speed and stick fraction, the quasi-steady turn from the flight code's own function
 (`lean.game.tuning.envelope`, which calls `core.steady_rates`): the nose settled on the stick's
@@ -18,16 +18,16 @@ Energy rate (Ps) is the total specific energy rate, d(v^2/2 + store)/dt, shown a
 altitude-equivalent rate in m/s at the game's gravity, as energy-manoeuvrability diagrams show
 Ps. Positive = gaining energy.
 
-    for theme in light dark; do THEME=$theme OMP_NUM_THREADS=4 PYTHONPATH=.:src \
-        uv run --no-sync python docs/rewrite/sections/turns/doghouse.py; done
+    for theme in light dark; do THEME=$theme OMP_NUM_THREADS=4 PYTHONPATH=. \
+        uv run --no-sync python -m lean.tool.doghouse; done
 
-Writes doghouse-<type>-core[-real][-dark].png and doghouse-comparison-core[-dark].png into
-docs/rewrite/.
+Run as a script it writes doghouse-<type>-core[-real][-dark].png and
+doghouse-comparison-core[-dark].png into docs/rewrite/, where the committed ones are.
 """
 
 import math
 import os
-import sys
+from pathlib import Path
 
 import matplotlib
 
@@ -38,14 +38,12 @@ import torch  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
-sys.path.insert(0, os.path.dirname(__file__))
-from sim import THEME  # noqa: E402
-
 from lean.game import card, tuning  # noqa: E402
 from lean.tool import flight_config, flown, units  # noqa: E402
 
 torch.set_num_threads(4)
-OUT = os.path.join(os.path.dirname(__file__), "..", "..")
+THEME = os.environ.get("THEME", "light")  # "dark": the dark-mode palette and surfaces
+OUT = Path(__file__).resolve().parents[2] / "docs" / "rewrite"
 DEGREES = 180.0 / math.pi
 TIME_FACTOR = tuning.TIME_FACTOR  # the game against real time
 DISPLAY_NAMES = {"p51d": "P-51D"}

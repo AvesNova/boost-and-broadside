@@ -7,8 +7,8 @@ per size the seconds to the end of that segment (the compile and 32 ticks), then
 compile times summed over the process and the compile caches' hits and misses. Nothing is
 written to a store.
 
-Usage: `python -m bench.rate_startup NET [NET ...] [--sizes 4 1 16 64] [--envs E]`, a NET
-`path.pt:ema` or `path.pt:live`. Run it on an idle GPU.
+Usage: `PYTHONPATH=. python toolbox/benchmarks/rate_startup.py NET [NET ...] [--sizes 4 1 16 64]
+[--envs E]`, a NET `path.pt:ema` or `path.pt:live`. Run it on an idle GPU.
 """
 
 import argparse
@@ -48,7 +48,7 @@ def queue_of(size: int, games: int, networks: int) -> runner.Queue:
 
 
 def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m bench.rate_startup")
+    parser = argparse.ArgumentParser(prog="toolbox/benchmarks/rate_startup.py")
     parser.add_argument("networks", nargs="+")
     parser.add_argument("--sizes", type=int, nargs="+", default=[4, 1, 16, 64])
     parser.add_argument("--envs", type=int, default=None)

@@ -105,9 +105,10 @@ known-first-party = ["bnb"]
 "docs/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
-# The suite is lean's. In parallel, a file's tests in one process; the worker count and the
-# fast tests' time limit are in lean/conftest.py.
-testpaths = ["lean"]
+# The suite is lean's, with the tests of the toolbox's scripts. In parallel, a file's tests in
+# one process; the worker count and the fast tests' time limit are in lean/conftest.py (the
+# limit holds under lean/ only).
+testpaths = ["lean", "toolbox/tests"]
 addopts = ["-n", "auto", "--dist", "loadfile"]
 markers = [
     "slow: trains, plays full games, compiles or vmaps a network, or takes more than a few seconds",

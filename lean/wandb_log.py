@@ -1,5 +1,5 @@
 """W&B logging for lean.train, and for its backfill from a train.log
-(docs/rewrite/sections/ops-19/backfill.py).
+(toolbox/training/wandb_backfill.py).
 
 One W&B run per stage of a run directory, in v2's project (PROJECT), named
 `<directory>-<stage>` (`<parent>-<stage>` when the directory is named for the stage, as in

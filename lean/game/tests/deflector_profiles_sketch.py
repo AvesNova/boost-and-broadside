@@ -5,7 +5,7 @@ across the bullet's path at its widest (the circle's radius; the egg's width). S
 part. Profiles: linear, quadratic, square root, soft step b / sqrt(b^2 + s^2), and the soft step
 tapered to 0 at the edge (no jump where the field starts).
 
-    uv run --no-sync python docs/rewrite/sections/bullet-deflector/deflector_profiles_sketch.py
+    PYTHONPATH=. uv run --no-sync python -m lean.game.tests.deflector_profiles_sketch
 """
 
 from __future__ import annotations
@@ -15,9 +15,10 @@ import math
 import matplotlib
 
 matplotlib.use("Agg")
-import deflector_shapes_sketch as base
 import matplotlib.pyplot as plt
 import numpy as np
+
+from . import deflector_shapes_sketch as base
 
 base.SHAPES["circle 18"] = [(0.0, 18.0, 18.0, 0)]
 base.SHAPES["egg 40/18"] = [(0.0, 40.0, 18.0, +1), (0.0, 18.0, 18.0, -1)]
@@ -74,6 +75,7 @@ if __name__ == "__main__":
         "the ship (12 m); blue: bent past. Rays 2 m apart.",
         fontsize=10,
     )
+    base.OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(base.OUT / "turn_profiles.png", dpi=95)
     print("wrote", base.OUT / "turn_profiles.png")
     # Hit widths by max turn.

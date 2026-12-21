@@ -15,7 +15,8 @@ root mean square of the output's change over the root mean square of the sublaye
 
 Prints one JSON line last.
 
-Usage: `python bench/body_frame_cost.py [device=cpu] [repeats=20] [warmup=3] [scenes=20]`
+Usage: `PYTHONPATH=. python toolbox/benchmarks/body_frame_cost.py [device=cpu] [repeats=20]
+[warmup=3] [scenes=20]`
 """
 
 import json
@@ -53,6 +54,7 @@ def make_obs(lead: tuple[int, ...], slots: int, device, generator):
         visible=torch.ones(*lead, slots, dtype=torch.bool, device=device),
         since_seen=torch.zeros(*lead, slots, device=device),
         pending=torch.randint(0, JOINT, (*lead, slots), generator=generator).to(device),
+        field_mask=torch.ones(*lead, FIELDS, dtype=torch.bool, device=device),
     )
 
 

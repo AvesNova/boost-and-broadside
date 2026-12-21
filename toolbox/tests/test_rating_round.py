@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 SPEC = importlib.util.spec_from_file_location(
-    "rating_round", Path(__file__).resolve().parents[2] / "scripts" / "rating_round.py"
+    "rating_round", Path(__file__).resolve().parents[1] / "ratings" / "rating_round.py"
 )
 rating_round = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rating_round)

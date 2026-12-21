@@ -81,7 +81,7 @@ server draws with matplotlib (author 2026-11-24: matplotlib is the one charting 
     (`lean/view/play/ships_panel.py`) saves and loads the same documents through the same
     store.
   - **Charts.** The doghouse and the sustained turn (rate and radius against speed, the preset
-    dotted), drawn by `docs/rewrite/sections/turns/doghouse.py` (`doghouse_figure`,
+    dotted), drawn by `lean/tool/doghouse.py` (`doghouse_figure`,
     `sustained_figure`), the same code as the committed PNGs: `POST /api/doghouse.png`,
     `POST /api/sustained.png`; the readouts from `POST /api/envelope` (corner, best and
     tightest sustained turn, top speed, best climb, stall speed, and the flown values once

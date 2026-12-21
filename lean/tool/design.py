@@ -1,6 +1,6 @@
 """What the web tool computes, through the game's own entry points (lean.game.tuning): a ship's
 row from its design inputs (tuning.design_row), what it implies physically and its warnings, the
-charts (drawn by the committed charts' matplotlib code, docs/rewrite/sections/turns/doghouse.py)
+charts (drawn by the committed charts' matplotlib code, lean.tool.doghouse)
 and the key numbers, and the flown checks (lean.tool.flown). No physics lives here.
 
 The sliders are generated from the chosen profile's design-input table (tuning.PROFILES:
@@ -323,23 +323,11 @@ def ship(
 
 
 def _chart():
-    """The committed charts' module (docs/rewrite/sections/turns/doghouse.py), loaded once."""
-    global _CHART
-    if _CHART is None:
-        import importlib.util
-        import sys
-        from pathlib import Path
+    """The committed charts' module (lean.tool.doghouse), imported at the first chart: it
+    loads matplotlib."""
+    from . import doghouse
 
-        folder = Path(__file__).resolve().parents[2] / "docs" / "rewrite" / "sections" / "turns"
-        sys.path.insert(0, str(folder))
-        spec = importlib.util.spec_from_file_location("doghouse_chart", folder / "doghouse.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _CHART = module
-    return _CHART
-
-
-_CHART = None
+    return doghouse
 
 
 def _stall_speed() -> float:
