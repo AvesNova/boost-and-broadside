@@ -97,6 +97,13 @@ nav:
       - A first run: getting-started/first-run.md
   - Guides:
       - guides/index.md
+      - Train an agent: guides/train.md
+      - Rate agents: guides/rate-agents.md
+      - Watch and fly a match: guides/viewer.md
+      - Make a video: guides/video.md
+      - Tune a ship in the web tool: guides/web-tool.md
+      - Back up and offload checkpoints: guides/backup.md
+      - Run the tests and CI checks: guides/tests.md
   - Explanation:
       - explanation/index.md
   - Reference:
