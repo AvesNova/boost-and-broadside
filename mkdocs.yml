@@ -99,6 +99,17 @@ nav:
       - guides/index.md
   - Explanation:
       - explanation/index.md
+      - Architecture: explanation/architecture.md
+      - "The game: state and tick": explanation/game-tick.md
+      - Flight, guns and sight: explanation/flight-guns-sight.md
+      - Observations and actions: explanation/observations-and-actions.md
+      - The scripted opponent: explanation/scripted-opponent.md
+      - The model: explanation/model.md
+      - Learning: explanation/learning.md
+      - The league: explanation/league.md
+      - Evaluation: explanation/evaluation.md
+      - Experiments and run codes: explanation/experiments-and-run-codes.md
+      - The viewer: explanation/viewer.md
   - Reference:
       - reference/index.md
       - contract: reference/contract.md

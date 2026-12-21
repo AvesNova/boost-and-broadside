@@ -390,6 +390,287 @@ def versions() -> str:
     return f"{table}\n\nExtras: {extras}. Dependency groups installed by default: {groups}."
 
 
+# Explanation
+
+
+def _comment_above(lines: list[str], line: int) -> str:
+    """The comment lines directly above line `line` (1-based) of a source, joined."""
+    above = []
+    while line > 1 and lines[line - 2].lstrip().startswith("#"):
+        above.append(lines[line - 2].strip().lstrip("#").strip())
+        line -= 1
+    return " ".join(reversed(above))
+
+
+def _field_notes(cls: type) -> dict[str, str]:
+    """A dataclass's field name to its note: the comment on its line, else the comment lines
+    directly above it, else (a field that shares the comment of the one before it) a pointer
+    to that field."""
+    source_file = inspect.getsourcefile(cls)
+    comments = _comments(source_file)
+    lines = pathlib.Path(source_file).read_text().splitlines()
+    owner = next(
+        node
+        for node in ast.walk(ast.parse("\n".join(lines)))
+        if isinstance(node, ast.ClassDef) and node.name == cls.__name__
+    )
+    notes: dict[str, str] = {}
+    for statement in owner.body:
+        if not (isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)):
+            continue
+        note = comments.get(statement.lineno, "") or _comment_above(lines, statement.lineno)
+        if not note and notes:
+            note = f"described with `{list(notes)[-1]}`, above"
+        notes[statement.target.id] = note
+    return notes
+
+
+def _field_table(cls: type) -> str:
+    """Every field of a dataclass with its note in the source (`_field_notes`)."""
+    notes = _field_notes(cls)
+    rows = [(_code(field.name), _text(notes[field.name])) for field in dataclasses.fields(cls)]
+    return _table(("Field", "Note in the source"), rows)
+
+
+def _chosen_fields(cls: type, names: tuple[str, ...]) -> str:
+    """The named fields of a dataclass and their defaults, in the order given."""
+    fields = {field.name: field for field in dataclasses.fields(cls)}
+    return _table(("Field", "Default"), [(_code(name), _default(fields[name])) for name in names])
+
+
+def _imports(path: pathlib.Path, top: bool) -> set[str]:
+    """The code's packages and top-level modules a source file imports: at module level
+    (`top`), or inside its functions."""
+    parts = path.relative_to(ROOT / CODE).parts
+    package = (CODE, *parts[:-1])
+    found = set()
+
+    def visit(node, at_top: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            names = []
+            if isinstance(child, ast.Import):
+                names = [alias.name for alias in child.names]
+            elif isinstance(child, ast.ImportFrom):
+                base = package[: len(package) - child.level + 1] if child.level else ()
+                module = ".".join((*base, *filter(None, [child.module])))
+                names = [f"{module}.{alias.name}" for alias in child.names]
+            if at_top == top:
+                found.update(name.split(".")[1] for name in names if name.startswith(CODE + "."))
+            scope = ast.FunctionDef | ast.AsyncFunctionDef
+            visit(child, at_top and not isinstance(child, scope))
+
+    visit(ast.parse(path.read_text()), True)
+    return found
+
+
+def package_imports() -> str:
+    """What each package or top-level module of the code imports from the others, read from
+    the import statements of its source (test code left out): at module level, and only
+    inside a function."""
+    package = ROOT / CODE
+    units: dict[str, list[set[str]]] = {}
+    for path in sorted(package.rglob("*.py")):
+        parts = path.relative_to(package).parts
+        unit = parts[0] if len(parts) > 1 else path.stem
+        if "tests" in parts or unit in ("conftest", "__init__"):
+            continue
+        known = units.setdefault(unit, [set(), set()])
+        known[0] |= _imports(path, True) - {unit}
+        known[1] |= _imports(path, False) - {unit}
+    rows = []
+    for unit in sorted(units):
+        at_top, inside = units[unit]
+        inside = inside - at_top
+        rows.append(
+            (
+                _code(unit),
+                ", ".join(_code(name) for name in sorted(at_top)) or "nothing",
+                ", ".join(_code(name) for name in sorted(inside)),
+            )
+        )
+    return _table(("Module", "Imports at module level", "Imports only inside a function"), rows)
+
+
+def state_fields() -> str:
+    """The fields of the game's State (contract.State), with the note on each."""
+    return _field_table(_module("contract").State)
+
+
+def step_outputs() -> str:
+    """The fields of one tick's StepOut (contract.StepOut), with the note on each."""
+    return _field_table(_module("contract").StepOut)
+
+
+def observation_fields() -> str:
+    """The fields of one team's observation (contract.Obs), with the note on each."""
+    return _field_table(_module("contract").Obs)
+
+
+def rule_constants() -> str:
+    """The numeric rule constants shared by every ship type (the upper-case numbers of
+    card.py), with the comment on each one's line."""
+    card = _module("game.card")
+    comments = _comments(inspect.getsourcefile(card))
+    tree = ast.parse(pathlib.Path(inspect.getsourcefile(card)).read_text())
+    rows = []
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
+            continue
+        name = node.targets[0].id
+        value = getattr(card, name)
+        if name.isupper() and isinstance(value, int | float):
+            rows.append((_code(name), _number(value), _text(comments.get(node.lineno, ""))))
+    return _table(("Constant", "Value", "Note in the source"), rows)
+
+
+def scripted_look_ahead() -> str:
+    """The scripted agent's look-ahead settings: the module constants of scripted.paths and
+    scripted.opponent that size one decision."""
+    paths, opponent = _module("scripted.paths"), _module("scripted.opponent")
+    rows = [
+        (_code(name), _number(getattr(module, name)), meaning)
+        for module, name, meaning in (
+            (paths, "LOOK_AHEAD", "the look-ahead points, seconds from now"),
+            (paths, "POWER_LOOK", "the power outlook's points, seconds from now"),
+            (paths, "CANDIDATES", "the stick candidates flown for each ship"),
+            (opponent, "ENEMIES", "the nearest known enemies each ship scores against"),
+            (opponent, "MATES", "the nearest team-mates each ship keeps clear of"),
+            (opponent, "RECKON_TURN", "seconds a hidden enemy keeps its last nose rate"),
+        )
+    ]
+    return _table(("Constant", "Value", "What it sets"), rows)
+
+
+def model_heads() -> str:
+    """The default policy's heads (ModelConfig's defaults): each head's outputs per ship
+    token and whether Policy.step returns it."""
+    contract = _module("contract")
+    config = _module("model.policy").ModelConfig()
+    columns = ", ".join(column.name for column in config.next_state_head_columns)
+    rows = [
+        ("policy", f"{contract.JOINT} logits, one per joint action", "yes"),
+        (
+            "value",
+            f"{config.value_levels} levels x {config.value_bins} bins",
+            "yes",
+        ),
+        (
+            "next state",
+            f"{len(config.next_state_head_columns)} columns ({columns}) x "
+            f"{config.next_state_bins} bins",
+            "no",
+        ),
+        ("hit", f"{config.hit_classes} classes", "no"),
+        ("incoming hit", f"{len(config.incoming_classes)} classes", "no"),
+        ("damage", f"{config.damage_column.bins} bins", "no"),
+        ("seen", "2 classes", "no"),
+    ]
+    return _table(("Head", "Outputs per ship", "From `Policy.step`"), rows)
+
+
+def update_settings() -> str:
+    """The LearnConfig fields that size one update and its returns, with their defaults."""
+    names = (
+        "environments",
+        "segments_per_update",
+        "segment_ticks",
+        "self_play_share",
+        "epochs",
+        "minibatches",
+        "micro_batch_views",
+        "discount",
+        "gae_lambda",
+        "clip",
+        "bc_updates",
+        "rl_updates",
+    )
+    return _chosen_fields(_module("learn.config").LearnConfig, names)
+
+
+def loss_weights() -> str:
+    """The LearnConfig fields that weigh the loss's terms, with their defaults."""
+    names = (
+        "bc_coefficient",
+        "teacher_coefficient",
+        "teacher_decay",
+        "teacher_gate",
+        "teacher_gate_games",
+        "teacher_cutoff",
+        "entropy_coefficient",
+        "value_coefficient",
+        "next_state_coefficient",
+        "hit_coefficient",
+        "incoming_coefficient",
+        "damage_coefficient",
+        "seen_coefficient",
+    )
+    return _chosen_fields(_module("learn.config").LearnConfig, names)
+
+
+def league_settings() -> str:
+    """The LearnConfig fields of the league (its sampling, its slots and its snapshots),
+    with their defaults."""
+    names = (
+        "league_floor",
+        "league_decay",
+        "league_snapshot_steps",
+        "league_snapshot_period",
+        "recent_snapshots",
+        "snapshot_history_from",
+        "snapshot_members",
+        "league_spare_slots",
+        "league_capacity_factor",
+        "ema_decay",
+    )
+    return _chosen_fields(_module("learn.config").LearnConfig, names)
+
+
+def version_files() -> str:
+    """The evaluator's two version numbers (eval.versions) and the source files each one's
+    recorded hash covers."""
+    versions = _module("eval.versions")
+    rows = []
+    for kind, files in (("game", versions.game_files()), ("inference", versions.inference_files())):
+        covered = []
+        for directory in sorted({path.parent for path in files}):
+            hashed = sorted(path for path in files if path.parent == directory)
+            if hashed == sorted(directory.glob("*.py")):
+                covered.append(f"{directory.relative_to(ROOT)}/*.py")
+            else:
+                covered += [str(path.relative_to(ROOT)) for path in hashed]
+        rows.append((kind, versions.numbers()[kind], ", ".join(_code(name) for name in covered)))
+    return _table(("Kind", "Number", "Hashed source"), rows)
+
+
+def planner_settings() -> str:
+    """The rating planner's module settings (eval.planner), with the comment above each."""
+    planner = _module("eval.planner")
+    lines = pathlib.Path(inspect.getsourcefile(planner)).read_text().splitlines()
+    rows = []
+    for node in ast.parse("\n".join(lines)).body:
+        if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
+            continue
+        name = node.targets[0].id
+        if not name.isupper() or not isinstance(getattr(planner, name), int | float | dict):
+            continue
+        value = getattr(planner, name)
+        shown = (
+            ", ".join(f"{key}: {_number(item)}" for key, item in value.items())
+            if isinstance(value, dict)
+            else _number(value)
+        )
+        rows.append((_code(name), shown, _text(_comment_above(lines, node.lineno))))
+    return _table(("Setting", "Value", "Note in the source"), rows)
+
+
+def play_overlays() -> str:
+    """The live window's prediction overlays (play.overlays.OVERLAYS): name, label and what
+    each shows."""
+    overlays = _module("view.play.overlays").OVERLAYS
+    rows = [(_code(name), _text(label), _text(shows)) for name, label, shows in overlays]
+    return _table(("Overlay", "Label", "Shows"), rows)
+
+
 # ------------------------------------------------------------------ the hook
 
 BLOCKS: dict[str, Callable[..., str]] = {
@@ -411,6 +692,19 @@ BLOCKS: dict[str, Callable[..., str]] = {
     "play-themes": play_themes,
     "packages": packages,
     "versions": versions,
+    "package-imports": package_imports,
+    "state-fields": state_fields,
+    "step-outputs": step_outputs,
+    "observation-fields": observation_fields,
+    "rule-constants": rule_constants,
+    "scripted-look-ahead": scripted_look_ahead,
+    "model-heads": model_heads,
+    "update-settings": update_settings,
+    "loss-weights": loss_weights,
+    "league-settings": league_settings,
+    "version-files": version_files,
+    "planner-settings": planner_settings,
+    "play-overlays": play_overlays,
     "block-names": lambda: block_names(),
 }
 
