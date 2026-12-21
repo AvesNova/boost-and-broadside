@@ -298,6 +298,8 @@ SETTINGS_SECTIONS = ("learn", "game", "model")
 # (forked_run). live_snapshots only writes the live weights after each RL update.
 # micro_batch_views, policy_step_chunks and stream_rollout are speed and memory only (the same
 # training to rounding): each GPU has its own best, so a run may change them on another one.
+# aggression_minimum and aggression_maximum set the RL stage's dial range only (BC plays every
+# dial at 1), so a fork of a BC stage's last checkpoint may start RL with another range.
 FORK_FIELDS = (
     "learning_rate",
     "learning_rate_cooldown",
@@ -314,6 +316,8 @@ FORK_FIELDS = (
     "micro_batch_views",
     "policy_step_chunks",
     "stream_rollout",
+    "aggression_minimum",
+    "aggression_maximum",
 )
 # LearnConfig fields a checkpoint may predate, with the value its run played under (the
 # lopsided league's games were dealt at their member's handicap itself, without a spread).
