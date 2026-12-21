@@ -95,11 +95,6 @@ extend-exclude = ["docs"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 
-# Temporary: lean/view/play's reference files still import the deleted bnb package, and
-# their import blocks are sorted with it as first-party. Remove with those files.
-[tool.ruff.lint.isort]
-known-first-party = ["bnb"]
-
 [tool.ruff.lint.per-file-ignores]
 # Design-record scripts under docs/ keep their long table and chart strings.
 "docs/**/*.py" = ["E501"]

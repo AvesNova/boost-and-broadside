@@ -424,11 +424,10 @@ so the bytes grow with the ship count.
 
 ## Not ported yet
 
-| Feature | Its reference in `play/` (unchanged, not imported by what runs) | What porting takes |
-|---|---|---|
-| The frame-time benchmark | `benchmark.py` | It drives the old session's options. |
+Every feature of the old play shell that this game can carry is ported; no reference file is
+left. The frame-time benchmark is a toolbox script now (`toolbox/benchmarks/view_frame_times.py`).
 
-Not ported, and with no reference file here any more (they need game code, not view code):
+Not ported (they need game code, not view code):
 
 - **Team deathmatch and frontline modes, and fixed spawn layouts.** The old maps had them;
   this game has one mode (elimination under the shrinking boundary) and two spawn rules.
@@ -459,8 +458,6 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 
 - The review of the copied play shell (`play/`): trim it to what the game has (the zone,
   respawn and score code of modes it does not have), and the naming rule (`to_v2`).
-- Porting the benchmark, the last reference file (the old sides and the old maps are
-  ported or noted above, and their files deleted).
 - Network sides: the runs dropdown lists `data/runs` only and a run's latest file of
   `checkpoints/` (not a final `rl.pt`, not `data/remote`); the warning compares the game
   settings and the card, not the team sizes a run trained at; a replay keeps no warning.
