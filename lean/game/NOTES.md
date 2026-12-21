@@ -309,7 +309,7 @@ other packages: `lean/contract.py`.
 
 ## Numbers
 
-- Compile baseline (`docs/rewrite/sections/scoreboard/compile_baseline.json`, laptop 4070): the
+- Compile baseline (`toolbox/benchmarks/compile_baseline.json`, laptop 4070): the
   tick's `advance` graph 3,306 traced operations; with the rules of 2026-11-28 (circle, armour,
   sight egg) 3,261 (baseline not updated).
 - Tick (compiled static, E 4096, 4v4, fields and fog, laptop 4070, 2026-11-28): 0.735 ms with

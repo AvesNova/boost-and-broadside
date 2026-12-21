@@ -100,18 +100,11 @@ FAR = -(RADIUS + 10.0)
 
 
 def sketch():
-    """The design sketch's ray tracer (docs/rewrite/sections/bullet-deflector), set to the
-    game's circle, turn curve and largest turn."""
-    import sys
-    from pathlib import Path
+    """The design sketch's ray tracer (deflector_humps_sketch.py and the two modules it
+    imports, beside this file), set to the game's circle, turn curve and largest turn."""
+    from . import deflector_humps_sketch as humps
+    from . import deflector_profiles_sketch as profiles
 
-    folder = Path(__file__).resolve().parents[3] / "docs/rewrite/sections/bullet-deflector"
-    sys.path.insert(0, str(folder))
-    try:
-        import deflector_humps_sketch as humps
-        import deflector_profiles_sketch as profiles
-    finally:
-        sys.path.remove(str(folder))
     circle = model(CIRCLE)
     profiles.EDGE = humps.EDGE = circle["deflector_radius"]
     shape = [(0.0, circle["deflector_radius"], circle["deflector_radius"], 0)]

@@ -13,7 +13,9 @@ origin, nose along +x. One event per pass, where the bullet first crosses the bu
 Shapes: circle (24 m), ellipse shifted forward (40 x 18 m, centre 14 m ahead), egg (front half
 40 m long, rear half 20 m, 18 m wide). Bullets keep the bent path after the event (entry only).
 
-    uv run --no-sync python docs/rewrite/sections/bullet-deflector/deflector_shapes_sketch.py
+    PYTHONPATH=. uv run --no-sync python -m lean.game.tests.deflector_shapes_sketch
+
+The figures go to ./sketch. test_deflector.py holds the game's turn to this ray tracer.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-OUT = Path(__file__).parent / "sketch"
+OUT = Path("sketch")  # the figures' folder, in the working directory
 SHIP = 12.0
 VIEW = 70.0
 HIT, BENT, BOUNCE = "#eb6834", "#2a78d6", "#7d56c7"

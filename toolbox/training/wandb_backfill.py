@@ -1,6 +1,6 @@
 """Log a lean.train train.log to W&B after the fact, as lean.train would have (lean.wandb_log).
 
-    uv run --no-sync python docs/rewrite/sections/ops-19/backfill.py RUN_DIR/train.log
+    uv run --no-sync python toolbox/training/wandb_backfill.py RUN_DIR/train.log
         [--run-dir DIR] [--mode online|offline] [--wandb-dir DIR] [--no-keep-id]
         [--checkpoint PATH | --no-checkpoint]
 
@@ -26,7 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from lean import wandb_log  # noqa: E402

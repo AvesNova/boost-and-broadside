@@ -9,8 +9,8 @@ and every synchronising call (stream or device synchronise, a blocking copy), th
 line; writes the Chrome trace to `trace` when given. The run stops after that update (the
 trainer's own graceful stop).
 
-Usage: `python bench/collect_profile.py [update=1] [skip=100] [ticks=10] [trace=PATH] --
---fork CKPT --out DIR --updates N --wandb off`
+Usage: `PYTHONPATH=. python toolbox/benchmarks/collect_profile.py [update=1] [skip=100]
+[ticks=10] [trace=PATH] -- --fork CKPT --out DIR --updates N --wandb off`
 """
 
 import collections

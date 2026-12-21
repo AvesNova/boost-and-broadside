@@ -2,7 +2,7 @@
 at the centre (b = 0) and at the bubble's edge (b = F, no seam). Every ray drawn in full, through
 the ship (a faint circle); orange: its bent path passes within the 12 m hit radius.
 
-    uv run --no-sync python docs/rewrite/sections/bullet-deflector/deflector_humps_sketch.py
+    PYTHONPATH=. uv run --no-sync python -m lean.game.tests.deflector_humps_sketch
         [half-width, m (18)] [shooter distance, m (parallel rays)]
 """
 
@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import math
 
-import deflector_profiles_sketch as prof
-import deflector_shapes_sketch as base
 import matplotlib.pyplot as plt
 import numpy as np
+
+from . import deflector_profiles_sketch as prof
+from . import deflector_shapes_sketch as base
 
 EDGE, SOFT = prof.EDGE, prof.SOFT
 CURVES = {
@@ -134,6 +135,7 @@ def main(edge: float = EDGE) -> None:
     name = "turn_humps.png" if edge == 18.0 else f"turn_humps_{edge:g}.png"
     if SOURCE is not None:
         name = name.replace(".png", f"_from{SOURCE:g}m.png")
+    base.OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(base.OUT / name, dpi=95)
     print("wrote", base.OUT / name)
     print(f"hit width, m: curve | max turn | {circle} | {egg} 0 | 90 | 180")

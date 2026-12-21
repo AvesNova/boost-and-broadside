@@ -21,3 +21,5 @@ wandb/
 # Local outputs (play replays, review and dry-run material); kept in ../data/, not in git
 /replays/
 /review/
+# The deflector design sketches' figures (lean/game/tests/deflector_*_sketch.py)
+/sketch/

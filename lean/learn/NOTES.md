@@ -96,7 +96,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   `checkpoints/rank<k>/`. Checks: `tests/parallel_check.py` (torchrun, gloo) and
   `tests/test_parallel.py`.
 - `lean/wandb_log.py`: W&B logging (`WandbLog`, `update_record`, the run's name and kept id);
-  the backfill from a train.log is docs/rewrite/sections/ops-19/backfill.py.
+  the backfill from a train.log is toolbox/training/wandb_backfill.py.
 - `lean/wandb_views.py`: the W&B workspaces (one per stage, sections per group; built
   offline, `--save` writes them).
 
@@ -254,7 +254,7 @@ log: the long notes before step L1). Evaluation is its own package (`lean/eval/N
   -> 11.3 s (+8%) and the update 13.1 -> 13.8 s (+5%; 14.3 s with the stop-gradient), single
   updates spreading about 5%; at the default shapes the live step of one 512-seat chunk 109 ->
   113 ms (+4%) and one micro-batch's forward and backward 849 -> 864 ms (+2%). Not measured on
-  a GPU; the compile tripwire (`docs/rewrite/sections/scoreboard/compile_check.py`) needs one.
+  a GPU; the compile tripwire (`toolbox/benchmarks/compile_check.py`) needs one.
 - **Opponent-win-rate critic** (branch opponent-critic; `ModelConfig.opponent_win_rate_critic`,
   off by default; `--opponent-win-rate-critic` or `--settings` {"model":
   {"opponent_win_rate_critic": true}}; `lean/model/NOTES.md`). On: `collect` copies the
@@ -339,7 +339,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   more than about 0.07 of the games needs several (the uniform average's 0.19: 3). The spares
   go to the most short first; when they run out the largest members are capped and their
   excess spreads over the others. The simulation
-  (`docs/rewrite/sections/league-24/simulate.py`, 120 updates, synthetic win rates, games of
+  (`toolbox/training/league_simulation.py`, 120 updates, synthetic win rates, games of
   300 to 2,160 ticks plus a 5% tail to 3,934): total variation between dealt and target over
   10-update windows 0.06 at 8,192 x 1 x 128 with 4 spares (0.04 with 8, 0.03 with 4 spares
   and capacity factor 1.5), 0.03 at 2,048 x 4 x 128 (0.02 with 8 spares); the sampling noise
@@ -646,7 +646,7 @@ names are core's; the one-tick loss is the same arithmetic.
   function's traced operations over 10% above its baseline (`docs/rewrite/scoreboard.md`
   "Compile time"). Run it at the end of every step:
 
-      PYTHONPATH=. python docs/rewrite/sections/scoreboard/compile_check.py
+      PYTHONPATH=. python toolbox/benchmarks/compile_check.py
 
 - The inductor and triton caches default to ~/.cache/bnb-inductor (lean.contract, when
   TORCHINDUCTOR_CACHE_DIR is unset): /tmp is wiped at reboot, and a warm cache skips most of the

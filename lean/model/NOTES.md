@@ -364,7 +364,7 @@ numbers per spatial sublayer (8 in all).
 
 ## Body frame: measurements (branch `se2-47`, 2026-11-30)
 
-`bench/body_frame_cost.py`, this branch's cloud container (4 CPU threads, torch 2.15.0, float32,
+`toolbox/benchmarks/body_frame_cost.py`, this branch's cloud container (4 CPU threads, torch 2.15.0, float32,
 no GPU: not measured on one), freshly initialised weights.
 
 - **Invariance at the ring angles:** turning the whole scene (centre, ships, fields, headings)

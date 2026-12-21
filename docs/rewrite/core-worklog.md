@@ -515,3 +515,57 @@ Moved out of `lean/*/NOTES.md` when the notes were cut to what is and what is op
   same lowest speeds to 1.6 m/s. The estimated lowest speeds (the preset's times the stall
   speed ratio) were within about 6% of flown ones for g limit x1.3, stall speed x1.2, cruise
   x0.85, settled turn x1.2.
+
+## 2026-12-10: notes moved from progress.md
+
+Moved here on 2026-12-21, unchanged but for the heading levels: the last 47 lines of the
+repository's top-level `progress.md`, which was deleted. Its lines before these were the
+previous codebase's working log of branch feat/lethality (in git history, commit d360a367).
+
+### fix-collect-regression
+
+#### milestone 1: reproduced
+- Tried: fork of B22CR22C rl_000100663296.pt, one RL update, core@ef4a934b, collect_cuda_graphs off vs on.
+- off: kl_first 7.8e-5, explained_variance/outcome 0.986 (healthy, same as the box run).
+- on:  kl_first 0.403, explained_variance/outcome -0.091 (the broken resume's numbers exactly).
+- Worked: the tick CUDA graph (abb32fd4) is the cause; cross-token default not needed to explain it.
+- Next: find which records the graph path gets wrong (store copies vs replay outputs).
+
+#### milestone 2: store records corrupted under the graph
+- Tried: clone each tick's records at write_tick (after a device sync) and compare with what the
+  RolloutStore holds after ready(), first collect of the fork, graphs on.
+- Result: 512 ticks; heading wrong on 255 ticks (every even tick), value on 114, key_mask on 11.
+  The store's async copy (copy stream) of a replay's outputs reads memory the next replay has
+  already rewritten.
+- Next: confirm outputs alias the capture's input roots (written by the other capture's
+  replay, which done_reading does not wait for).
+
+#### milestone 3: root cause, fix, verification
+- Root cause: TickGraph's two chained captures share one memory pool. Capture 1's outputs (the
+  tick's records) can sit in blocks capture 0 used as temporaries; capture 0's next replay
+  rewrites them while the store's copy stream is still reading tick k's records
+  (done_reading only guards a capture against its own next replay). No output aliases the
+  carried inputs (checked).
+- Fix: every capture after the first copies its outputs into buffers allocated outside the
+  pool before it is captured (lean/learn/tick_graph.py). Store check: 0 mismatching fields on
+  512 ticks (was heading 255, value 114, key_mask 11).
+- Fork of B22CR22C rl_000100663296, one update: kl_first 7.76e-5, EV/outcome 0.9855 with graphs
+  on (= graphs off; broken: 0.403, -0.091). collect_seconds 28.5 (off 28.4, first update).
+- Fresh BC, B22 settings, seed 1, 10 updates: bc 3.49 -> 1.41, scripted_win_rate 0.13 at update
+  9 (box run B22CR22C: 1.406, 0.100; broken B22BR22B: bc=nan from update 1).
+- Test: test_a_replays_outputs_survive_the_other_captures_replay (GPU; fails before the fix).
+- Affected: B16BR16B, B22BR22B (+ its rating, queue 041), B22CR22C updates 96-105 (moved to
+  broken-resume-2026-12-10). Box runs (56a5e792) and ratings (no tick graph) are clean.
+
+### arms-metrics
+
+- Trainer: lean/learn/machine.py + lean/train.py write DIR/machine.json at every stage start
+  (host, GPU, driver, power profile, torch/CUDA, CUDA_VISIBLE_DEVICES) and the stage's peak GPU
+  memory at its end. Tests: test_machine.py, test_train.py bc_then_rl. Committed 6a2a3fbf.
+- Page: lean/eval/arms_metrics.py (speed, machine, shared, health, FLOPs, standing) read by
+  lean/eval/arms.py; main table gains Speed and FLOPs per agent step (Per seed and Open jobs
+  moved to the per-configuration sections). Health thresholds checked: both invalid runs of
+  2026-12-10 suspect on every test, no rated run suspect. FLOPs cache data/cache/arms-flops.json;
+  generation ~6 s warm.
+- Not derivable for past runs: power profile (all unknown); speed/health for B2AR2A and B8AR8A
+  (no text training log, only W&B binary files); shared for the server runs (no run.log).

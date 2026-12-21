@@ -1,6 +1,6 @@
 """Compile tripwire: a cold compile of every training graph, against a recorded baseline.
 
-    PYTHONPATH=. python docs/rewrite/sections/scoreboard/compile_check.py [--update-baseline]
+    PYTHONPATH=. python toolbox/benchmarks/compile_check.py [--update-baseline]
         [--baseline compile_baseline.json] [--operations-tolerance 0.10] [--time-tolerance 0.25]
 
 Run it at the end of every step that touches lean/ (on the GPU; about 4 minutes on the
@@ -8,8 +8,8 @@ laptop's 4070). It runs the run's two stages in miniature with lean.learn.compil
 and a fresh, empty inductor cache (a temporary TORCHINDUCTOR_CACHE_DIR, so the compile is
 cold): 64 environments, one 16-tick segment and one BC update with the scripted agent the
 only league member (no network), then the league opened (RL's start) with two snapshots, one
-more segment (now with the routing graph) and one RL update. With `dynamic=True` the graphs do not depend on these
-sizes, so the miniature compiles what a run compiles.
+more segment (now with the routing graph) and one RL update. With `dynamic=True` the graphs
+do not depend on these sizes, so the miniature compiles what a run compiles.
 
 Per compiled function it records each Dynamo graph's traced operations (FX call nodes) and
 its AOT forward/backward graphs' operations, the backend's seconds, and in total the number
@@ -216,7 +216,8 @@ def compare(
         before = baseline["functions"].get(name)
         if before is None:
             failures.append(
-                f"{name}: a new compiled function ({entry['graphs']} graph(s), {entry['operations']} operations)"
+                f"{name}: a new compiled function ({entry['graphs']} graph(s), "
+                f"{entry['operations']} operations)"
             )
             continue
         if entry["graphs"] > before["graphs"]:
@@ -226,7 +227,8 @@ def compare(
         growth = entry["operations"] / before["operations"] - 1.0
         if growth > operations_tolerance:
             failures.append(
-                f"{name}: {entry['operations']} traced operations, baseline {before['operations']} (+{growth:.0%})"
+                f"{name}: {entry['operations']} traced operations, baseline "
+                f"{before['operations']} (+{growth:.0%})"
             )
     if (now["gpu"], now["power_profile"]) == (baseline["gpu"], baseline["power_profile"]):
         growth = now["cold_s"] / baseline["cold_s"] - 1.0
@@ -270,11 +272,12 @@ def main() -> None:
     shutil.rmtree(os.environ["TORCHINDUCTOR_CACHE_DIR"], ignore_errors=True)
     for name, entry in now["functions"].items():
         print(
-            f"{name}: {entry['graphs']} graph(s), {entry['operations']} traced operations, aot {entry['aot']}, "
-            f"backend {entry['backend_s']} s"
+            f"{name}: {entry['graphs']} graph(s), {entry['operations']} traced operations, "
+            f"aot {entry['aot']}, backend {entry['backend_s']} s"
         )
     print(
-        f"total: {now['graphs']} graphs, {now['operations']} traced operations, {now['graph_breaks']} graph breaks, "
+        f"total: {now['graphs']} graphs, {now['operations']} traced operations, "
+        f"{now['graph_breaks']} graph breaks, "
         f"cold {now['cold_s']} s ({now['gpu']}, {now['power_profile']})"
     )
     if arguments.update_baseline:
