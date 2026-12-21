@@ -543,6 +543,13 @@ class ModelConfig:
     evaluation's) takes the dial from the `log_aggression` buffer (ln a, 0 unless set; not in
     the state dict) on every own-team row. Attention trunk only (a feed-forward kind refuses
     it). Off (the default): no column, no parameter, no buffer.
+    aggression_level_inputs: K > 0 weights per ship in place of the one dial
+    (lean.learn.LearnConfig.aggression_mode "levels"): K columns of ln w at the end of
+    Obs.ship, added through `aggression_level_encoder` (one Linear from the K columns to 2 x
+    width, no bias, starting at zero; its own name, so a checkpoint's one-column
+    aggression_encoder is not loaded into it), the `log_aggression` buffer (K,) for an
+    observation without the columns; otherwise as aggression_input, which it excludes. 0 (the
+    default): none.
     ship_attention_nearest: (allies, enemies) or None (the default: every living ship is a
     key). Set, a ship token's keys among the ship tokens are itself and its `allies` nearest
     living team-mates and `enemies` nearest living ships of the other team, by the distance
@@ -625,14 +632,20 @@ class ModelConfig:
     slot_fields: int = 5
     ship_attention_nearest: tuple[int, int] | None = None
     aggression_input: bool = False
+    aggression_level_inputs: int = 0
 
     def __post_init__(self) -> None:
         """Refuses angle_column with a next_state_columns that already has a column of
         ANGLE_COLUMN's name (the switch adds it: motion_columns), and a negative
-        ship_attention_nearest count, and aggression_input with a feed-forward kind;
+        ship_attention_nearest count, and aggression_input or aggression_level_inputs with a
+        feed-forward kind, both at once, or a negative column count;
         ship_attention_nearest is held as a tuple of ints."""
-        if self.aggression_input and self.kind != "attention":
+        if (self.aggression_input or self.aggression_level_inputs) and self.kind != "attention":
             raise ValueError(f"aggression_input needs the attention trunk, not kind {self.kind!r}")
+        if self.aggression_input and self.aggression_level_inputs:
+            raise ValueError("aggression_input and aggression_level_inputs exclude each other")
+        if self.aggression_level_inputs < 0:
+            raise ValueError("aggression_level_inputs must be >= 0")
         if self.ship_attention_nearest is not None:
             allies, enemies = (int(count) for count in self.ship_attention_nearest)
             if allies < 0 or enemies < 0:
@@ -1368,12 +1381,20 @@ class Policy(nn.Module):
         )
         # The aggression dial's input (ModelConfig.aggression_input): absent (no parameters)
         # unless the option is on.
+        # The weights per level (aggression_level_inputs) likewise, under their own name.
         self.aggression_encoder = None
+        self.aggression_level_encoder = None
         if config.aggression_input:
             self.aggression_encoder = nn.Linear(1, 2 * config.width, bias=False)
             with torch.no_grad():
                 self.aggression_encoder.weight.zero_()
             self.register_buffer("log_aggression", torch.zeros(()), persistent=False)
+        elif config.aggression_level_inputs:
+            columns = config.aggression_level_inputs
+            self.aggression_level_encoder = nn.Linear(columns, 2 * config.width, bias=False)
+            with torch.no_grad():
+                self.aggression_level_encoder.weight.zero_()
+            self.register_buffer("log_aggression", torch.zeros(columns), persistent=False)
         # The optional heads (ModelConfig.optional_heads: the enemy's action, and per longer
         # horizon the fate, the incoming hit, its damage and the shield's change), their own
         # group: absent (no parameters) unless one is on. Made last, so the modules above
@@ -1605,22 +1626,30 @@ class Policy(nn.Module):
             packing=packing,
         )
 
+    @property
+    def aggression_columns(self) -> int:
+        """The dial's columns at the end of Obs.ship: 1 with aggression_input, K with
+        aggression_level_inputs, 0 without either."""
+        return 1 if self.config.aggression_input else self.config.aggression_level_inputs
+
     def _split_aggression(self, obs: dict) -> tuple[dict, Tensor]:
-        """(the observation with Obs.ship's aggression column taken off, ln a per row (T, E,
-        N), 0 on the other team's rows) for a policy with aggression_input; an observation
-        without the column takes ln a from the `log_aggression` buffer on every own-team
-        row."""
+        """(the observation with Obs.ship's aggression columns taken off, ln a per row and
+        column (T, E, N, C), 0 on the other team's rows) for a policy with the dial's input
+        (C aggression_columns); an observation without the columns takes them from the
+        `log_aggression` buffer on every own-team row."""
         ship = obs["ship"]
-        if ship.shape[-1] == contract.SHIP_FEATURES + 1:
-            obs, log_aggression = {**obs, "ship": ship[..., :-1]}, ship[..., -1].float()
+        columns = self.aggression_columns
+        if ship.shape[-1] == contract.SHIP_FEATURES + columns:
+            obs = {**obs, "ship": ship[..., :-columns]}
+            log_aggression = ship[..., -columns:].float()
         elif ship.shape[-1] == contract.SHIP_FEATURES:
-            log_aggression = self.log_aggression.expand(ship.shape[:-1])
+            log_aggression = self.log_aggression.reshape(columns).expand(*ship.shape[:-1], columns)
         else:
             raise ValueError(
-                f"Obs.ship has {ship.shape[-1]} columns: {contract.SHIP_FEATURES}, or one more "
-                "for the aggression dial"
+                f"Obs.ship has {ship.shape[-1]} columns: {contract.SHIP_FEATURES}, or "
+                f"{columns} more for the aggression dial"
             )
-        own_team = obs["ship"][..., SAME_TEAM] > 0.5
+        own_team = obs["ship"][..., SAME_TEAM, None] > 0.5
         return obs, torch.where(own_team, log_aggression, 0.0)
 
     def _check_packing(self, privileged, opponent_win_rate) -> None:
@@ -1688,7 +1717,7 @@ class Policy(nn.Module):
             )
         ticks, envs, slots = obs["key_mask"].shape
         log_aggression = None
-        if self.aggression_encoder is not None:
+        if self.aggression_columns:
             obs, log_aggression = self._split_aggression(obs)
         pos, field_pos = obs["pos"], obs["field_pos"]
         if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
@@ -1777,9 +1806,9 @@ class Policy(nn.Module):
     def _attention_trunk(
         self, obs: dict, carry, reset, position_offset, packing, log_aggression=None
     ):
-        """The attention trunk on the observation's fields (and each ship's ln a with
-        aggression_input, (T, E, N)): the ship tokens (T, E, N, width) and the new carry's
-        blocks (a list, empty without temporal sublayers)."""
+        """The attention trunk on the observation's fields (and each ship's ln a with the
+        dial's input, (T, E, N, aggression_columns)): the ship tokens (T, E, N, width) and
+        the new carry's blocks (a list, empty without temporal sublayers)."""
         ticks, envs, slots = obs["key_mask"].shape
         pos, field_pos = obs["pos"], obs["field_pos"]
         offset = (
@@ -1818,7 +1847,10 @@ class Policy(nn.Module):
         field_in = torch.cat([obs["field"], code(field_pos + offset).to(obs["field"].dtype)], -1)
         ship_term = None
         if log_aggression is not None:
-            ship_term = self.aggression_encoder(log_aggression[..., None].to(dtype))
+            encoder = self.aggression_encoder
+            if encoder is None:
+                encoder = self.aggression_level_encoder
+            ship_term = encoder(log_aggression.to(dtype))
         tokens, field_memory = self.encoder(ship_in, obs["pending"], game_in, field_in, ship_term)
         memory = field_memory.flatten(0, 1)
 

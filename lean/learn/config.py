@@ -365,9 +365,19 @@ class LearnConfig:
     # ship token, none on the other team's (ModelConfig.aggression_input, which a run sets
     # from this switch). Drawn per deal in RL,
     # in self-play and league games alike (a league network gets its own draws as input); the
-    # BC stage plays every ship at a = 1. Off by default (an ablation arm judged against
-    # the existing controls; the project's rule is features on by default).
+    # BC stage plays every ship at a = 1 unless aggression_in_bc. Off by default (an ablation
+    # arm judged against the existing controls; the project's rule is features on by default).
     aggression_dial: bool = False
+    # With the dial: True scales each level's reward by its ship's dial before the critics
+    # (rewards.reward_step), so each critic learns the scaled return and the advantages are
+    # not scaled again; False (the default) keeps the rewards and the critics unscaled and
+    # scales the advantages (training.mixed_advantages). The single critic always takes the
+    # scaled reward.
+    aggression_scales_rewards: bool = False
+    # With the dial: True draws the dials in the BC stage too, by the same rule as in RL, so
+    # BC's value targets (with aggression_scales_rewards) depend on the dial and the dial's
+    # input gets a gradient; False (the default): BC plays every dial at 1.
+    aggression_in_bc: bool = False
     # How a deal's dials are drawn: with probability aggression_both_neutral_share every ship
     # of the deal plays at a = 1; otherwise "team": each team draws one a, log-uniform in
     # [aggression_minimum, aggression_maximum], shared by its ships, or "ship": every ship
@@ -376,6 +386,20 @@ class LearnConfig:
     aggression_both_neutral_share: float = 0.25
     aggression_minimum: float = 0.5
     aggression_maximum: float = 2.0
+    # What the dial is: "dial" (the default) one a per ship as above; "levels" a weight per
+    # level of aggression_varied_levels per ship, drawn by the same team, ship and neutral
+    # rules, each ln w uniform in [ln aggression_minimum, ln aggression_maximum], then the
+    # ship's logs less their mean (geometric mean 1). Each varied level's advantage (or reward,
+    # with aggression_scales_rewards) is multiplied by its weight, the other levels by 1; the
+    # model reads the ln w as one column each (ModelConfig.aggression_level_inputs).
+    aggression_mode: str = "dial"
+    aggression_varied_levels: tuple[str, ...] = (
+        "damage_dealt",
+        "damage_taken",
+        "kill",
+        "death",
+        "outcome",
+    )
 
     # Scenario draws at reset.
     team_size_minimum: int = 4
@@ -484,6 +508,41 @@ class LearnConfig:
             raise ValueError("aggression_both_neutral_share must lie in [0, 1]")
         if self.aggression_dial and self.packing != "off":
             raise ValueError("the aggression dial does not support packed games (packing)")
+        if self.aggression_mode not in AGGRESSION_MODES:
+            raise ValueError(
+                f"aggression_mode is {self.aggression_mode!r}, not one of {AGGRESSION_MODES}"
+            )
+        varied = self.aggression_varied_levels
+        if self.aggression_mode == "levels" and (
+            len(varied) < 2
+            or len(set(varied)) != len(varied)
+            or not set(varied) <= set(self.reward_level_names)
+        ):
+            raise ValueError(
+                f"aggression_varied_levels {varied} must be two or more distinct rewarded "
+                f"levels of {self.reward_level_names}"
+            )
+        for name in ("aggression_scales_rewards", "aggression_in_bc"):
+            if getattr(self, name) and not self.aggression_dial:
+                raise ValueError(f"{name} needs the aggression dial (aggression_dial)")
+
+    @property
+    def aggression_model_fields(self) -> dict:
+        """The ModelConfig fields of the dial's input that this learner needs:
+        aggression_input for the dial, aggression_level_inputs (one column per varied level)
+        in "levels" mode, neither without the dial."""
+        levels = self.aggression_dial and self.aggression_mode == "levels"
+        return {
+            "aggression_input": self.aggression_dial and not levels,
+            "aggression_level_inputs": len(self.aggression_varied_levels) if levels else 0,
+        }
+
+    @property
+    def rewards_scaled_by_aggression(self) -> bool:
+        """Whether the dial scales the rewards themselves (and so the critics' targets): with
+        aggression_scales_rewards, and always under single_critic; otherwise the advantages
+        are scaled (training.mixed_advantages)."""
+        return self.aggression_scales_rewards or self.single_critic
 
     @property
     def reward_level_names(self) -> tuple[str, ...]:
@@ -528,6 +587,7 @@ class LearnConfig:
 
 PER_LEVEL_FIELDS = ("value_low", "value_high", "value_knee", "reward_weights")
 AGGRESSION_SAMPLINGS = ("team", "ship")
+AGGRESSION_MODES = ("dial", "levels")
 LEARNING_RATE_DECAYS = ("constant", "cosine", "linear")
 LEARNING_RATE_COOLDOWNS = ("off", "linear", "cosine")
 PACKING_LAYOUTS = ("off", "fixed_row", "row_per_size")

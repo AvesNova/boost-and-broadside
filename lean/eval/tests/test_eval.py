@@ -665,6 +665,48 @@ def test_an_aggression_agent_plays_at_its_dial_and_a_network_without_the_dial_re
         evaluator.policy(NetworkAgent(str(without), "live", None, 2.0))
 
 
+def test_a_levels_spec_is_its_own_agent_and_all_ones_keep_the_plain_id(tmp_path):
+    """levels=W1/... parses to NetworkAgent.levels; all 1 is the plain agent (its stored games
+    stay valid), any other weights a different id; it excludes aggression= and refuses W <= 0."""
+    from lean.eval.store import network_agents
+
+    path = tmp_path / "a.pt"
+    path.write_bytes(b"one")
+    plain = network_agents(f"net:{path}:ema")[0]
+    assert network_agents(f"net:{path}:ema:levels=1/1/1/1/1")[0] == plain
+    tilted = network_agents(f"net:{path}:ema:levels=2/1/1/1/0.5")[0]
+    assert tilted == NetworkAgent(str(path), "ema", None, 1.0, (2.0, 1.0, 1.0, 1.0, 0.5))
+    assert tilted.id != plain.id and tilted.label == "ema levels=2/1/1/1/0.5"
+    assert NetworkAgent.of(tilted.description()) == tilted
+    assert "levels" not in plain.description()
+    for bad in ("levels=0/1/1/1/1", "levels=x/1", "aggression=2:levels=2/1/1/1/0.5"):
+        with pytest.raises(ValueError):
+            network_agents(f"net:{path}:ema:{bad}")
+
+
+def test_a_levels_agent_plays_at_its_weights_and_a_wrong_count_refuses(tmp_path):
+    """A network trained with weights per level plays at the spec's weights (its
+    log_aggression buffer holds their logs); a count other than its inputs raises."""
+    from lean.learn import LearnConfig, WeightAverages, save_checkpoint
+
+    torch.manual_seed(0)
+    learn = LearnConfig(aggression_dial=True, aggression_mode="levels")
+    policy = model.Policy(model.ModelConfig(**learn.aggression_model_fields))
+    path = tmp_path / "levels.pt"
+    save_checkpoint(path, policy, WeightAverages(policy, learn), learn)
+    store = Store(tmp_path / "s.sqlite")
+    evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
+    weights = (2.0, 1.0, 1.0, 1.0, 0.5)
+    plain = NetworkAgent(str(path), "live")
+    tilted = NetworkAgent(str(path), "live", None, 1.0, weights)
+    assert torch.equal(evaluator.policy(plain)[0].log_aggression, torch.zeros(5))
+    assert torch.allclose(evaluator.policy(tilted)[0].log_aggression, torch.tensor(weights).log())
+    counts = evaluator.ensure([(tilted, plain, (2, 2), 2)])
+    assert counts[0]["games"] == 2
+    with pytest.raises(ValueError, match="level"):
+        evaluator.policy(NetworkAgent(str(path), "live", None, 1.0, (2.0, 0.5)))
+
+
 def test_a_checkpoint_with_the_three_level_critic_still_plays(tmp_path):
     """Checkpoints from before the five reward levels (a critic of damage, kill_death and
     outcome; the learner's per-level settings with five entries) load and play for evaluation:

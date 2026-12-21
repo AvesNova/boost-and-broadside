@@ -419,3 +419,20 @@ def test_the_single_critic_scales_each_ship_by_its_own_dial():
     assert torch.allclose(scaled[..., 0], expected)
     neutral, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM, torch.ones(1, 4))
     assert torch.allclose(neutral[..., 0], per_level.sum(-1))
+
+
+def test_the_reward_scaling_switch_scales_each_level_by_its_ships_dial():
+    """LearnConfig.aggression_scales_rewards: each level of each ship scaled by its own dial
+    (aggression_scales), the levels kept apart; a dial of 1 everywhere is the plain reward."""
+    config = LearnConfig(aggression_dial=True, aggression_scales_rewards=True)
+    happened = events(raw={(0, 2): 50.0}, lost={2: 50.0}, died=(2,), done=True, result=0)
+    plain, _ = reward_step(CONFIG, blank_ledger(1, 4), happened, TEAM)
+    aggression = torch.tensor([[2.0, 1.0, 0.5, 1.0]])
+    scaled, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM, aggression)
+    assert torch.allclose(scaled, plain * aggression_scales(config, aggression))
+    neutral, _ = reward_step(config, blank_ledger(1, 4), happened, TEAM, torch.ones(1, 4))
+    assert torch.allclose(neutral, plain)
+    unscaled, _ = reward_step(
+        LearnConfig(aggression_dial=True), blank_ledger(1, 4), happened, TEAM, aggression
+    )
+    assert torch.equal(unscaled, plain)

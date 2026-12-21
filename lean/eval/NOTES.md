@@ -22,7 +22,7 @@ judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/c
     python -m lean.eval arms [--pool POOL_DIR] [--out FILE]
 
 Agents: `yardstick`, `scripted:FILE.json` (parameter rows over the defaults),
-`net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES][:aggression=A]` (ema by default; `:live,ema` gives
+`net:CHECKPOINT[:live|ema|uniform][:nearest=ALLIES,ENEMIES][:aggression=A][:levels=W1/W2/...]` (ema by default; `:live,ema` gives
 both; `store.network_agents`), `random` (a uniform joint action per ship and tick), or an agent
 id in the store. `nearest=3,4` runs the checkpoint with lean.model's `ship_attention_nearest`
 (3, 4) in place of its own config (each ship attends itself and its 3 nearest living allies and
@@ -35,7 +35,13 @@ dial"; `ModelConfig.aggression_input`) with every ship of its team at the dial A
 no dial column). A = 1 is the agent without the option (the same id, the same games); any
 other A is a different agent with its own id. A network trained without the dial plays only at
 1: another A raises ValueError when the evaluator loads it (the spec itself parses without
-reading the checkpoint). Game options
+reading the checkpoint). `levels=W1/.../WK` (each W > 0) plays a network trained with weights
+per level (`LearnConfig.aggression_mode` "levels", `ModelConfig.aggression_level_inputs` K) with
+every ship of its team at those weights, in `aggression_varied_levels` order (damage_dealt,
+damage_taken, kill, death, outcome by default; the training draws have geometric mean 1, the
+spec is used as given): the buffer holds the K ln W. All 1 (or no option) is the agent without
+it; a count other than K raises ValueError at load; `aggression=` and `levels=` exclude each
+other. Game options
 (`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions
 (`--fields N`: exactly N fields in every game; without it the training game's range of
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
@@ -406,7 +412,8 @@ games reach the pool.
   weights (live, ema, uniform) and `INFERENCE_VERSION`, plus `{"ship_attention_nearest":
   [allies, enemies]}` when set (`NetworkAgent.ship_attention_nearest`; also in the stored
   description) and `{"aggression": A}` when A is not 1 (`NetworkAgent.aggression`; also in
-  the description). Without them the id is the one it always was, so stored games stay valid.
+  the description), `{"levels": [W1, ...]}` when some W is not 1 (`NetworkAgent.levels`; also
+  in the description). Without them the id is the one it always was, so stored games stay valid.
 - Conditions: the whole `GameConfig`, the seats' ship counts and `GAME_VERSION`.
 - The two versions are integers in `versions.py`, raised by hand (not hashes of the source, so a
   comment or refactor keeps the pool). `INFERENCE_VERSION`: how a network acts (lean/model,

@@ -299,7 +299,8 @@ def write_tables(
 
 
 def agent_id(text: str) -> str:
-    """`net:CHECKPOINT[:live|ema|uniform][:nearest=A,E][:aggression=A]` (ema by default;
+    """`net:CHECKPOINT[:live|ema|uniform][:nearest=A,E][:aggression=A][:levels=W1/...]` (ema
+    by default;
     lean.eval.store.network_agents), `yardstick`, `random` or an id."""
     if text == "yardstick":
         return YARDSTICK

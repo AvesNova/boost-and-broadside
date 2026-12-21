@@ -866,8 +866,8 @@ def target_pass(
     `index`, rows of store.chain_index; None takes the values stored at collection), zero
     outside `own`, run through GAE per level (one discount and lambda for every level),
     summed over levels (each level scaled by its row's aggression dial,
-    rewards.aggression_scales, when the rollout holds an "aggression" record and the critic
-    has a level per rewarded level) and normalised over the whole rollout. GAE runs over each seat's
+    rewards.aggression_scales, when the rollout holds an "aggression" record and the rewards
+    are unscaled: mixed_advantages) and normalised over the whole rollout. GAE runs over each seat's
     segments chained in time (returns.join_segments: the value after a segment's last tick
     is the next segment's first value), bootstrapped only after the last segment from the
     value stored at collection; an episode end cuts as anywhere else.
@@ -965,9 +965,9 @@ def target_pass(
 def mixed_advantages(config: LearnConfig, advantages: Tensor, aggression: Tensor | None) -> Tensor:
     """The per-level advantages (..., LEVELS) as they are summed: each level scaled by its
     row's aggression dial (`aggression` (...), rewards.aggression_scales) when there is one and
-    the critic has a level per rewarded level; unchanged otherwise (no dial, or the single
-    critic, whose reward the dial has already scaled)."""
-    if aggression is None or config.single_critic:
+    the rewards are unscaled; unchanged otherwise (no dial, or rewards the dial has already
+    scaled: LearnConfig.rewards_scaled_by_aggression)."""
+    if aggression is None or config.rewards_scaled_by_aggression:
         return advantages
     return advantages * aggression_scales(config, aggression)
 
@@ -976,14 +976,19 @@ def reward_tally(reward: Tensor, own: Tensor, aggression: Tensor | None) -> Tens
     """(LEVELS + 3,) float64, to be summed over batches: each critic level's reward summed over
     the own rows (reward (..., LEVELS), own (...) bool), the own rows' count, then among them
     the rows at the neutral dial (a = 1; every row without an "aggression" record) and the sum
-    of their ln a (`aggression` (...) or None)."""
+    of their ln a (`aggression` (...) or None). Weights per level (`aggression` (..., K),
+    aggression_mode "levels"): neutral when every weight is 1, and each row's mean |ln w| in
+    place of ln a."""
     weight = own.to(reward.dtype)
     count = weight.sum()
     if aggression is None:
         neutral, log_sum = count, torch.zeros_like(count)
     else:
-        neutral = ((aggression == 1.0).to(reward.dtype) * weight).sum()
-        log_sum = (aggression.log() * weight).sum()
+        at_one, log_aggression = aggression == 1.0, aggression.log()
+        if aggression.dim() > own.dim():
+            at_one, log_aggression = at_one.all(-1), log_aggression.abs().mean(-1)
+        neutral = (at_one.to(reward.dtype) * weight).sum()
+        log_sum = (log_aggression * weight).sum()
     level_sums = (reward * weight[..., None]).flatten(0, -2).sum(0)
     return torch.cat([level_sums, torch.stack([count, neutral, log_sum])]).double()
 

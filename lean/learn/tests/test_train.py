@@ -796,20 +796,65 @@ def test_no_speed_profile_keeps_the_config(monkeypatch, tmp_path):
 
 
 @pytest.mark.slow
+def test_a_levels_run_starts_rl_from_a_dial_bc_checkpoint(monkeypatch, tmp_path):
+    """--start from a dial run's BC checkpoint with {"aggression_mode": "levels"}: the dial's
+    one-column encoder is dropped, the per-level one starts at zero, the rest loads; RL trains
+    with (E, N, 5) weights and the checkpoints load as the evaluator loads them."""
+    dial = tmp_path / "dial.json"
+    dial.write_text(json.dumps({"learn": {"aggression_dial": True}}))
+    levels = tmp_path / "levels.json"
+    levels.write_text(json.dumps({"learn": {"aggression_dial": True, "aggression_mode": "levels"}}))
+    run(monkeypatch, "--stage", "bc", "--settings", str(dial), "--out", str(tmp_path / "bc"))
+    out = tmp_path / "rl"
+    start = tmp_path / "bc" / "bc.pt"
+    run(
+        monkeypatch,
+        "--stage",
+        "rl",
+        "--settings",
+        str(levels),
+        "--start",
+        str(start),
+        "--out",
+        str(out),
+    )
+    checkpoint = load_checkpoint(out / "rl.pt", "cpu")
+    config = checkpoint["model_config"]
+    assert not config.aggression_input and config.aggression_level_inputs == 5
+    weights = policy_weights(checkpoint, "ema")
+    assert "aggression_encoder.weight" not in weights
+    assert weights["aggression_level_encoder.weight"].shape[1] == 5
+    model.Policy(config).load_state_dict(weights)
+    (resumable,) = sorted((out / "checkpoints").glob("rl_*.pt"))
+    carry = load_checkpoint(resumable, "cpu")["carry"]
+    assert carry.aggression.shape[-1] == 5
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "learn_settings",
     [
         {"aggression_dial": True},
         {"aggression_dial": True, "aggression_sampling": "ship", "single_critic": True},
+        {"aggression_dial": True, "aggression_scales_rewards": True, "aggression_in_bc": True},
     ],
 )
 def test_an_aggression_dial_run_trains_bc_and_rl(monkeypatch, tmp_path, capsys, learn_settings):
-    """--settings {"learn": {"aggression_dial": true, ...}}: BC (every ship at 1), then RL from
-    the BC checkpoint (drawn dials), the policy with the dial's input; the checkpoints load as
-    the evaluator loads them."""
+    """--settings {"learn": {"aggression_dial": true, ...}}: BC (every ship at 1, or drawn
+    dials with aggression_in_bc, which then trains the dial's input), then RL from the BC
+    checkpoint (drawn dials), the policy with the dial's input; the checkpoints load as the
+    evaluator loads them."""
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"learn": learn_settings}))
     run(monkeypatch, "--stage", "bc", "--settings", str(settings), "--out", str(tmp_path))
+    (bc_checkpoint,) = sorted((tmp_path / "checkpoints").glob("bc_*.pt"))
+    bc_dials = load_checkpoint(bc_checkpoint, "cpu")["carry"].aggression
+    bc_encoder = policy_weights(load_checkpoint(tmp_path / "bc.pt", "cpu"), "live")[
+        "aggression_encoder.weight"
+    ]
+    in_bc = learn_settings.get("aggression_in_bc", False)
+    assert (bc_dials != 1.0).any() == in_bc
+    assert bool(bc_encoder.abs().sum() > 0) == in_bc
     run(
         monkeypatch,
         "--stage",

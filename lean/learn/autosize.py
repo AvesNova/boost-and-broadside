@@ -442,7 +442,7 @@ def main() -> None:
     model_config = model.ModelConfig.for_arena(
         game_config.arena_radius,
         value_level_names=config.level_names,
-        aggression_input=config.aggression_dial,
+        **config.aggression_model_fields,
     )
     layout = choose(
         config,

@@ -229,7 +229,19 @@ def aggression_scales(config: LearnConfig, aggression: Tensor) -> Tensor:
     """(..., LEVELS) the aggression dial's factor on each rewarded level (the levels of
     LearnConfig.reward_level_names) for a dial `aggression` (...,) > 0: sqrt(a) on the gains
     (lean.contract.GAIN_LEVEL_NAMES), 1 / sqrt(a) on the payments (PAYMENT_LEVEL_NAMES), 1 on
-    the rest; a = 1 gives ones."""
+    the rest; a = 1 gives ones. In LearnConfig.aggression_mode "levels" `aggression` is
+    (..., K), a weight per level of aggression_varied_levels, each varied level's factor its
+    weight and 1 on the rest."""
+    if config.aggression_mode == "levels":
+        varied = config.aggression_varied_levels
+        one = torch.ones_like(aggression[..., :1])
+        return torch.cat(
+            [
+                aggression[..., varied.index(name), None] if name in varied else one
+                for name in config.reward_level_names
+            ],
+            -1,
+        )
     root = aggression.sqrt()[..., None]
     columns = []
     for name in config.reward_level_names:
@@ -253,8 +265,10 @@ def reward_step(
     levels (LearnConfig.level_names), weighted (damage per `damage_unit` points): the rewarded
     levels, or under LearnConfig.single_critic their weighted sum as the one level; and the
     ledger after the tick (v2's reward_step). `aggression` (E, N), each ship's dial
-    (LearnConfig.aggression_dial), or None: under the single critic each ship's levels are
-    scaled by its own dial (aggression_scales) before the sum; with a critic per level the
+    (LearnConfig.aggression_dial; (E, N, K) weights in "levels" mode), or None: with
+    LearnConfig.rewards_scaled_by_aggression (aggression_scales_rewards, or the single
+    critic) each ship's levels are scaled by its
+    own dial (aggression_scales), before the sum under the single critic; otherwise the
     rewards stay unscaled and the learner scales the levels' advantages instead.
     A slot out of the match is rewarded nothing."""
     raw, present = events.raw, events.present
@@ -307,9 +321,9 @@ def reward_step(
         ],
         -1,
     )
+    if aggression is not None and config.rewards_scaled_by_aggression:
+        reward = reward * aggression_scales(config, aggression)
     if config.single_critic:
-        if aggression is not None:
-            reward = reward * aggression_scales(config, aggression)
         reward = reward.sum(-1, keepdim=True)
     reward = torch.where(present[..., None], reward, 0.0)
     # A death makes the damage done to the ship stick; a finished match starts afresh. A

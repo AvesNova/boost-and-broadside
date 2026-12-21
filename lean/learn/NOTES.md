@@ -1115,7 +1115,27 @@ critic; the critic and the policy see ln a as an input, `ModelConfig.aggression_
 breaking the zero sum costs the critic nothing: the dial only changes how the advantage weighs
 the levels. Under `single_critic` (no levels to weigh later) the summed reward is scaled per
 ship instead (`reward_step`'s `aggression`), so its value target depends on the dial.
+`aggression_scales_rewards` (off by default) does the same with a critic per level: each
+level's reward is scaled by its ship's dial in `reward_step`, so each critic learns the scaled
+return (its target depends on a, which it reads as an input) and `mixed_advantages` leaves the
+advantages as they are (`LearnConfig.rewards_scaled_by_aggression`: the switch or the single
+critic). The scaled returns reach up to sqrt(a_max) times the unscaled ones; the value
+supports keep their ranges, so watch the range monitoring.
 
+- Weights per level (`aggression_mode` "levels", default "dial"): each ship draws one weight
+  per level of `aggression_varied_levels` (default the five: damage_dealt, damage_taken, kill,
+  death, outcome; without outcome the four own levels vary and the outcome stays at 1), by
+  the same neutral share and team or ship rule, each ln w uniform in [ln
+  `aggression_minimum`, ln `aggression_maximum`], then the ship's logs less their mean
+  (geometric mean 1; so a single weight can reach past the range: with five levels and the
+  range 0.5-2, ln w within +-(4/5) ln 4, w in [0.33, 3.0]). Each varied level's advantage (or
+  reward, with `aggression_scales_rewards`) is multiplied by its weight, the others by 1
+  (`rewards.aggression_scales`). The carry, deals and record hold (..., K) weights; the views
+  K columns of ln w; the model `ModelConfig.aggression_level_inputs` K
+  (`LearnConfig.aggression_model_fields`). `aggression/mean_log` logs the mean |ln w| over the
+  levels in this mode (the mean ln w is 0 by construction). Neither the mode nor the varied
+  levels may change by `--fork` (the model's input differs); an RL stage may `--start` from a
+  dial run's BC checkpoint (its per-level encoder starts at zero).
 - Draws, per deal (`rollout.draw_aggression`, drawn with each segment's deals after
   everything else, so the deals without the dial are unchanged): with probability
   `aggression_both_neutral_share` 0.25 every ship of the deal plays at 1; otherwise log-uniform
@@ -1126,7 +1146,10 @@ ship instead (`reward_step`'s `aggression`), so its value target depends on the 
   league member's side each get their draws; a network member of this run is conditioned and
   reads its own ships' dials (the views carry them); scripted members ignore them.
 - BC stage: every ship at 1 (`collect`'s and `start`'s `aggression_draws` False; ln 1 = 0 is
-  fed), nothing drawn.
+  fed), nothing drawn, so the dial's input gets no gradient in BC. `aggression_in_bc` (off by
+  default) draws the dials in BC too, by the same rule; BC's policy targets (the scripted
+  actions) do not depend on a, its value targets do with `aggression_scales_rewards`. Both
+  switches need `aggression_dial`.
 - The input: each own-team ship's ln a in one more Obs.ship column (`rollout.with_aggression`),
   0 on the other team's rows; the model reads it as one more own-team ship feature at the
   ship token's input, so team-mates see each other's dials through attention; the other
@@ -1139,7 +1162,7 @@ ship instead (`reward_step`'s `aggression`), so its value target depends on the 
   (lean.train refuses otherwise); `--start` from a checkpoint without it gets a fresh zero one.
 - Packed games (`packing`) are refused with the dial (not implemented).
 - Logs per update: `reward/<level>` (each level's weighted reward per own row-tick, unscaled by
-  the dial), `aggression/neutral_share` (the share of own row-ticks at a = 1; 1.0 in BC and
+  the dial unless `aggression_scales_rewards`), `aggression/neutral_share` (the share of own row-ticks at a = 1; 1.0 in BC and
   with the dial off) and `aggression/mean_log` (their mean ln a).
 - Evaluation: `net:...:aggression=A` plays every ship of the agent's team at A
   (lean/eval/NOTES.md).
