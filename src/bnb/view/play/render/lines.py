@@ -4,7 +4,7 @@ prediction overlays' paths and connectors draw through this one program."""
 import moderngl
 import numpy as np
 
-from .programs import program, set_uniforms
+from .programs import InstancedQuads
 
 # Per instance: start (2), end (2), width in pixels, colour (4).
 FORMAT = "2f 2f 1f 4f/i"
@@ -18,36 +18,8 @@ def segments(count: int) -> np.ndarray:
     return np.zeros((count, FLOATS), np.float32)
 
 
-class LinesPass:
-    """The one program for line segments: a quad per instance, from an instance table
-    (`segments`)."""
+class LinesPass(InstancedQuads):
+    """The one program for line segments, from an instance table (`segments`)."""
 
-    def __init__(self, context: moderngl.Context, capacity: int = 1024) -> None:
-        self.context = context
-        self.program = program(context, "lines")
-        corners = np.array([0, -1, 1, -1, 0, 1, 1, 1], np.float32)
-        self.corners = context.buffer(corners.tobytes())
-        self.capacity = 0
-        self._reserve(capacity)
-
-    def _reserve(self, count: int) -> None:
-        if count <= self.capacity:
-            return
-        if self.capacity:
-            self.vertex_array.release()
-            self.instances.release()
-        self.capacity = max(count, 2 * self.capacity)
-        self.instances = self.context.buffer(reserve=self.capacity * FLOATS * 4, dynamic=True)
-        self.vertex_array = self.context.vertex_array(
-            self.program, [(self.corners, "2f", "corner"), (self.instances, FORMAT, *ATTRIBUTES)]
-        )
-
-    def draw(self, camera: dict, table: np.ndarray) -> None:
-        """Draw the instance table's segments with the camera's uniforms."""
-        if len(table) == 0:
-            return
-        self._reserve(len(table))
-        self.instances.orphan()  # fresh storage: no wait on the last frame's draw
-        self.instances.write(np.ascontiguousarray(table, np.float32).tobytes())
-        set_uniforms(self.program, **camera)
-        self.vertex_array.render(moderngl.TRIANGLE_STRIP, vertices=4, instances=len(table))
+    def __init__(self, context: moderngl.Context) -> None:
+        super().__init__(context, "lines", (0, -1, 1, -1, 0, 1, 1, 1), FORMAT, ATTRIBUTES)

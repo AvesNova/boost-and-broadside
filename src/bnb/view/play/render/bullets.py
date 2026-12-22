@@ -20,11 +20,13 @@ import moderngl
 import numpy as np
 
 from ..themes import Theme
-from .programs import program, set_uniforms
+from .programs import InstancedQuads
 from .trails import OLDEST_PIXELS
 
 STYLES = {"tracer": "Tracer", "trail": "Trail only"}  # by style: its label
-FLOATS = 13
+# Per instance: head (2), direction (2), trail length in metres, head's colour (4), trail's (4).
+FORMAT = "2f 2f 1f 4f 4f/i"
+ATTRIBUTES = ("head", "direction", "trail_metres", "head_tint", "trail_tint")
 
 
 @dataclasses.dataclass
@@ -55,37 +57,9 @@ def tracer_lengths(speed: np.ndarray, age: np.ndarray, seconds: float) -> np.nda
 class BulletsPass:
     """Pass 8: the bullets, one instanced tracer per active bullet."""
 
-    def __init__(self, context: moderngl.Context, capacity: int = 1024) -> None:
-        self.context = context
-        self.program = program(context, "bullets")
-        corners = np.array([0, -1, 1, -1, 0, 1, 1, 1], np.float32)
-        self.corners = context.buffer(corners.tobytes())
-        self.capacity = 0
-        self._reserve(capacity)
-
-    def _reserve(self, count: int) -> None:
-        if count <= self.capacity:
-            return
-        if self.capacity:
-            self.vertex_array.release()
-            self.instances.release()
-        self.capacity = max(count, 2 * self.capacity)
-        self.instances = self.context.buffer(reserve=self.capacity * FLOATS * 4, dynamic=True)
-        self.vertex_array = self.context.vertex_array(
-            self.program,
-            [
-                (self.corners, "2f", "corner"),
-                (
-                    self.instances,
-                    "2f 2f 1f 4f 4f/i",
-                    "head",
-                    "direction",
-                    "trail_metres",
-                    "head_tint",
-                    "trail_tint",
-                ),
-            ],
-        )
+    def __init__(self, context: moderngl.Context) -> None:
+        corners = (0, -1, 1, -1, 0, 1, 1, 1)
+        self.quads = InstancedQuads(context, "bullets", corners, FORMAT, ATTRIBUTES)
 
     def draw(
         self,
@@ -104,18 +78,13 @@ class BulletsPass:
         radius of 0: no head)."""
         if len(x) == 0:
             return
-        self._reserve(len(x))
         heads = np.array([c.floats() for c in theme.team], np.float32)[team]
         trails = np.array([c.floats() for c in theme.trail], np.float32)[team]
-        table = np.concatenate(
-            [np.stack([x, y, direction_x, direction_y, trail], -1), heads, trails], -1
-        ).astype(np.float32)
-        self.instances.orphan()  # fresh storage: no wait on the last frame's draw
-        self.instances.write(table.tobytes())
-        set_uniforms(
-            self.program,
-            **camera,
+        self.quads.draw(
+            camera,
+            np.concatenate(
+                [np.stack([x, y, direction_x, direction_y, trail], -1), heads, trails], -1
+            ),
             head_pixels=look.head_pixels if look.style == "tracer" else 0.0,
             trail_pixels=(look.trail_tail_pixels, look.trail_head_pixels),
         )
-        self.vertex_array.render(moderngl.TRIANGLE_STRIP, vertices=4, instances=len(x))

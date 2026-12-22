@@ -6,7 +6,7 @@ import math
 import moderngl
 import numpy as np
 
-from .programs import program, set_uniforms
+from .programs import InstancedQuads
 
 # Per instance: centre (2), radius, width in metres and in pixels, fill (4), line (4), arc
 # middle and half span.
@@ -22,36 +22,8 @@ def arcs(count: int) -> np.ndarray:
     return np.zeros((count, FLOATS), np.float32)
 
 
-class ArcProgram:
-    """The one program for circles and arcs: a quad per instance, from an instance table
-    (`arcs`)."""
+class ArcProgram(InstancedQuads):
+    """The one program for circles and arcs, from an instance table (`arcs`)."""
 
-    def __init__(self, context: moderngl.Context, capacity: int = 1024) -> None:
-        self.context = context
-        self.program = program(context, "arcs")
-        corners = np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32)
-        self.corners = context.buffer(corners.tobytes())
-        self.capacity = 0
-        self._reserve(capacity)
-
-    def _reserve(self, count: int) -> None:
-        if count <= self.capacity:
-            return
-        if self.capacity:
-            self.vertex_array.release()
-            self.instances.release()
-        self.capacity = max(count, 2 * self.capacity)
-        self.instances = self.context.buffer(reserve=self.capacity * FLOATS * 4, dynamic=True)
-        self.vertex_array = self.context.vertex_array(
-            self.program, [(self.corners, "2f", "corner"), (self.instances, FORMAT, *ATTRIBUTES)]
-        )
-
-    def draw(self, camera: dict, table: np.ndarray) -> None:
-        """Draw the instance table's circles and arcs with the camera's uniforms."""
-        if len(table) == 0:
-            return
-        self._reserve(len(table))
-        self.instances.orphan()  # fresh storage: no wait on the last frame's draw
-        self.instances.write(np.ascontiguousarray(table, np.float32).tobytes())
-        set_uniforms(self.program, **camera)
-        self.vertex_array.render(moderngl.TRIANGLE_STRIP, vertices=4, instances=len(table))
+    def __init__(self, context: moderngl.Context) -> None:
+        super().__init__(context, "arcs", (-1, -1, 1, -1, -1, 1, 1, 1), FORMAT, ATTRIBUTES)
