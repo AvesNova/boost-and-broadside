@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/view/video.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22 18:06
 ---
 
 # Make a video of a match

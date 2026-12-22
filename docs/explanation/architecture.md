@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/contract.py, src/bnb/game/__init__.py, src/bnb/model/agent.py]
-reviewed: 2026-12-22
+reviewed: 2026-12-22 18:06
 ---
 
 # Architecture

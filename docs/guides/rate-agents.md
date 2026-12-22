@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/eval/__main__.py, src/bnb/eval/rate.py, src/bnb/eval/leaderboard.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22 18:06
 ---
 
 # Rate agents
@@ -101,6 +101,6 @@ stops a size when the gap between the arm and the control is decided or measured
 
 <!-- generated: leaderboard-flags -->
 
-The store commands `styles`, `crossover`, `ladder` and `ratio`, and the commands
-`sd-elo`{.plain}, `arms`, `versions`, `migrate` and `identities`, are described in the
-docstring of `bnb.eval.__main__`{.nolink}, which `python -m bnb.eval --help` prints.
+The store command `styles` and the commands `sd-elo`{.plain}, `arms`, `versions`,
+`migrate` and `identities` are described in the docstring of
+`bnb.eval.__main__`{.nolink}, which `python -m bnb.eval --help` prints.

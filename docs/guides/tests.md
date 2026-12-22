@@ -1,6 +1,6 @@
 ---
 covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
-reviewed: 2026-12-22
+reviewed: 2026-12-22 18:06
 ---
 
 # Run the tests and the CI checks locally
@@ -65,7 +65,7 @@ uv run --no-sync python -m bnb.view.live --ships-per-team 4 --seed 0 --offscreen
 test "$(ls "$frames"/*.png | wc -l)" -eq 30
 ```
 
-CI also opens the last frame and fails when it holds too few colours to be a render.
+CI also opens the last frame and fails when its middle holds too few colours to be a render.
 
 ## The docs
 
