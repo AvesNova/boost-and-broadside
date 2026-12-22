@@ -1,12 +1,12 @@
 ---
 covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # Run the tests and the CI checks locally
 
 CI (`.github/workflows/ci.yml`) runs six jobs on every push to the working branches: lint,
-the fast tests, the slow tests, the web tool's server tests, an offscreen render of the
+the fast tests, the slow tests, the web tool's tests, an offscreen render of the
 viewer and the docs. This page gives each job's command for your machine. Run them from
 the repository root as [Install](../getting-started/install.md) describes.
 
@@ -45,12 +45,14 @@ uv run --no-sync pytest -n 0 -q src/bnb/game/tests/test_rules.py::test_there_is_
 <!-- not-runnable: trains, plays full games and compiles; CI allows it hours -->
 ```bash
 uv run --no-sync pytest -m slow -q \
-    --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py
-uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_units.py -m slow -n 0 -q
+    --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py \
+    --ignore=src/bnb/tool/tests/test_worker.py
+uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_units.py \
+    src/bnb/tool/tests/test_worker.py -m slow -n 0 -q
 ```
 
-CI runs the web tool's server tests in a job of their own and in one process, because
-several of them time a solve. Tests that need a GPU skip without one.
+CI runs the tests of the web tool's server and of the solver process in a job of their own
+and in one process, because several of them time a solve or need one to finish in time. Tests that need a GPU skip without one.
 
 ## The viewer, offscreen
 

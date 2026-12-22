@@ -4,7 +4,7 @@
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
 # slow:  pytest -m slow: training runs, full games, compiled code (an hour: a compile takes
 #        about 10 minutes on a CPU).
-# tool:  the web tool's server tests, alone and in one process. Its solves give up after
+# tool:  the tests of the web tool's server and of the solver process, alone and in one process. Its solves give up after
 #        BNB_SOLVE_TIME_LIMIT seconds (4 by default, a laptop's pace) and several tests time
 #        them, so beside the compiles on a shared runner they fail on speed alone.
 #
@@ -84,10 +84,11 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest -m slow (the web tool's server tests run in the tool job)
+      - name: pytest -m slow (the web tool's and the solver process's tests run in the tool job)
         run: >
           uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
           --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py
+          --ignore=src/bnb/tool/tests/test_worker.py
       - name: Slowest tests
         if: always()
         run: uv run --no-sync python .github/scripts/slowest.py reports/slow.xml >> "$GITHUB_STEP_SUMMARY"
@@ -111,7 +112,7 @@ jobs:
       - name: pytest src/bnb/tool -m slow, one process
         run: >
           uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_units.py
-          -m slow -n 0 -q --durations=15 --junitxml=reports/tool.xml
+          src/bnb/tool/tests/test_worker.py -m slow -n 0 -q --durations=15 --junitxml=reports/tool.xml
       - uses: actions/upload-artifact@v5
         if: always()
         with:
