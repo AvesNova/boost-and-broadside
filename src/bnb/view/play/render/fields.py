@@ -17,7 +17,7 @@ from .programs import program, set_uniforms
 
 if TYPE_CHECKING:  # rendering never imports torch, which the index map does
     from ...index_map import IndexGrid
-    from ..snapshot import Fields
+    from ...snapshot import Fields
 
 CORE_LINE_PIXELS = 2.4
 OUTER_LINE_PIXELS = 1.0

@@ -7,9 +7,7 @@ paused, x1/4 to x8), and left of them, when it is on, the frame-rate readout
 (`frame_rate`: frames per second, the smoothed frame time and the longest frame of the last
 second).
 
-The game is an elimination: the middle shows the ships each team has left and the shrinking
-boundary. (The score and the front of the modes the game does not have yet are drawn from the
-snapshot's `mode` as before.)
+The middle shows the ships each team has left and the shrinking boundary.
 """
 
 import math
@@ -18,19 +16,16 @@ from typing import TYPE_CHECKING
 from imgui_bundle import imgui
 
 from ..loop import TIME_SCALE_LABELS, TIME_SCALES
-from ..selection import Selection
 from . import overlays
 from .cards import window
 from .controls import button, icon_button, menu_icon, pause_icon, play_icon, step_icon, tooltip, u32
-from .inspector import ROLE_NAMES
 from .shortcuts import shortcut
-from .text import TEAM_NAMES, clock
+from .text import clock
 
 if TYPE_CHECKING:
     from .interface import Interface
     from .layout import Layout
 
-LUMA = (0.2126, 0.7152, 0.0722)
 VIEW_BUTTONS = ("Spectator", "Team 0", "Team 1")
 GRID_LABELS = {"off": "Off", "square": "Square", "triangle": "Triangle", "hex": "Hex"}
 CONTOUR_LABELS = {
@@ -38,12 +33,10 @@ CONTOUR_LABELS = {
     "fields": "Fields",
     "edge": "Edge",
     "fields+edge": "Fields + edge",
-    "fields+edge+zones": "All",
-    "zones": "Zones",
 }
 CONTOUR_HELP = (
     "Faint lines at equal distances from the map's shapes, inside and outside them: the "
-    "fields, the map edge, both, all three with the zones, or the zones"
+    "fields, the map edge, or both"
 )
 
 
@@ -222,7 +215,7 @@ def _frame_rate(interface: Interface, rect, right: float) -> float:
 
 
 def boundary_label(frame) -> str:
-    """Elimination's boundary for the top bar: its radius now as a share of the arena's,
+    """The boundary for the top bar: its radius now as a share of the arena's,
     and its time to zero (whole seconds, rounded up); "edge closed" once it has passed 0
     (every ship is beyond it)."""
     share = frame.boundary_radius / max(frame.arena_radius, 1e-6)
@@ -233,218 +226,51 @@ def boundary_label(frame) -> str:
 
 
 def _objective(interface: Interface, rect, left: float, right: float) -> None:
-    """The score or the front and zones, and the clock, centred between the two groups."""
+    """The ships each team has left, the boundary and the clock, centred between the two
+    groups."""
     session = interface.session
     frame, theme, scale = session.frame, session.theme, session.scale
     draw = imgui.get_window_draw_list()
-    fonts = session.fonts
+    bold = session.fonts.bold
     text = u32(theme.text)
     muted = imgui.get_color_u32(imgui.Col_.text_disabled)
     team = [u32(colour) for colour in theme.team]
     middle_y = rect.y + 0.5 * rect.height
-    big = imgui.get_font_size() * 1.35
     small = imgui.get_font_size()
-
-    def width_of(line: str, size: float, font=None) -> float:
-        imgui.push_font(font, size)
-        width = imgui.calc_text_size(line).x
-        imgui.pop_font()
-        return width
-
-    parts = []  # (kind, value): ("text", (string, colour, size, font)) or ("gap", pixels)
-    if frame.mode == "team_deathmatch":
-        parts += [
-            ("text", (f"{int(frame.score[0])}", team[0], big, fonts.bold)),
-            ("text", ("  :  ", text, big, fonts.bold)),
-            ("text", (f"{int(frame.score[1])}", team[1], big, fonts.bold)),
-            ("gap", 10.0 * scale),
-            ("text", (f"first to {frame.score_target}", muted, small, None)),
-        ]
-    elif frame.mode == "elimination":  # the ships each team has left
-        alive = [int(frame.ships.alive[frame.ships.team == side].sum()) for side in range(2)]
-        parts += [
-            ("text", (f"{alive[0]}", team[0], big, fonts.bold)),
-            ("text", ("  :  ", text, big, fonts.bold)),
-            ("text", (f"{alive[1]}", team[1], big, fonts.bold)),
-            ("gap", 10.0 * scale),
-            ("text", ("ships left", muted, small, None)),
-            ("gap", 16.0 * scale),
-            ("boundary", (boundary_label(frame), text, small, None)),
-        ]
-    elif frame.mode == "frontline":
-        parts += [
-            ("text", ("Front", muted, small, None)),
-            ("gap", 6.0 * scale),
-            ("front", None),
-            ("gap", 16.0 * scale),
-            ("text", ("Zones", muted, small, None)),
-            ("gap", 6.0 * scale),
-            ("zones", None),
-        ]
-    else:
-        parts += [("text", ("Sandbox", text, small, None))]
-    parts += [
-        ("gap", 22.0 * scale),
-        ("text", (clock(frame.clock), text, big, fonts.bold)),
-        ("text", (f"  / {clock(frame.episode_length)}", muted, small, None)),
+    big = small * 1.35
+    alive = [int(frame.ships.alive[frame.ships.team == side].sum()) for side in range(2)]
+    boundary = boundary_label(frame)
+    # Each part: the gap before it (pixels at scale 1), its text, colour, size and font.
+    parts = [
+        (0.0, f"{alive[0]}", team[0], big, bold),
+        (0.0, "  :  ", text, big, bold),
+        (0.0, f"{alive[1]}", team[1], big, bold),
+        (10.0, "ships left", muted, small, None),
+        (16.0, boundary, text, small, None),
+        (22.0, clock(frame.clock), text, big, bold),
+        (0.0, f"  / {clock(frame.episode_length)}", muted, small, None),
     ]
-
-    cell, cell_gap = 12.0 * scale, 3.0 * scale
-    threshold = max(frame.front_threshold, 1)
-    zone_radius, zone_gap = 10.0 * scale, 6.0 * scale
-    zones = [index for index in range(len(frame.zones.x)) if frame.zones.present[index]]
-    lock_gap = 3.0 * scale
-    lock_labels = {zone: _lock_label(frame.zones, zone) for zone in zones}
-
-    def zone_width(zone: int) -> float:
-        """A zone's slot: its dot, and the capture lock's countdown beside it when locked."""
-        label = lock_labels[zone]
-        return 2 * zone_radius + (lock_gap + width_of(label[0], small) if label else 0.0)
-
-    def size_of(kind, value) -> float:
-        if kind in ("text", "boundary"):
-            return width_of(value[0], value[2], value[3])
-        if kind == "gap":
-            return value
-        if kind == "front":
-            return (2 * threshold) * (cell + cell_gap) + 4.0 * scale
-        return sum(zone_width(zone) for zone in zones) + zone_gap * max(len(zones) - 1, 0)
-
-    total = sum(size_of(kind, value) for kind, value in parts)
+    widths = []
+    for _, line, _, size, font in parts:
+        imgui.push_font(font, size)
+        widths.append(imgui.calc_text_size(line).x)
+        imgui.pop_font()
+    total = sum(widths) + scale * sum(part[0] for part in parts)
     x = max(0.5 * (rect.x + rect.right - total), left + 16.0 * scale)
     if x + total > right - 16.0 * scale:
         x = 0.5 * (left + right - total)
-    for kind, value in parts:
-        if kind in ("text", "boundary"):
-            string, colour, size, font = value
-            imgui.push_font(font, size)
-            height = imgui.get_text_line_height()
-            draw.add_text(imgui.ImVec2(x, middle_y - 0.5 * height), colour, string)
-            imgui.pop_font()
-            if kind == "boundary":
-                imgui.set_cursor_screen_pos(imgui.ImVec2(x, middle_y - 0.5 * height))
-                imgui.invisible_button("boundary", imgui.ImVec2(size_of(kind, value), height))
-                tooltip(
-                    "The boundary holds at the arena's edge, then shrinks to nothing by the "
-                    "clock's end; beyond it a ship takes boundary damage. Shown: its radius "
-                    "now, as a share of the arena's, and its time to zero (m:ss)."
-                )
-        elif kind == "front":
-            _front(draw, x, middle_y, frame, threshold, cell, cell_gap, team, theme, scale)
-            imgui.set_cursor_screen_pos(imgui.ImVec2(x, middle_y - 0.5 * cell))
-            imgui.invisible_button("front", imgui.ImVec2(size_of(kind, value), cell))
+    for (gap, line, colour, size, font), width in zip(parts, widths, strict=True):
+        x += gap * scale
+        imgui.push_font(font, size)
+        height = imgui.get_text_line_height()
+        draw.add_text(imgui.ImVec2(x, middle_y - 0.5 * height), colour, line)
+        imgui.pop_font()
+        if line is boundary:
+            imgui.set_cursor_screen_pos(imgui.ImVec2(x, middle_y - 0.5 * height))
+            imgui.invisible_button("boundary", imgui.ImVec2(width, height))
             tooltip(
-                f"The front, a tug of war over captures. Cells fill from the middle in the "
-                f"colour of the side that is ahead (team 0 pushes right, team 1 left); a side "
-                f"wins {frame.front_threshold} captures ahead. Now {frame.front:+d} "
-                f"(positive: team 0)."
+                "The boundary holds at the arena's edge, then shrinks to nothing by the "
+                "clock's end; beyond it a ship takes boundary damage. Shown: its radius "
+                "now, as a share of the arena's, and its time to zero (m:ss)."
             )
-        elif kind == "zones":
-            start = x
-            for slot, zone in enumerate(zones):
-                centre_x = start + zone_radius
-                _zone_dot(
-                    draw, centre_x, middle_y, zone_radius, frame.zones, zone, slot + 1, theme, scale
-                )
-                label = lock_labels[zone]
-                if label:  # the lock's countdown, in the held team's colour
-                    imgui.push_font(None, small)
-                    height = imgui.get_text_line_height()
-                    draw.add_text(
-                        imgui.ImVec2(centre_x + zone_radius + lock_gap, middle_y - 0.5 * height),
-                        team[label[1]],
-                        label[0],
-                    )
-                    imgui.pop_font()
-                start += zone_width(zone) + zone_gap
-                imgui.set_cursor_screen_pos(
-                    imgui.ImVec2(centre_x - zone_radius, middle_y - zone_radius)
-                )
-                if imgui.invisible_button(
-                    f"zone {zone}", imgui.ImVec2(2 * zone_radius, 2 * zone_radius)
-                ):
-                    session.select(Selection("zone", zone))
-                interface.controls.record(f"top/zone/{zone}")
-                tooltip(_zone_tooltip(frame.zones, zone, slot + 1))
-        x += size_of(kind, value)
-
-
-def _front(draw, x, middle_y, frame, threshold, cell, gap, team, theme, scale) -> None:
-    """The tug of war: `threshold` cells a side; captures ahead fill toward the side being
-    pushed back, in the leader's colour."""
-    track = u32(theme.panel_line)
-    top = middle_y - 0.5 * cell
-    middle = x + threshold * (cell + gap)
-    draw.add_line(
-        imgui.ImVec2(middle, top - 2.0 * scale),
-        imgui.ImVec2(middle, top + cell + 2.0 * scale),
-        u32(theme.text),
-        1.5 * scale,
-    )
-    for index in range(2 * threshold):
-        side = 1 if index >= threshold else -1  # cells right of the middle: team 0 ahead
-        reach = index - threshold + 1 if side > 0 else threshold - index
-        filled = (frame.front * side) >= reach
-        left = x + index * (cell + gap) + (4.0 * scale if side > 0 else 0.0)
-        colour = (team[0] if side > 0 else team[1]) if filled else track
-        draw.add_rect_filled(
-            imgui.ImVec2(left, top), imgui.ImVec2(left + cell, top + cell), colour, 2.0 * scale
-        )
-
-
-def _lock_label(zones, zone: int) -> tuple[str, int] | None:
-    """The capture lock's countdown beside a zone's dot ("45s") and the held team, or None
-    when no team is held there."""
-    held = [team for team in range(2) if zones.lock[team, zone] > 0.0]
-    if not held:
-        return None
-    team = max(held, key=lambda side: zones.lock[side, zone])
-    return f"{math.ceil(float(zones.lock[team, zone]))}s", team
-
-
-def _zone_tooltip(zones, zone: int, number: int) -> str:
-    """What a zone's dot shows: its role, owner, capture progress and capture lock."""
-    role, owner, attacker = int(zones.role[zone]), int(zones.owner[zone]), int(zones.attacker[zone])
-    text = f"Zone {number}: {ROLE_NAMES[role] if 0 <= role < len(ROLE_NAMES) else role}, "
-    text += f"owned by {TEAM_NAMES[owner]}" if owner >= 0 else "owned by nobody"
-    text += ". The dot is the owner's colour (grey: nobody; pale: a spawn zone)"
-    if attacker >= 0 and zones.meter[zone] > 0.0:
-        text += (
-            f"; the arc is {TEAM_NAMES[attacker]}'s capture, {100 * float(zones.meter[zone]):.0f}%"
-        )
-    for team in range(2):
-        if zones.lock[team, zone] > 0.0:
-            text += (
-                f". Locked for {TEAM_NAMES[team]}, who lost it: no capture progress for "
-                f"{float(zones.lock[team, zone]):.1f} s more (the number beside the dot)"
-            )
-    return text + ". Click to inspect."
-
-
-def _zone_dot(draw, x, y, radius, zones, zone, number, theme, scale) -> None:
-    """A zone: a dot in its owner's colour (grey for the neutral zone), lighter for a
-    spawn zone, labelled with its number, and a defense zone's meter as an arc in the
-    attacker's colour."""
-    owner, attacker = int(zones.owner[zone]), int(zones.attacker[zone])
-    colour = theme.team[owner] if owner >= 0 else theme.neutral
-    alpha = 1.0 if attacker >= 0 or owner < 0 else 0.35
-    draw.add_circle_filled(imgui.ImVec2(x, y), radius, u32(colour, alpha))
-    draw.add_circle(imgui.ImVec2(x, y), radius, u32(colour), 0, 1.2 * scale)
-    if attacker >= 0 and zones.meter[zone] > 0.0:
-        start = -0.5 * math.pi
-        end = start + 2.0 * math.pi * min(float(zones.meter[zone]), 1.0)
-        draw.path_arc_to(imgui.ImVec2(x, y), radius + 3.0 * scale, start, end, 0)
-        draw.path_stroke(u32(theme.team[attacker]), 2.5 * scale)
-    label = str(number)
-    shown = 1.0 if attacker >= 0 or owner < 0 else 0.35  # the fill's opacity over the panel
-    luminance = sum(
-        weight * (shown * value + (1.0 - shown)) for weight, value in zip(LUMA, colour.floats())
-    )
-    imgui.push_font(None, imgui.get_font_size())
-    size = imgui.calc_text_size(label)
-    draw.add_text(
-        imgui.ImVec2(x - 0.5 * size.x, y - 0.5 * size.y),
-        u32(theme.text) if luminance > 0.5 else imgui.get_color_u32(imgui.ImVec4(1, 1, 1, 1)),
-        label,
-    )
-    imgui.pop_font()
+        x += width

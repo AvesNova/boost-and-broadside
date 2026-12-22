@@ -2,10 +2,10 @@
 #include "common.glsl"
 // The arena's ground and its edge, in two layers (`sky.py`). Ground (`layer` 0, first): the
 // sky inside the arena disc, the outside colour beyond it. Edge (`layer` 1, over the
-// fields, contours and zones): beyond the edge a veil of the outside colour hatched in the
+// fields and contours): beyond the edge a veil of the outside colour hatched in the
 // boundary colour, so fields that reach past the edge show through dimmed, and a line on
-// the edge. The edge layer follows the boundary (`boundary_radius`: elimination's shrinks
-// inside the arena, to radius 0 and on: then the veil covers everything); a faint ring
+// the edge. The edge layer follows the boundary (`boundary_radius`: it shrinks
+// inside the arena, to radius 0: then the veil covers everything); a faint ring
 // stays on the arena's edge once it has.
 uniform float arena_radius;
 uniform float boundary_radius;

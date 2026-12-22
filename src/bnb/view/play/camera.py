@@ -147,12 +147,11 @@ class LookAhead:
         elapsed: float,
         camera: Camera,
         on: bool,
-        spawned: bool = False,
     ) -> tuple[float, float]:
         """Take the ship's drawn position at game time `time`, `elapsed` display seconds
         after the last frame, and return the view's offset from it in metres. on: lead
         (off: the offset eases back to the ship)."""
-        if ship != self.ship or spawned:
+        if ship != self.ship:
             self.ship, self.x, self.y, self.time = ship, x, y, time
             self.velocity_x = self.velocity_y = self.offset_x = self.offset_y = 0.0
             self.rate_x = self.rate_y = 0.0

@@ -1,12 +1,12 @@
 """What the player has selected, and the hit test that picks it.
 
 The hit test runs on the CPU on the drawn snapshot, in world coordinates: the nearest
-ship within its drawn ring radius plus a few pixels, else the zone under the point, else
-the field (the one whose centre is nearest, where fields overlap). In a team view only
+ship within its drawn ring radius plus a few pixels, else the field (the one whose centre
+is nearest, where fields overlap). In a team view only
 what that team sees can be picked: its own ships and the enemies its observation shows.
-Fields and zones are terrain, which every view shows.
+Fields are terrain, which every view shows.
 
-A selection is by sim index, so it survives a ship's death and respawn.
+A selection is by sim index, so it survives a ship's death.
 """
 
 import dataclasses
@@ -14,17 +14,17 @@ from typing import Literal
 
 import numpy as np
 
+from ..snapshot import Snapshot
 from .render.ships import ring_radius
-from .snapshot import Snapshot
 
 SLACK_PIXELS = 4.0  # beyond a ship's drawn ring radius
 
 
 @dataclasses.dataclass(frozen=True)
 class Selection:
-    """A ship, field or zone, by its index (sim order for ships)."""
+    """A ship or a field, by its index (sim order for ships)."""
 
-    kind: Literal["ship", "field", "zone"]
+    kind: Literal["ship", "field"]
     index: int
 
 
@@ -48,10 +48,6 @@ def hit_test(
     near = shown & (distance <= reach)
     if near.any():
         return Selection("ship", int(np.flatnonzero(near)[np.argmin(distance[near])]))
-    zones = frame.zones
-    inside = zones.present & (np.hypot(zones.x - x, zones.y - y) <= zones.radius)
-    if inside.any():
-        return Selection("zone", int(np.flatnonzero(inside)[0]))
     fields = frame.fields
     from_centre = np.hypot(fields.x - x, fields.y - y)
     inside = from_centre <= fields.radius

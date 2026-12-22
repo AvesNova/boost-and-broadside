@@ -1,11 +1,9 @@
-"""The game's snapshot: what drawing needs from one tick of one environment, as numpy arrays,
-and `to_v2`, which fills the play shell's render snapshot (`bnb.view.play.snapshot`) from it.
+"""The game's snapshot: what drawing needs from one tick of one environment, as numpy arrays.
+The window, the videos, the replays and the interfaces all read it.
 
 `snapshot` (with `index_map` and `match`) is the only place the view reads the game: a
 `State` and its `Constants`, by name. It copies every value it takes, so a snapshot never
-changes when the game steps on. What the render snapshot has no place for (the sight egg's
-three reaches, the tracking circle, collisions, kills, the result) stays here, for
-`bnb.view.marks` and the interfaces.
+changes when the game steps on.
 
 A frame also carries what each side knows and predicts (`Predictions`, a `Side` per team),
 filled by `bnb.view.predictions` where the game runs: plain numpy, so the window draws the
@@ -65,8 +63,8 @@ class Ships:
 
 @dataclasses.dataclass(frozen=True)
 class Bullets:
-    """(N K,) every bullet slot of the ships that exist, by owner then slot (v2's layout, so
-    the play shell's interpolation pairs slots across ticks): position, unit direction, speed
+    """(N K,) every bullet slot of the ships that exist, by owner then slot (so
+    `play.interpolate` pairs slots across ticks): position, unit direction, speed
     (m/s), active (a real bullet in flight: ghost bullets do no damage and are not drawn),
     moves_left, the shooter (ship index) and its team, and age, the seconds since it was fired
     (0 for an idle slot)."""
@@ -482,85 +480,4 @@ def snapshot(
         stall_angle=float(torch.as_tensor(state.constants["stall"]).flatten()[0]),
         type_names=tuple(TYPE_LABELS.get(name, name) for name in card.TYPE_NAMES),
         predictions=predictions,
-    )
-
-
-def to_v2(frame: Snapshot):
-    """The play shell's render snapshot (bnb.view.play.snapshot.Snapshot) of a frame:
-    elimination with the shrinking boundary (shown at 0 once past it), no zones, no respawns;
-    a ghost bullet's slot is idle."""
-    from .play import snapshot as v2
-
-    ships, bullets, fields = frame.ships, frame.bullets, frame.fields
-    count = len(ships.x)
-    empty = np.zeros(0, np.float32)
-    return v2.Snapshot(
-        ships=v2.Ships(
-            x=ships.x,
-            y=ships.y,
-            heading=ships.heading,
-            flight_path=ships.flight_path,
-            angle_of_attack=ships.angle_of_attack,
-            nose_rate=np.zeros(count, np.float32),
-            shield=ships.shield,
-            energy=ships.energy,
-            alive=ships.alive,
-            team=ships.team,
-            ship_type=ships.ship_type,
-            fired=ships.fired,
-            spawned=np.zeros(count, bool),
-            respawn_wait=np.zeros(count, np.float32),
-            hit_radius=ships.hit_radius,
-            vision_range=ships.vision_range,
-            visible=ships.visible,
-        ),
-        bullets=v2.Bullets(
-            x=bullets.x,
-            y=bullets.y,
-            direction_x=bullets.direction_x,
-            direction_y=bullets.direction_y,
-            active=bullets.active,
-            moves_left=bullets.moves_left,
-            owner=bullets.owner,
-            team=bullets.team,
-            age=bullets.age,
-            speed=bullets.speed,
-        ),
-        fields=v2.Fields(
-            x=fields.x,
-            y=fields.y,
-            radius=fields.radius,
-            band_width=fields.band_width,
-            level=fields.level.astype(np.int64),
-            core_radius=fields.core_radius,
-            outer_radius=fields.outer_radius,
-        ),
-        zones=v2.Zones(
-            x=empty,
-            y=empty,
-            radius=empty,
-            role=np.zeros(0, np.int64),
-            meter=empty,
-            owner=np.zeros(0, np.int64),
-            attacker=np.zeros(0, np.int64),
-            present=np.zeros(0, bool),
-            lock=np.zeros((2, 0), np.float32),
-            lock_length=empty,
-        ),
-        arena_radius=frame.arena_radius,
-        mode="elimination",
-        tick=frame.tick,
-        clock=frame.clock,
-        episode_length=frame.episode_length,
-        tick_length=frame.tick_length,
-        score=np.zeros(2, np.int64),
-        score_target=0,
-        front=0,
-        front_threshold=0,
-        fogged=frame.fogged,
-        log_index_per_level=frame.log_index_per_level,
-        stall_angle=frame.stall_angle,
-        next_wave=np.zeros(2, np.float32),
-        boundary_radius=max(frame.boundary_radius, 0.0),
-        boundary_time_to_zero=frame.boundary_time_to_zero,
     )

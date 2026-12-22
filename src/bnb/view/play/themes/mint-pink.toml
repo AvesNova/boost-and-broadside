@@ -12,7 +12,6 @@ thick_contour = "#936380BF"
 thin_core = "#528279"
 thick_core = "#936380"
 fog = "#999999"
-neutral = "#8A93A3"
 team = ["#1F3A93", "#E8A200"]
 outline = "#2A2F3A"
 shield = ["#1F3A93", "#E8A200"]

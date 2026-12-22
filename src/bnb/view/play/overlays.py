@@ -37,8 +37,7 @@ import dataclasses
 
 import numpy as np
 
-from ..snapshot import Heads, Hidden, Side
-from ..snapshot import Snapshot as Frame
+from ..snapshot import Heads, Hidden, Side, Snapshot
 
 # Every overlay in the order the popup lists them: name, label, what it shows.
 OVERLAYS = (
@@ -172,11 +171,11 @@ class Readout:
     on screen, for the others the next."""
 
     heads: Heads
-    frame: Frame
+    frame: Snapshot
 
 
 def bullet_paths(
-    frames: list[Frame],
+    frames: list[Snapshot],
     position: int,
     start_x: np.ndarray | None = None,
     start_y: np.ndarray | None = None,
@@ -222,7 +221,7 @@ def fade(age: np.ndarray) -> np.ndarray:
     return (FADE_FLOOR + (1.0 - FADE_FLOOR) * np.exp(-age / FADE_SECONDS)).astype(np.float32)
 
 
-def next_state_ghosts(heads: Heads, truth: Frame | None) -> Ghosts:
+def next_state_ghosts(heads: Heads, truth: Snapshot | None) -> Ghosts:
     """The next-state head's ghosts: each ship the side saw, at the pose the head expects
     at its horizon, the position's spread as sigma. truth: the frame at that tick (None:
     the window does not hold it yet)."""
@@ -246,7 +245,7 @@ def next_state_ghosts(heads: Heads, truth: Frame | None) -> Ghosts:
     )
 
 
-def hidden_ghosts(hidden: Hidden, frame: Frame) -> Ghosts:
+def hidden_ghosts(hidden: Hidden, frame: Snapshot) -> Ghosts:
     """A team's hidden enemies as ghosts at `hidden`'s poses, fading with the time since
     they were seen; the truth is `frame`'s (the frame the memory is of)."""
     ship = np.flatnonzero(hidden.shown)
@@ -283,7 +282,7 @@ class Reading:
     `now` itself at the last frame held (one tick old). `sides` is each team's `Side` put
     together from the two."""
 
-    def __init__(self, frames: list[Frame], position: int) -> None:
+    def __init__(self, frames: list[Snapshot], position: int) -> None:
         self.frames, self.position = frames, position
         self.now = frames[position]
         self.following = min(position + 1, len(frames) - 1)  # the index of `decided`
@@ -326,7 +325,7 @@ class Reading:
                 return team
         return None
 
-    def truth(self, heads: Heads) -> Frame | None:
+    def truth(self, heads: Heads) -> Snapshot | None:
         """The frame at the tick a next-state ghost of `heads` is of: the tick the network
         read (the one before `decided`) plus the head's horizon. None when the window does
         not hold it."""

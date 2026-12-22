@@ -1,4 +1,4 @@
-"""The selection's outline: a ring around the selected ship, field or zone, drawn above
+"""The selection's outline: a ring around the selected ship or field, drawn above
 everything (fog and bullets included) on the battlefield and on the minimap."""
 
 from typing import TYPE_CHECKING
@@ -10,10 +10,10 @@ from .arcs import CIRCLE, arcs
 from .ships import ring_radius
 
 if TYPE_CHECKING:  # rendering never imports torch, which the snapshot module does
-    from ..snapshot import Snapshot
+    from ...snapshot import Snapshot
 
 SHIP_GAP_PIXELS = 5.0  # between the ship's ring and the outline
-AREA_GAP_PIXELS = 3.0  # outside a field's or a zone's edge
+AREA_GAP_PIXELS = 3.0  # outside a field's edge
 LINE_PIXELS = 1.6
 HALO_PIXELS = 4.0  # a faint wider line under the outline, so it reads on any colour
 HALO_OPACITY = 0.35
@@ -41,9 +41,9 @@ def outline_table(
         centre = ships.x[index], ships.y[index]
         radius += SHIP_GAP_PIXELS * metres_per_pixel
     else:
-        area = frame.fields if kind == "field" else frame.zones
-        centre = area.x[index], area.y[index]
-        radius = area.radius[index] + AREA_GAP_PIXELS * metres_per_pixel
+        fields = frame.fields
+        centre = fields.x[index], fields.y[index]
+        radius = fields.radius[index] + AREA_GAP_PIXELS * metres_per_pixel
     table = arcs(2)
     for row, (width, opacity, colour) in enumerate(
         ((HALO_PIXELS, HALO_OPACITY, theme.sky), (LINE_PIXELS, 1.0, theme.selection))

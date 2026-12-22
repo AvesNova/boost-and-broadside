@@ -2,7 +2,7 @@
 target, then the ImGui layer (HUD and panels) on top.
 
 Draw order: sky and arena, the dot grid (`grid.py`), fields, the distance contours
-(`contours.py`), zones, trails, ships, rings, fog, bullets, the prediction overlays
+(`contours.py`), trails, ships, rings, fog, bullets, the prediction overlays
 (`predictions.py`), the selection's outline; then the minimap into its own texture
 (`minimap.py`). A spectator sees everything; a team's view draws only the
 ships that team sees (the snapshot's `visible`) and the parts of their trails it saw,
@@ -34,11 +34,10 @@ from .rings import ring_table
 from .ships import ShipsPass, ring_radius, silhouette_size
 from .sky import SkyPass
 from .trails import TrailsPass
-from .zones import zone_table
 
 if TYPE_CHECKING:
     from ...index_map import IndexGrid
-    from ..snapshot import Snapshot
+    from ...snapshot import Snapshot
     from ..trails import Trails
     from .predictions import OverlayDrawing
 
@@ -110,7 +109,7 @@ class Renderer:
         """A new map: the fields' geometry and index texture, and the circles the contours
         measure from."""
         self.fields.set_map(frame.fields, grid)
-        self.contours.set_map(frame.fields, frame.zones)
+        self.contours.set_map(frame.fields)
         fields = frame.fields
         self.cores = np.stack(
             [fields.x, fields.y, fields.core_radius**2, fields.outer_radius**2], -1
@@ -178,8 +177,6 @@ class Renderer:
         if contours != "off":
             with self._measure("contours"):
                 self.contours.draw(uniforms, theme, frame.arena_radius, contours)
-        with self._measure("zones"):
-            self.arcs.draw(uniforms, zone_table(theme, frame.zones, pixel))
         with self._measure("edge"):  # over the map's shapes, under the trails and ships
             self.sky.draw(
                 uniforms, theme, frame.arena_radius, edge=True, boundary=frame.boundary_radius

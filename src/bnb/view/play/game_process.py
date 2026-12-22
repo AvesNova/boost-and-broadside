@@ -57,7 +57,7 @@ import queue
 import torch
 
 from ..match import Match, MatchSettings, Moment
-from ..snapshot import Snapshot as Frame
+from ..snapshot import Snapshot
 
 BATCH = 30  # ticks per message while the game plays ahead
 POLL_SECONDS = 0.5  # how often a wait for a command checks that the window still runs
@@ -155,7 +155,7 @@ class Game:
                 if kept % self.stride:
                     self._drop(kept)
 
-    def step(self, row: tuple[int, int, int] | None = None) -> Frame:
+    def step(self, row: tuple[int, int, int] | None = None) -> Snapshot:
         """Play one tick and return its frame. `row`: the pilot's action for it, recorded so
         that a later branch can play the tick again."""
         if self.match.pilot is not None and row is not None:
@@ -219,7 +219,7 @@ def produce(settings: MatchSettings, threads: int, out, commands, pilot: int | N
     try:
         game = Game(settings, pilot)
         out.put(("deal", (game.first, game.index, game.warnings)))
-        batch: list[Frame] = []
+        batch: list[Snapshot] = []
         ended = False  # this branch's "end" is sent
 
         def flush() -> None:

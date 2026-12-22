@@ -1,7 +1,7 @@
 """The minimap: the whole arena drawn into its own small texture, which the interface
-shows in its lower right card. The sky, the fields' fill and contours and the zones come
-from the battlefield's passes at the minimap's zoom; each ship is a dot in its team's
-colour; a team's view of a fogged match fogs what that team cannot see (its own mask at
+shows in its lower right card. The sky and the fields' fill and contours come from the
+battlefield's passes at the minimap's zoom; each ship is a dot in its team's colour; a
+team's view of a fogged match fogs what that team cannot see (its own mask at
 the minimap's size), and draws only the ships it sees, as the battlefield does."""
 
 from typing import TYPE_CHECKING
@@ -15,10 +15,9 @@ from .arcs import CIRCLE, ArcProgram, arcs
 from .fields import FieldsPass
 from .fog import FogPass
 from .sky import SkyPass
-from .zones import zone_table
 
 if TYPE_CHECKING:
-    from ..snapshot import Snapshot
+    from ...snapshot import Snapshot
 
 DOT_PIXELS = 3.2  # a ship dot's radius
 DOT_OUTLINE_PIXELS = 1.0
@@ -99,8 +98,7 @@ class MinimapPass:
         context.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
         self.sky.draw(uniforms, theme, frame.arena_radius)
         self.fields.draw(uniforms, theme, frame.log_index_per_level)
-        self.arcs.draw(uniforms, zone_table(theme, frame.zones, pixel))
-        if frame.boundary_radius < frame.arena_radius:  # elimination's shrunk boundary
+        if frame.boundary_radius < frame.arena_radius:  # the shrunk boundary
             self.sky.draw(
                 uniforms, theme, frame.arena_radius, edge=True, boundary=frame.boundary_radius
             )

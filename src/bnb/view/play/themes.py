@@ -77,8 +77,6 @@ CONTOUR_SETS = (  # `render.contours.SHAPE_SETS` and off
     "fields",
     "edge",
     "fields+edge",
-    "fields+edge+zones",
-    "zones",
 )
 LOOK_AHEADS = ("off", "flying", "always")  # when the camera leads a followed ship
 BULLET_STYLES = ("tracer", "trail")  # `render.bullets.STYLES`
@@ -96,7 +94,7 @@ class Theme:
     faint (`render.grid`, `render.contours`). The
     interface's cards draw with panel (their fill, semi-opaque), panel_line (outlines and
     separators), control (buttons and fields), control_active (a pressed or chosen control)
-    and the HUD text; selection outlines the selected ship, field or zone. The prediction
+    and the HUD text; selection outlines the selected ship or field. The prediction
     overlays draw the truth beside a side's predictions in truth, and the selection card's
     readouts of a side's heads in prediction.
     fill_strength: how far a field's deepest fill goes from the sky toward its air colour.
@@ -123,7 +121,6 @@ class Theme:
     thin_core: Colour = _colour("thin-air core line")
     thick_core: Colour = _colour("thick-air core line")
     fog: Colour = _colour("fog darkening")
-    neutral: Colour = _colour("neutral zone")
     team: tuple[Colour, Colour] = _pair("team")
     outline: Colour = _colour("outline")
     shield: tuple[Colour, Colour] = _pair("shield")
@@ -142,7 +139,7 @@ class Theme:
     vortex_threshold: float = dataclasses.field(metadata={"label": "vortex threshold"})
     true_size: bool = _look("ships at true size", False)
     grid_pattern: str = _look("dot grid pattern", "off")
-    contour_shapes: str = _look("distance contour shapes", "fields+edge+zones")
+    contour_shapes: str = _look("distance contour shapes", "fields+edge")
     look_ahead: str = _look("camera look-ahead", "off")
     bullet_style: str = _look("bullet style", "tracer")
     bullet_head_size: float = _look("bullet head radius (px)", 2.5)

@@ -2,7 +2,7 @@
 
 A sample is taken whenever game time has moved on by SAMPLE_SECONDS since the last one,
 so a trail covers the same stretch of flight at any time scale and stops while paused. A
-ship that teleports (spawns, respawns or resets) starts a new trail; a dead ship's trail
+ship that jumps (after a seek) starts a new trail; a dead ship's trail
 fades out where it ended. Each sample records which teams saw the ship then, so a team's
 view draws only the stretches of an enemy's path that team saw.
 """
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:  # the renderer reads trails and never imports torch
-    from .snapshot import Snapshot
+    from ..snapshot import Snapshot
 
 TRAIL_SECONDS = 1.5
 SAMPLE_SECONDS = 1.0 / 60.0

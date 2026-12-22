@@ -600,7 +600,7 @@ class Session:
 
     def cycle_contours(self) -> None:
         """Switch the distance contours to the next shape set: off, fields, edge, fields
-        and edge, fields, edge and zones, zones."""
+        and edge."""
         sets = ("off", *CONTOUR_SHAPE_SETS)
         self._look(contour_shapes=sets[(sets.index(self.contours) + 1) % len(sets)])
 
@@ -681,7 +681,7 @@ class Session:
         self.camera.fit(self.frame.arena_radius)
 
     def select(self, selection: Selection | None) -> None:
-        """Select a ship, field or zone (None clears the selection)."""
+        """Select a ship or a field (None clears the selection)."""
         self.selection = selection
         if selection is not None:
             self.interface.reveal("selection")
@@ -755,7 +755,6 @@ class Session:
                 elapsed,
                 self.camera,
                 self.leading(),
-                bool(frame.ships.spawned[following]),
             )
             self.camera.follow(x + lead_x, y + lead_y)
         else:

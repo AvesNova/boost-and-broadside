@@ -1,7 +1,7 @@
 """The arena's ground (pass 1: the sky inside the disc, the outside colour beyond) and its
-edge (over the fields, contours and zones: the hatched boundary damage zone beyond the
+edge (over the fields and contours: the hatched boundary damage zone beyond the
 boundary as a veil, and the edge line on the boundary; where the boundary has shrunk inside
-the arena, elimination's, a faint ring on the arena's edge), one full-screen triangle each."""
+the arena, a faint ring on the arena's edge), one full-screen triangle each."""
 
 import moderngl
 
@@ -26,13 +26,13 @@ class SkyPass:
     ) -> None:
         """Draw the ground (the sky inside the arena, the outside colour beyond), or with
         `edge` the edge layer over it: the hatched boundary zone beyond the boundary (radius
-        `boundary`, m; None: the arena's) as a veil, the edge line on it, and a faint ring on
-        the arena's edge where the boundary lies inside it."""
+        `boundary`, m, 0 once it has closed; None: the arena's) as a veil, the edge line on
+        it, and a faint ring on the arena's edge where the boundary lies inside it."""
         set_uniforms(
             self.program,
             **camera,
             arena_radius=arena_radius,
-            boundary_radius=arena_radius if boundary is None else boundary,
+            boundary_radius=arena_radius if boundary is None else max(boundary, 0.0),
             sky=theme.sky.floats(),
             outside=theme.outside.floats(),
             boundary=theme.boundary.floats(),

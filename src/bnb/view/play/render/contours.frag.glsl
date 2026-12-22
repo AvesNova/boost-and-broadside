@@ -1,13 +1,12 @@
 #version 330
 #include "common.glsl"
 // The distance contours (`contours.py`): the distance (m) to the nearest edge of the shape
-// set, every circle first_circle..last_circle - 1 of the table and, with `edge`, the map
+// set, the first circle_count circles of the table and, with `edge`, the map
 // edge, from either side, so a shape inside another keeps its own rings; a line LINE_WIDTH pixels wide at every multiple of the fine and
 // the coarse spacing, the fine level's faded by `fade`, and every fifth of each level (the
 // index contours) stronger.
-uniform sampler2D circles;  // (N, 1): centre x, y and radius (m); the fields, then the zones
-uniform int first_circle;
-uniform int last_circle;
+uniform sampler2D circles;  // (N, 1): centre x, y and radius (m); the fields
+uniform int circle_count;
 uniform bool edge;
 uniform float arena_radius;
 uniform vec4 ink;
@@ -33,7 +32,7 @@ float edge_distance(vec2 world) {
     if (edge) {
         sum += pow(max(abs(arena_radius - length(world)), NEAR), -SOFTNESS);
     }
-    for (int i = first_circle; i < last_circle; ++i) {
+    for (int i = 0; i < circle_count; ++i) {
         vec3 circle = texelFetch(circles, ivec2(i, 0), 0).xyz;
         sum += pow(max(abs(length(world - circle.xy) - circle.z), NEAR), -SOFTNESS);
     }

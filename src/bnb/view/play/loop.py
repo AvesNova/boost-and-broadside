@@ -44,12 +44,10 @@ import numpy as np
 
 from ..index_map import IndexGrid, build
 from ..match import MatchSettings, checked_agent
-from ..snapshot import Snapshot as Frame
-from ..snapshot import to_v2
+from ..snapshot import Snapshot
 from . import flight
 from .game_process import produce
 from .interpolate import interpolate
-from .snapshot import Snapshot
 
 TIME_SCALES = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)  # playback speeds, times real time
 TIME_SCALE_LABELS = {0.25: "×¼", 0.5: "×½"}  # the others are written "×<n>"
@@ -80,7 +78,7 @@ class Timeline:
     events: list[MatchEvent] = dataclasses.field(default_factory=list)
 
 
-def match_events(frame: Frame) -> list[MatchEvent]:
+def match_events(frame: Snapshot) -> list[MatchEvent]:
     """The events of the tick that led to a frame: its kills, and the end with the result."""
     events = frame.events
     found = [
@@ -96,13 +94,13 @@ class Playback:
     """A match shown from the frames kept of it, with no game process.
 
     `settings` is the match as it plays now and `started` when it was dealt (UTC). `frames`
-    holds every frame kept and `shown` the same ticks as the renderer draws them; `index` is
-    the fields' index grid (bnb.view.index_map.IndexGrid). `position` is the tick on screen,
-    `current` and `previous` the last two shown, `replay` the timeline so far. `ticks` counts
-    every tick shown (it only grows, so game time never runs backwards over a seek);
-    `restarted` (N,) collects the ships whose trails must restart since the session last
-    cleared it (every ship, after a seek). `kills` and `deaths` count per ship up to the tick
-    on screen. `on_tick`, when set, is called with each newly shown tick's events.
+    holds every frame kept; `index` is the fields' index grid (bnb.view.index_map.IndexGrid).
+    `position` is the tick on screen, `current` and `previous` the last two shown, `replay`
+    the timeline so far. `ticks` counts every tick shown (it only grows, so game time never
+    runs backwards over a seek); `restarted` (N,) collects the ships whose trails must
+    restart since the session last cleared it (every ship, after a seek). `kills` and
+    `deaths` count per ship up to the tick on screen. `on_tick`, when set, is called with
+    each newly shown tick's events.
     `finished`: no more frames will come; `failure`: why they stopped early, if they did.
 
     What only a live match changes reads the same here, so the session and the interface
@@ -119,7 +117,7 @@ class Playback:
     def __init__(
         self,
         settings: MatchSettings,
-        frames: list[Frame],
+        frames: list[Snapshot],
         index: IndexGrid,
         started: datetime.datetime | None = None,
     ) -> None:
@@ -128,8 +126,7 @@ class Playback:
         self.started = datetime.datetime.now(datetime.UTC) if started is None else started
         self.index = index
         self.tick_length = frames[0].tick_length
-        self.frames: list[Frame] = []
-        self.shown: list[Snapshot] = []
+        self.frames: list[Snapshot] = []
         self.replay = Timeline()
         self.finished = False
         self.failure: str | None = None
@@ -145,7 +142,7 @@ class Playback:
         self.paused = False
         self.accumulator = 0.0
         self.position = 0
-        self.current = self.previous = self.shown[0]
+        self.current = self.previous = self.frames[0]
         self.ticks = 0
         ships = len(frames[0].ships.x)
         self.restarted = np.ones(ships, dtype=bool)
@@ -158,10 +155,9 @@ class Playback:
         """Each team's agent spec."""
         return self.settings.agents
 
-    def _keep(self, frames: list[Frame]) -> None:
+    def _keep(self, frames: list[Snapshot]) -> None:
         for frame in frames:
             self.frames.append(frame)
-            self.shown.append(to_v2(frame))
             self.replay.events += match_events(frame)
         self.replay.last = len(self.frames) - 1
 
@@ -207,9 +203,9 @@ class Playback:
                 self._starved()
             return False
         self.position += 1
-        self.previous, self.current = self.current, self.shown[self.position]
+        self.previous, self.current = self.current, self.frames[self.position]
         self.ticks += 1
-        events = match_events(self.frames[self.position])
+        events = match_events(self.current)
         if self.on_tick is not None:
             self.on_tick(events)
         self._count(events)
@@ -255,8 +251,8 @@ class Playback:
     def _show(self, tick: int) -> None:
         self.owed = False
         self.position = tick
-        self.current = self.shown[tick]
-        self.previous = self.shown[max(tick - 1, 0)]
+        self.current = self.frames[tick]
+        self.previous = self.frames[max(tick - 1, 0)]
         self.accumulator = self.tick_length
         self.restarted[:] = True
         self.kills[:] = 0
@@ -347,7 +343,7 @@ class MatchLoop(Playback):
     ) -> None:
         """The game process went back to `tick`: drop every frame after it, and take the
         description and the pilot it plays on with, and its warnings as of there."""
-        del self.frames[tick + 1 :], self.shown[tick + 1 :]
+        del self.frames[tick + 1 :]
         self.replay.events = [event for event in self.replay.events if event.tick <= tick]
         self.replay.last = tick
         if self.position > tick:
@@ -450,7 +446,7 @@ class ReplayLoop(Playback):
 
     def __init__(
         self,
-        frames: list[Frame],
+        frames: list[Snapshot],
         settings: MatchSettings,
         started: datetime.datetime | None = None,
     ) -> None:

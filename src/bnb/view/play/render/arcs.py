@@ -1,4 +1,4 @@
-"""Circles and arcs, one instance each: the fields' core edges, the zones and the ships'
+"""Circles and arcs, one instance each: the fields' core edges and the ships'
 shield and energy rings all draw through this one program."""
 
 import math

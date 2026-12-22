@@ -104,16 +104,6 @@ def draw(interface: Interface, layout: Layout) -> None:
                 u32(colour),
                 1.0,
             )
-        elif event.kind == "capture":
-            colour = theme.team[event.team]
-            size = 5.0 * scale
-            draw_list.add_quad_filled(
-                imgui.ImVec2(x, middle - size),
-                imgui.ImVec2(x + size, middle),
-                imgui.ImVec2(x, middle + size),
-                imgui.ImVec2(x - size, middle),
-                u32(colour),
-            )
         else:
             colour = theme.text if event.team < 0 else theme.team[event.team]
             draw_list.add_rect_filled(
@@ -169,6 +159,4 @@ def _describe(session, event) -> str:
             return f"the boundary killed {TEAM_NAMES[int(ships.team[event.ship])]} {victim}"
         killer = ship_name(ships.team, ships.ship_type, event.other)
         return f"{TEAM_NAMES[int(ships.team[event.other])]} {killer} killed {victim}"
-    if event.kind == "capture":
-        return f"{TEAM_NAMES[event.team]} captured a zone"
     return "the match ended: " + ("a draw" if event.team < 0 else f"{TEAM_NAMES[event.team]} won")

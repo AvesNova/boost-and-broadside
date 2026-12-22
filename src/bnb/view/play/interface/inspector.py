@@ -11,8 +11,6 @@ or a card.
   level, the shot outcome, the incoming hit and its damage, the seen head, and the other
   side's enemy-action head.
 - A field: its refractive index, radius and core.
-- A zone: its role and owner, its progress, and the ships contesting it (the game has no
-  zones yet, so none can be selected).
 
 Nothing selected: the card does not show.
 """
@@ -35,7 +33,6 @@ if TYPE_CHECKING:
     from .interface import Interface
     from .layout import Layout
 
-ROLE_NAMES = ("Team 0 spawn", "Team 0 defense", "Neutral", "Team 1 defense", "Team 1 spawn")
 LABEL_COLUMN = 104.0  # pixels at scale 1
 LEVEL_COLUMN = 150.0  # the critic's level names are longer
 STICK_ORDER = flight.STICK_ORDER  # the stick bars' order, left to right
@@ -101,14 +98,11 @@ def draw(interface: Interface, layout: Layout) -> None:
         "###selection", rect, cards.FLAGS & ~imgui.WindowFlags_.no_scrollbar, fit_height=True
     )
     selection = session.selection
-    titles = {"ship": "Ship", "field": "Field", "zone": "Zone"}
-    cards.header(interface, "selection", titles[selection.kind])
+    cards.header(interface, "selection", selection.kind.capitalize())
     if selection.kind == "ship":
         _ship(interface, selection.index)
-    elif selection.kind == "field":
-        _field(interface, selection.index)
     else:
-        _zone(interface, selection.index)
+        _field(interface, selection.index)
     imgui.spacing()
     if button(interface.controls, "selection/clear", "Clear selection", "Deselect"):
         session.select(None)
@@ -139,8 +133,7 @@ def _ship(interface: Interface, index: int) -> None:
             moved = math.hypot(
                 current.x[index] - previous.x[index], current.y[index] - previous.y[index]
             )
-            speed = 0.0 if current.spawned[index] else moved / loop.tick_length
-            _row("speed", f"{speed:.0f} m/s", scale)
+            _row("speed", f"{moved / loop.tick_length:.0f} m/s", scale)
             _row(
                 "angle of attack",
                 f"{math.degrees(float(ships.angle_of_attack[index])):+.1f}°",
@@ -149,14 +142,9 @@ def _ship(interface: Interface, index: int) -> None:
             turned = _wrapped(
                 float(current.flight_path[index]) - float(previous.flight_path[index])
             )
-            turn_rate = 0.0 if current.spawned[index] else turned / loop.tick_length
-            _row("turn rate", f"{math.degrees(turn_rate):+.1f}°/s", scale)
-            _row(
-                "turn radius",
-                "-" if current.spawned[index] else _turn_radius_text(moved, turned),
-                scale,
-            )
-            stick, power, fire = (int(v) for v in loop.frames[loop.position].ships.action[index])
+            _row("turn rate", f"{math.degrees(turned / loop.tick_length):+.1f}°/s", scale)
+            _row("turn radius", _turn_radius_text(moved, turned), scale)
+            stick, power, fire = (int(v) for v in current.action[index])
             _row("stick", flight.stick_name(stick), scale)
             _row("power", flight.POWER_NAMES[power] + ("   firing" if fire else ""), scale)
             now = loop.ticks * loop.tick_length
@@ -335,36 +323,3 @@ def _field(interface: Interface, index: int) -> None:
         "not past the outer edge; a ship in the band sees the core, the band and outside; "
         "from outside the core is hidden"
     )
-
-
-def _zone(interface: Interface, index: int) -> None:
-    session = interface.session
-    frame, theme, scale = session.frame, session.theme, session.scale
-    zones, ships = frame.zones, frame.ships
-    role = int(zones.role[index])
-    owner, attacker = int(zones.owner[index]), int(zones.attacker[index])
-    _row("role", ROLE_NAMES[role] if 0 <= role < len(ROLE_NAMES) else str(role), scale)
-    _row("owner", TEAM_NAMES[owner] if owner >= 0 else "nobody", scale)
-    if attacker >= 0:
-        _meter("progress", float(zones.meter[index]), theme.team[attacker], theme, scale)
-        _row("attacker", TEAM_NAMES[attacker], scale)
-    for team in range(2):
-        if zones.lock[team, index] > 0.0:
-            _row(f"locked for {TEAM_NAMES[team]}", f"{float(zones.lock[team, index]):.1f} s", scale)
-            tooltip("The team that lost the zone gains no capture progress on it until 0")
-    inside = ships.alive & (
-        np.hypot(ships.x - zones.x[index], ships.y - zones.y[index]) <= zones.radius[index]
-    )
-    imgui.separator()
-    imgui.text_disabled("contesting")
-    shown = False
-    for team in range(2):
-        members = np.flatnonzero(inside & (ships.team == team))
-        if session.view_team >= 0 and frame.fogged:
-            members = [ship for ship in members if ships.visible[session.view_team, ship]]
-        if len(members):
-            names = ", ".join(ship_name(ships.team, ships.ship_type, int(ship)) for ship in members)
-            imgui.text_colored(imgui.ImVec4(*theme.team[team].floats()), names)
-            shown = True
-    if not shown:
-        imgui.text("nobody")

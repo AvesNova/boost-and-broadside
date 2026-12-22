@@ -14,7 +14,7 @@ from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
 from bnb.view.match import SCRIPTED, Match, MatchSettings
 from bnb.view.play import overlays
 from bnb.view.play.overlays import NAMES, PHYSICS, OverlaySettings, Reading, bullet_paths
-from bnb.view.snapshot import Predictions, Side, to_v2
+from bnb.view.snapshot import Predictions, Side
 
 SIZES = (2, 2)
 SEED = 3
@@ -255,7 +255,7 @@ def test_the_drawing_tables_have_a_row_per_segment_circle_and_ghost(network_fram
         and frames[index].bullets.active.any()
     )
     reading = Reading(frames, tick)
-    frame = to_v2(frames[tick])
+    frame = frames[tick]
     drawn = reading.drawn(OverlaySettings(enabled=set(NAMES)), None, -1)
 
     def tables(name: str, truth: bool = False):

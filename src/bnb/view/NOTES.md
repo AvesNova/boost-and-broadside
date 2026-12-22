@@ -15,10 +15,11 @@ yours or the project's; a map that tunes the ships holds its `card` inline). The
 (`play.app.Options.settings`), the menu's New match and Maps pages, the live Map / mode
 panel and the Ships panel all read and write it, and `Session.new_match(settings)` plays it.
 
-## The running path (no import of the old game)
+## The running path
 
-`live`, `video` and everything they import load no `bnb` module and not the reference
-file below (`tests/test_imports.py` holds this in a fresh interpreter).
+`live`, `video` and everything they import load neither the ship solver (`bnb.tool.design`: a
+solve belongs to the Ships panel's solver process) nor the web tool's server
+(`tests/test_imports.py` holds this in a fresh interpreter).
 
 | Module | What it is |
 |---|---|
@@ -27,7 +28,7 @@ file below (`tests/test_imports.py` holds this in a fresh interpreter).
 | `trained.py` | What a network was trained on against the match: `recorded_game` (the game a checkpoint's plan records) and `differences` (each setting that differs, and a tuned card). Network sides, below. |
 | `maps.py` | `Map` (with its ship card), `DEFAULT` (the game's own), `Maps` (saved maps by name). |
 | `replays.py` | A match saved as its frames: `save`, `load`, `Replays` (the directory of saved replays). The format is in its docstring; Replays, below. |
-| `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. `to_v2(frame)` fills the renderer's snapshot (`play.snapshot`: no zones, no respawns; the shrinking boundary shown at 0 once past it). |
+| `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. The window, the videos and the replays all read this one format. |
 | `predictions.py` | What each side knows and predicts, made where the game runs and put on every frame as numpy (`snapshot.Predictions`): a network side's full pass (`network_decision`), its joint action sampled at the side's temperature (`sampled_joint`), and its heads decoded with the model's own supports, each team's last sighting of the enemies it does not see, a scripted side's dead reckoning of them. Prediction overlays, below. |
 | `index_map.py` | The one field texture builder: ln n on a grid from `bnb.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
 | `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
@@ -42,7 +43,7 @@ file below (`tests/test_imports.py` holds this in a fresh interpreter).
 | `play/map_panel.py` | The Map / mode panel: New map, Restart match, Save map and the map form on the session's settings; an edit plays from the next match. |
 | `play/ships_panel.py` | The Ships panel: the design inputs' rows generated from the solver's "ready" message, the profile and the units, Reset, Restart match, the Live switch, Save design / Load design; `Solver`, the solver process (`bnb.tool.worker`) as the panel talks to it. The ships' tuning, below. |
 | `play/interface/` | The cards and the menu. `agents.py` is a team's agent control (scripted, or a `net:` spec typed or picked from the local runs' dropdown, and a network's temperature slider), shared by the New match page and the fleets card; `flying.py` the flying HUD; `shortcuts.py` the shortcuts and the flight keys. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself; the map's ship card is carried, shown as one line ("Ships: tuned, N values differ") with Clear. `sliders.py` has the rows of numbers (label, slider, number box, unit) the Ships panel draws. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
-| `play/render/`, `play/snapshot.py`, `play/camera.py`, `play/themes.py`, ... | The renderer and its passes, as copied, reading numpy snapshots only. |
+| `play/render/`, `play/camera.py`, `play/themes.py`, ... | The renderer and its passes, as copied, reading numpy snapshots only. |
 
 The fog's sight test is the game's sight egg (bnb.game.core.sight_pairs: the front half the
 ellipse of semi-axes ahead along the nose and side across, the rear half behind along): the
@@ -216,8 +217,7 @@ the Maps page and the Map / mode panel).
   scripted 4v4, a 2v3 map, a network on either side and on both, every array equal).
 - **Live.** `MatchLoop.retune(card)` is a branch at the tick on screen whose description
   has another card. Between two ticks the game process puts the card in place and builds
-  the state's ship constants again (`Match.retune`, as `bnb.sandbox.world.World` swaps a
-  ship type in flight): positions, speeds and stores are kept, and a store or a shield above
+  the state's ship constants again (`Match.retune`): positions, speeds and stores are kept, and a store or a shield above
   its new maximum comes down to it. A moment remembers its description, so going back to a
   tick puts that tick's card in place: the ticks before a retune play again as they went.
   A card the game cannot build is refused and the match plays on as it was.
@@ -422,12 +422,10 @@ for the scripted one), 9,288 B (two networks) or 6,240 B (two scripted sides); p
 crosses to the window, from 8,068 B to 11,576 B, 13,683 B or 9,354 B. The arrays are per ship,
 so the bytes grow with the ship count.
 
-## Not ported yet
+## What v2's play shell had and this one does not
 
-Every feature of the old play shell that this game can carry is ported; no reference file is
-left. The frame-time benchmark is a toolbox script now (`toolbox/benchmarks/view_frame_times.py`).
-
-Not ported (they need game code, not view code):
+The frame-time benchmark is a toolbox script now (`toolbox/benchmarks/view_frame_times.py`).
+These need game code, not view code:
 
 - **Team deathmatch and frontline modes, and fixed spawn layouts.** The old maps had them;
   this game has one mode (elimination under the shrinking boundary) and two spawn rules.
@@ -440,10 +438,8 @@ Not ported (they need game code, not view code):
   the sampling temperature, the local runs' list and the warning for a network trained on
   another game (Network sides, above).
 
-Zones: the game has no frontline zones or respawn waves (the zone pass draws nothing, and
-the top bar's and the cards' code for those modes is still the copy's); its one zone is the
-shrinking boundary (35 m/s from the 4,200 m arena), drawn as the hatched veil and the edge
-line, with the top bar's edge label.
+The game's one zone is the shrinking boundary (35 m/s from the 4,200 m arena), drawn as the hatched
+veil and the edge line, with the top bar's edge label.
 
 ## Numbers
 
@@ -456,8 +452,6 @@ load about 11): B16CR35C 4v4, 3,609 ticks, 107 s to simulate and 165 s in all; B
 
 ## Open
 
-- The review of the copied play shell (`play/`): trim it to what the game has (the zone,
-  respawn and score code of modes it does not have), and the naming rule (`to_v2`).
 - Network sides: the runs dropdown lists `data/runs` only and a run's latest file of
   `checkpoints/` (not a final `rl.pt`, not `data/remote`); the warning compares the game
   settings and the card, not the team sizes a run trained at; a replay keeps no warning.

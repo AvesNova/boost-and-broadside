@@ -12,7 +12,7 @@ from bnb.game import core
 from bnb.game.tests.values import game_value
 from bnb.view.index_map import build
 from bnb.view.match import MatchSettings, record
-from bnb.view.snapshot import snapshot, to_v2
+from bnb.view.snapshot import snapshot
 
 
 def played(config: core.GameConfig, sizes=(2, 2), ticks: int = 40, seed: int = 0):
@@ -80,17 +80,6 @@ def test_fog_off_shows_every_ship_to_both_teams():
     states, _ = played(config, ticks=5)
     frame = snapshot(config, states[-1])
     assert frame.ships.visible.all() and not frame.fogged
-
-
-def test_v2_snapshot_lines_up():
-    config = core.GameConfig()
-    states, outs = played(config, ticks=10)
-    frame = snapshot(config, states[-1], step_out=outs[-1], previous=states[-2])
-    v2 = to_v2(frame)
-    assert v2.ships.visible.shape == (2, len(frame.ships.x))
-    assert len(v2.bullets.active) == len(frame.bullets.x)
-    assert not v2.zones.present.any()
-    assert v2.boundary_radius == pytest.approx(frame.boundary_radius)
 
 
 def test_index_grid_is_the_games_medium():

@@ -1,10 +1,9 @@
 """The drawn state between two ticks: positions linear, headings by the shortest angle,
 shield and energy linear, everything else from the later tick.
 
-A ship that spawned or respawned draws at its new state (no interpolation across a
-teleport; an episode reset spawns every ship), and a bullet fired on the later tick draws
+A ship not alive at both ticks draws at its later state, and a bullet fired on the later tick draws
 from its launch point, the shooter's position at the earlier tick, which is where the game
-fires it from (a reset clears every bullet). A bullet flies straight within a tick (a
+fires it from. A bullet flies straight within a tick (a
 field bends it only between moves), so the drawn bullet is exact at both ticks and on its
 path between them; its speed is that move's length over the tick, and its age counts back
 from the later tick.
@@ -15,7 +14,7 @@ import math
 
 import numpy as np
 
-from .snapshot import Bullets, Ships, Snapshot
+from ..snapshot import Bullets, Ships, Snapshot
 
 
 def lerp(start: np.ndarray, end: np.ndarray, alpha: float) -> np.ndarray:
@@ -30,7 +29,7 @@ def angle_lerp(start: np.ndarray, end: np.ndarray, alpha: float) -> np.ndarray:
 
 
 def _ships(previous: Ships, current: Ships, alpha: float) -> Ships:
-    moving = current.alive & previous.alive & ~current.spawned
+    moving = current.alive & previous.alive
 
     def blend(name: str, how) -> np.ndarray:
         before, after = getattr(previous, name), getattr(current, name)

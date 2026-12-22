@@ -1,5 +1,5 @@
 """Replay videos of a match: simulate on the CPU (bnb.view.match), draw each tick offscreen
-with the play shell's renderer (bnb.view.play, through `snapshot.to_v2`) in a standalone
+with the window's renderer (bnb.view.play.render) in a standalone
 OpenGL context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One frame per tick
 (30 Hz), the last held with the result.
 
@@ -44,8 +44,9 @@ from .play import themes
 from .play.camera import Camera
 from .play.render.arcs import arcs
 from .play.render.renderer import Renderer
+from .play.selection import shown_ships
 from .play.trails import Trails
-from .snapshot import SPECTATOR, Snapshot, sight_egg, to_v2
+from .snapshot import SPECTATOR, Snapshot, sight_egg
 
 FPS = 30
 HOLD_SECONDS = 3.0
@@ -118,12 +119,11 @@ class VideoRenderer:
         draw_vision: bool,
     ) -> None:
         self.frames, self.view, self.title, self.draw_vision = frames, view, title, draw_vision
-        self.v2_frames = [to_v2(frame) for frame in frames]
         self.context = context()
         self.fonts = start(WIDTH, HEIGHT)
         self.interface = Interface(self.fonts, SCALE)
         self.renderer = Renderer(self.context, WIDTH, HEIGHT)
-        self.renderer.set_map(self.v2_frames[0], grid)
+        self.renderer.set_map(frames[0], grid)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(frames[0])
         self.colour = self.context.texture((WIDTH, HEIGHT), 4)
         self.target = self.context.framebuffer(color_attachments=[self.colour])
@@ -139,14 +139,13 @@ class VideoRenderer:
 
     def frame(self, t: int, final: bool = False) -> bytes:
         """The RGB bytes of tick t (top row first)."""
-        frame, v2_frame = self.frames[t], self.v2_frames[t]
+        frame = self.frames[t]
         if t < self.recorded:  # a still out of order: rebuild the trails
             self.trails = Trails(len(frame.ships.x), frame.stall_angle)
             self.recorded = -1
         for k in range(max(self.recorded + 1, t - 60), t + 1):
-            self.trails.record(
-                self.v2_frames[k], self.frames[k].clock, np.zeros(len(frame.ships.x), bool)
-            )
+            earlier = self.frames[k]
+            self.trails.record(earlier, earlier.clock, np.zeros(len(frame.ships.x), bool))
         self.recorded = t
         centre_x, centre_y, half = self.path[t]
         self.camera.follow(centre_x, centre_y)
@@ -154,7 +153,7 @@ class VideoRenderer:
         theme = self.theme
         marks = frame_marks.marks_at(self.frames, t)
         self.renderer.draw(
-            v2_frame,
+            frame,
             self.view,
             self.camera,
             theme,
@@ -174,11 +173,9 @@ class VideoRenderer:
             self.draw_vision,
             self.target,
         )
-        shown = v2_frame.ships.alive & (
-            v2_frame.ships.visible[self.view] if self.view != SPECTATOR else True
-        )
+        shown = shown_ships(frame, self.view)
         texture = self.renderer.draw_minimap(
-            v2_frame, self.view, self.minimap_camera, theme, shown, arcs(0)
+            frame, self.view, self.minimap_camera, theme, shown, arcs(0)
         )
         self.target.use()
         self.context.viewport = (0, 0, WIDTH, HEIGHT)
