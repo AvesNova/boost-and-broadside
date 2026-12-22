@@ -32,6 +32,12 @@ script's docstring has the details.
 |---|---|---|---|
 | `ratings/rating_round.py` | Picks a rating round's members per team size (the new networks, the anchors of `ratings/rating_anchors.txt`, the strongest or a spread of the latest table) and runs `rate.sh` once per size. Tested by `tests/test_rating_round.py`. | `python toolbox/ratings/rating_round.py --new PATH... --sizes "1 4 16 64" --dry-run` | The data directory: the rating tables and `rate.sh` under `data/ratings`, the runs under `data/runs`. Without `--dry-run` it rates: a GPU, hours. |
 
+## rename
+
+| Script | What it does | Run | Needs |
+|---|---|---|---|
+| `rename/lean_to_bnb.py` | Moves what was written before the package was renamed: `checkpoints` rewrites the class names in old checkpoint files (every other byte the same), `ratings` gives the rating stores the ids the new files have. Goes when nothing old is left. Tested by `tests/test_lean_to_bnb.py`. | `python toolbox/rename/lean_to_bnb.py checkpoints PATH... --map MAP.tsv [--apply --backup DIR]`, then `ratings POOL_DIRECTORY --map MAP.tsv [--apply --backup DIR]` | CPU. Without `--apply` it only prints. The backup holds every old file, so the disk needs their size again. |
+
 ## training
 
 | Script | What it does | Run | Needs |
