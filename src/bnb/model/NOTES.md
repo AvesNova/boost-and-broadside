@@ -103,7 +103,7 @@ LayerNorm): one network per ship row on its ego-centric input (`src/bnb/model/fe
 own row, nearest `slot_enemies` 4 enemies and `slot_friends` 3 friends, nearest `slot_fields` 5
 fields, the globals; 445 wide), no carry blocks, the same heads. The attention trunk's
 settings are not read. Parameters (five value levels): FFN 2x256 825,031; SimBa 296 x 2 2,255,351. Paper notes:
-`records:paper-experiments.md` section D; progress: `records:ffn-baseline-progress.md`.
+`docs/paper-plan.md` section D; progress: `records:ffn-baseline-progress.md`.
 
 ## Next-state head
 

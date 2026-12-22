@@ -6,12 +6,13 @@ edit_uri: ""
 copyright: MIT license
 
 docs_dir: docs
-# docs/portfolio/ (the white paper on an earlier version) and the provenance table stay out of
-# the site. The hook is a build input, not a page.
+# docs/portfolio/ (the white paper on an earlier version), the provenance table and the
+# paper plan stay out of the site. The hook is a build input, not a page.
 exclude_docs: |
   portfolio/
   hooks/
   provenance.md
+  paper-plan.md
 
 theme:
   name: material

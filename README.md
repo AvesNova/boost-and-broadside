@@ -47,6 +47,7 @@ v1's is.
 - The docs site (MkDocs, built from `docs/`): preview with `uv run --no-sync mkdocs serve`, check with `uv run --no-sync mkdocs build --strict --site-dir /tmp/site`; its rules are in `docs/contributing/writing-docs.md`.
 - Every run and what it scored: `docs/results/runs.md` and `docs/results/arms-results.md`.
 - Where each part of the model, the learner and the game comes from: `docs/provenance.md`.
+- Experiments planned for the paper: `docs/paper-plan.md`.
 - The working notes and measurements of October to December 2026 (decisions, work log, queue,
   studies) are in git history: a comment that cites `records:PATH` means
   `git show e8b19fd:docs/rewrite/PATH`.

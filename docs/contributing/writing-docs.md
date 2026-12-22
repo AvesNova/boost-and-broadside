@@ -1,15 +1,15 @@
 ---
 covers: [docs/hooks/literal_brackets.py, toolbox/tests/docs/pages.py, toolbox/tests/docs/resolve.py, toolbox/tests/docs/staleness.py, toolbox/tests/docs/test_examples.py]
-reviewed: 2026-12-22
+reviewed: 2026-12-23 01:51
 ---
 
 # Writing docs
 
 The docs are a MkDocs Material site built from `docs/`, with the reference generated from
 the code by mkdocstrings. `mkdocs.yml` leaves out the provenance table
-(`docs/provenance.md`) and `docs/portfolio/`, a dated white paper on an earlier version.
-These rules do not apply to them, nor to the two run records in `docs/results/`, which the
-code writes.
+(`docs/provenance.md`), the paper plan (`docs/paper-plan.md`) and `docs/portfolio/`,
+a dated white paper on an earlier version. These rules do not apply to them, nor to the two
+run records in `docs/results/`, which the code writes.
 
 ## The owner's rules for this site
 
