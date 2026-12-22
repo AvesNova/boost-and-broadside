@@ -98,7 +98,7 @@ def a_session(settings: MatchSettings | None = None) -> types.SimpleNamespace:
     """What the panel reads of a session: its settings, its clock, the loop's settings and
     `retune`, which records the cards it is asked to fly."""
     settings = MatchSettings() if settings is None else settings
-    session = types.SimpleNamespace(settings=settings, clock=0.0, retuned=[])
+    session = types.SimpleNamespace(settings=settings, clock=0.0, retuned=[], aside=None)
     session.loop = types.SimpleNamespace(settings=settings, replaying=False)
     session.retune = lambda tuned: session.retuned.append(tuned) or True
     return session
@@ -347,7 +347,10 @@ def test_the_hit_test_measures_while_unfolded_and_a_solve_goes_first(panel):
     assert hits.bench is not hits.own and hits.measured == hits.design(panel, session)
 
     hits.deflector["deflector_turn"] = 0.1  # the test's own: no solve, no card
+    session.aside = "the match"  # the hit range is on: it flies what is measured
     panel.update(session)
+    session.aside = None
+    assert session.loop.row == tuned["hits"] and session.loop.hit_model == hits.deflector
     assert panel.link.sent[-1]["inputs"]["deflector_turn"] == 0.1
     assert hit_testing.DEFLECTOR["deflector_turn"] != 0.1
     assert session.settings.card == {KIND: {FIELD: 150.0}}

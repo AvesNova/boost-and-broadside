@@ -5,7 +5,8 @@ The solver process flies synthetic bullets at the design through the game's own 
 (bnb.tool.hit_model, about a second) while the section is unfolded, whenever the design or
 the deflector here has changed and no solve waits. The range and the aim error only read that
 measurement, so they answer at once. The deflector's two numbers are not part of a ship's
-card: they change this test alone, and a match plays the game's own."""
+card: they change this test alone, and a match plays the game's own. While the live hit range is on
+(`range_loop`), it flies the same design, deflector and aim error, and is read here."""
 
 import math
 from typing import TYPE_CHECKING
@@ -16,8 +17,9 @@ from imgui_bundle import imgui
 from bnb.game import card, core
 from bnb.tool import hit_model, units
 
+from .. import hit_range
 from .interface import sliders
-from .interface.controls import tooltip
+from .interface.controls import button, tooltip
 
 if TYPE_CHECKING:
     from .interface.interface import Interface
@@ -31,6 +33,15 @@ AIM_HELP = (
 )
 DEFLECTOR_HELP = "Changes this test only: a match plays the game's own deflector"
 ANGLE_HELP = "The bullet's path off the target's nose: 0 head-on, 180 from astern"
+RANGE_HELP = (
+    "A live range beside the match, which waits: drag the shooter and the target, right-drag "
+    "to turn one, and watch the bullets' paths. The ship and the deflector are the ones here."
+)
+MISS_HELP = (
+    "How far from the target's centre 95% of the bullets' lines pass (two standard deviations): "
+    "as fired, and after the deflector has turned them"
+)
+NEAREST, FARTHEST = 20.0, 600.0  # m: the range slider's ends
 # Heading, unit kind (bnb.tool.units), how a value is written, tooltip.
 COLUMNS = (
     ("Radius", "length", "{:.2f}", "Effective hit radius: a disc that takes full damage"),
@@ -83,6 +94,10 @@ class HitTest:
     def update(self, panel: ShipsPanel, session) -> None:
         """Ask for the measurement that is missing; the solver takes one request at a time and
         a solve goes first."""
+        if session.aside is not None:
+            flown, session.loop.hit_model = self.design(panel, session)
+            session.loop.row = {**panel.ready["rows"][panel.kind], **flown}
+            session.loop.aim_error = self.aim_error
         if not (self.unfolded and panel.open) or panel.asked or panel.waiting:
             return
         design, row = self.design(panel, session), panel.ready["rows"][panel.kind]
@@ -107,6 +122,7 @@ class HitTest:
         tooltip("How hard this ship is to hit and to kill, by angle and range")
         if not self.unfolded:
             return
+        self._range(interface, panel)
         self._settings(interface, panel)
         if self.failure:
             imgui.text_wrapped(f"Not measured: {self.failure}")
@@ -118,6 +134,58 @@ class HitTest:
                 imgui.text_disabled("Measuring...")
             elif self.measured != ({}, DEFLECTOR):
                 imgui.text_disabled("Dim: the game's own ship, where it differs")
+
+    def _range(self, interface: Interface, panel: ShipsPanel) -> None:
+        """The live range (`range_loop`): its button, and while it is on the ships' places and
+        what the last seconds' bullets did."""
+        session, controls = interface.session, interface.controls
+        if session.aside is None:
+            if button(controls, "ships/hits/live", "Open the hit range", RANGE_HELP):
+                flown, deflector = self.design(panel, session)
+                row = {**panel.ready["rows"][panel.kind], **flown}
+                distance = hit_model.RANGES[self.range_index]
+                session.open_range(row, deflector, self.aim_error, distance)
+            return
+        if button(controls, "ships/hits/live", "Leave the hit range", "Back to the match"):
+            session.close_range()
+            return
+        loop, metres, unit = session.loop, panel.factor("length"), panel.unit("length")
+        if sliders.begin_rows("ships range", session.scale):
+            changed, value = sliders.number(
+                controls, "ships/range/distance", "range", loop.distance * metres,
+                NEAREST * metres, FARTHEST * metres, unit=unit,
+                help="From the shooter to the target: drag a ship, or set it here",
+            )  # fmt: skip
+            if changed and math.isfinite(value):
+                loop.set_distance(max(value / metres, NEAREST))
+            angle = math.degrees(abs(loop.angle))
+            changed, value = sliders.number(
+                controls, "ships/range/angle", "angle", angle, 0.0, 180.0, help=ANGLE_HELP,
+                unit="deg",
+            )  # fmt: skip
+            if changed and math.isfinite(value):
+                loop.set_angle(math.copysign(math.radians(value), loop.angle))
+            imgui.end_table()
+        reading = loop.reading
+        seconds = panel.factor("time")
+        kill, took = (
+            "-" if time is None else written(time * seconds, "{:.2f}")
+            for time in (reading.kill_time, reading.mean_kill_time)
+        )
+        imgui.text(
+            f"{reading.hits} of {reading.shots} shots hit, "
+            f"{reading.damage * panel.factor('frequency'):.1f} dmg/s, "
+            f"kill {kill} {panel.unit('time')} (took {took})"
+        )
+        tooltip(
+            f"Over the last {hit_range.WINDOW_SECONDS:g} seconds, both ships held still. Kill: a "
+            "full shield at that damage, and how long the kills took from their first damage"
+        )
+        for name, miss in (("Straight", reading.straight), ("Turned", reading.turned)):
+            if miss is not None:
+                imgui.text(f"{name} miss ±{miss[0] * metres:.1f} {unit} (±{miss[1]:.0f} mrad)")
+                tooltip(MISS_HELP)
+        imgui.text_disabled(f"The ship is {2.0 * reading.half_width * metres:.1f} {unit} wide")
 
     def _settings(self, interface: Interface, panel: ShipsPanel) -> None:
         controls = interface.controls

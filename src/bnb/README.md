@@ -12,7 +12,7 @@ results. Plain eager code that also compiles.
 | `model/` | The policy: gated rotary attention, a Griffin recurrent block per token, categorical heads | `model/NOTES.md` |
 | `learn/`, `train.py` | Rollout, the BC stage, PPO with a shrinking teacher term, the league, checkpoints | `learn/NOTES.md` |
 | `eval/` | The evaluation runner, the game store, Elo, the arms' ratings | `eval/NOTES.md` |
-| `tool/` | The local web tool (tuning charts, a hit range) and the commands around training | `tool/NOTES.md` |
+| `tool/` | The local web tool (tuning charts) and the commands around training | `tool/NOTES.md` |
 
 Where things are written down:
 

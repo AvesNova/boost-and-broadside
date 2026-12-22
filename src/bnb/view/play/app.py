@@ -42,7 +42,7 @@ from .. import marks, replays
 from ..maps import DEFAULT, Maps
 from ..match import OWN_TEMPERATURE, SCRIPTED, MatchSettings, checked_agent, side_name
 from ..snapshot import sight_egg
-from . import themes
+from . import range_loop, themes
 from .camera import Camera, LookAhead
 from .frame_rate import FrameRate
 from .interface.interface import Interface
@@ -71,6 +71,7 @@ VIEWS = ("spectator", "team0", "team1")
 FRAME_SECONDS = 1.0 / 60.0  # the offscreen runner's clock
 NOTICE_SECONDS = 6.0  # a notice stays this long (display time)
 FLYING_ZOOM = 3.0  # taking control zooms in to at most this multiple of the fitted view
+RANGE_VIEW = 100.0  # the hit range's fitted view shows at least a disc of this radius (m)
 SEEK_BEFORE_MARKER = 3.0  # seconds before an event a marker seeks to
 
 
@@ -217,6 +218,7 @@ class Session:
         self.last_shot = np.full(1, -np.inf)
         self.elapsed = 0.0
         self.loop: Playback | None = None
+        self.aside: tuple | None = None  # the match and its view, while the hit range is on
         self.settings: MatchSettings | None = None
         self.replays = replays.Replays(options.replays)  # the saved replays
         self.recorded = None  # the last frame of the loop on screen that --record has saved
@@ -260,10 +262,16 @@ class Session:
         settings become the session's, with a new map, trails and feed, nothing selected and
         the arena fitted in the view. The loop it replaces is recorded (`--record`) and
         closed."""
+        self.close_range()
         if self.loop is not None:
             self.record(leaving=True)
             self.loop.close()
-        self.loop, self.settings, self.recorded = loop, loop.settings, None
+        self.settings, self.recorded = loop.settings, None
+        self._put_on(loop)
+        self.warn(range(len(loop.sides)))
+
+    def _put_on(self, loop: Playback) -> None:
+        self.loop = loop
         loop.on_tick = self._on_tick
         frame = loop.current
         ships = len(frame.ships.x)
@@ -276,8 +284,33 @@ class Session:
         self.interface.dragged_temperatures = [None, None]
         self.renderer.set_map(frame, loop.index)
         self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(loop.frames[0])
-        self.camera.fit(frame.arena_radius)
-        self.warn(range(len(loop.sides)))
+        self.fit()
+
+    def open_range(self, row: dict, hit_model: dict, aim_error: float, distance: float) -> None:
+        """Set the match aside, as it is, for a live hit range (`range_loop.RangeLoop`) of this
+        ship at this distance; `close_range` brings the match back. Says so when the range does
+        not start."""
+        self.close_range()
+        try:
+            loop = range_loop.RangeLoop(self.settings, row, hit_model, aim_error, distance)
+        except ValueError as error:
+            self.say(str(error))
+            return
+        self.aside = self.loop, self.camera, self.selection, self.following
+        self.camera = Camera(self.camera.width, self.camera.height)
+        self._put_on(loop)
+        self.say("Drag a ship to move it, right-drag to turn it")
+
+    def close_range(self) -> None:
+        """Leave the hit range, if it is on, for the match as it was left."""
+        if self.aside is None:
+            return
+        self.loop.close()
+        match, camera, selection, following = self.aside
+        self.aside = None
+        self._put_on(match)
+        camera.resize(self.camera.width, self.camera.height)
+        self.camera, self.selection, self.following = camera, selection, following
 
     def new_match(self, settings: MatchSettings) -> bool:
         """Start a match from a menu page or a panel; the menu closes when it starts."""
@@ -351,8 +384,7 @@ class Session:
         may be ahead of the screen (the match plays on). Says where it went; returns the
         file, or None with a notice when there is nothing to save or it cannot be written."""
         loop = self.loop
-        if loop.replaying:
-            self.say("this is a saved replay already")
+        if self.watched_only("Saving a replay"):
             return None
         loop.receive()
         if len(loop.frames) < 2:
@@ -386,9 +418,11 @@ class Session:
             return None
 
     def watched_only(self, asked: str) -> bool:
-        """Whether a replay is on screen, which is watched and not played: then says that
+        """Whether a replay or the hit range is on screen and no match is played: then says that
         `asked` needs a live match."""
-        if self.loop.replaying:
+        if self.aside is not None:
+            self.say(f"{asked}: leave the hit range first")
+        elif self.loop.replaying:
             self.say(f"{asked}: a replay is only watched (the menu plays its match live)")
         return self.loop.replaying
 
@@ -675,9 +709,14 @@ class Session:
             self.loop.time_scale = scale
 
     def fit(self) -> None:
-        """Fit the arena in the view (and stop following)."""
+        """Fit the arena in the view, or the hit range's two ships (and stop following)."""
         self.following = None
         self.camera.fit(self.frame.arena_radius)
+        if self.aside is not None:
+            ships = self.frame.ships
+            across = float(np.hypot(np.ptp(ships.x), np.ptp(ships.y)))
+            self.camera.follow(float(ships.x.mean()), float(ships.y.mean()))
+            self.camera.zoom_in_to(self.frame.arena_radius / max(across, RANGE_VIEW))
 
     def select(self, selection: Selection | None) -> None:
         """Select a ship or a field (None clears the selection)."""
@@ -857,7 +896,7 @@ class Session:
             true_size=self.true_size,
             playback=loop.time_scale,
             grid=self.grid,
-            contours=self.contours,
+            contours=self.contours if self.aside is None else "off",  # an empty arena has no shapes
             bullet_look=self.bullet_look,
         )
         marks.draw(
@@ -870,6 +909,8 @@ class Session:
             self.draw_vision,
             target,
         )
+        if self.aside is not None:
+            range_loop.draw(self.renderer, self.camera, self.theme, loop, self.frame, target)
         imgui.set_current_context(self.imgui_context)
         imgui.get_io().delta_time = max(self.elapsed, 1e-4)
         imgui.new_frame()
@@ -902,6 +943,7 @@ class Session:
     def close(self) -> None:
         """Record the match (`--record`), stop the game process and the Ships panel's solver
         and release the session's ImGui context."""
+        self.close_range()
         self.record(leaving=True)
         self.loop.close()
         self.ships_panel.close()

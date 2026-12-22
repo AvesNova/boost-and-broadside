@@ -6,9 +6,8 @@ reviewed: 2026-12-22 18:20
 # Tune a ship in the web tool
 
 The web tool is a local server and one page in the browser. It draws a ship's turn
-performance charts from its design inputs and fires its guns at a pinned target. The
-server calls the game's own code (`bnb.game.tuning`, `bnb.tool.hit_range.HitRange`); the
-page shows what the server returns.
+performance charts from its design inputs. The server calls the game's own code
+(`bnb.game.tuning`); the page (`src/bnb/tool/index.html`) shows what the server returns.
 
 ## Start the server
 
@@ -49,9 +48,7 @@ so on a slow machine the sliders take a while to appear.
 
 ## Tune
 
-The page (`src/bnb/tool/index.html`) has two tabs: Ships and Hit range.
-
-1. On the Ships tab, pick a preset. The sliders are the preset's design inputs; the table
+1. Pick a preset. The sliders are the preset's design inputs; the table
    below lists the game's own. Each sets one field of the ship card, by a closed formula
    or by a solve.
 2. Move a slider. The server solves the card row for the new design
@@ -59,9 +56,9 @@ The page (`src/bnb/tool/index.html`) has two tabs: Ships and Hit range.
    coefficients.
 3. Press Fly checks to fly the design in the game and redraw the charts with its flown
    limits and points.
-4. Open the Hit range tab to shoot at a pinned target with the design. To fly it, use the
-   viewer's Ships panel ([Watch and fly a match](viewer.md#the-ships-panel-and-themes)).
-5. Press Save to keep the design as a preset. Reset to preset puts the sliders back.
+4. Press Save to keep the design as a preset. Reset to preset puts the sliders back.
+5. To shoot at the saved design or fly it, load it in the viewer's Ships panel
+   ([Watch and fly a match](viewer.md#the-ships-panel-and-themes)).
 
 <!-- generated: design-inputs -->
 

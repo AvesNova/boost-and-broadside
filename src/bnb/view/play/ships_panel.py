@@ -15,8 +15,8 @@ From the top: the solver's status (starting, solving with its progress, solved, 
 design has no solution) and the design's warnings; the profile and the units; **Reset** (the
 game's own ships), **Restart match** (the session's settings from the deal: the tuned card)
 and the **Live** switch; the name box with **Save design** and the **Load design** list (the
-web tool's saved designs: bnb.tool.saved); the **Hit test** section (`hit_testing`); then the
-rows.
+web tool's saved designs: bnb.tool.saved); the **Hit test** section (`hit_testing`, with the live
+hit range); then the rows.
 
 The rows are generated from the solver's "ready" message (`design.inputs` of the profile), in
 its order, under a header per group: a label, a slider over the input's range (logarithmic

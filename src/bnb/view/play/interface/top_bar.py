@@ -7,7 +7,8 @@ paused, x1/4 to x8), and left of them, when it is on, the frame-rate readout
 (`frame_rate`: frames per second, the smoothed frame time and the longest frame of the last
 second).
 
-The middle shows the ships each team has left and the shrinking boundary.
+The middle shows the ships each team has left and the shrinking boundary. While the hit range
+(`range_loop`) is on, a button that leaves it stands in place of the match's own.
 
 In a window too narrow for all of it the grid and contours buttons lose their setting's name
 (the tooltip has it), the frame rate goes, and then the middle its least needed words, down
@@ -141,16 +142,17 @@ def draw(interface: Interface, layout: Layout) -> None:
         active=session.grid != "off",
     ):
         session.cycle_grid()
-    imgui.same_line(0.0, 2.0 * scale)
-    if button(
-        controls,
-        "contours",
-        f"Contours: {contours}###contours" if named else "Contours###contours",
-        f"{CONTOUR_HELP} (click for the next). Now: {contours.lower()}",
-        shortcut("cycle_contours"),
-        active=session.contours != "off",
-    ):
-        session.cycle_contours()
+    if session.aside is None:  # the hit range's arena is empty
+        imgui.same_line(0.0, 2.0 * scale)
+        if button(
+            controls,
+            "contours",
+            f"Contours: {contours}###contours" if named else "Contours###contours",
+            f"{CONTOUR_HELP} (click for the next). Now: {contours.lower()}",
+            shortcut("cycle_contours"),
+            active=session.contours != "off",
+        ):
+            session.cycle_contours()
     imgui.same_line(0.0, 14.0 * scale)
     if button(
         controls,
@@ -185,6 +187,10 @@ def draw(interface: Interface, layout: Layout) -> None:
         imgui.same_line(0.0, 2.0 * scale)
         if button(controls, "restart", "Restart", "The same settings and seed, a fresh match"):
             session.restart()
+    if session.aside is not None:
+        imgui.same_line(0.0, 14.0 * scale)
+        if button(controls, "leave range", "Leave the hit range", "Back to the match"):
+            session.close_range()
     left_end = imgui.get_item_rect_max().x
 
     # Right: the speed controls.
@@ -194,11 +200,12 @@ def draw(interface: Interface, layout: Layout) -> None:
         imgui.calc_text_size(label).x + 2 * imgui.get_style().frame_padding.x for label in labels
     ]
     right_width = 2 * row + spacing + 14.0 * scale + sum(widths) + 2.0 * scale * (len(widths) - 1)
-    if loop.replaying:
+    replay = loop.replaying and session.aside is None
+    if replay:
         right_width += imgui.calc_text_size("REPLAY").x + 14.0 * scale
     imgui.set_cursor_pos(imgui.ImVec2(rect.width - right_width - 10.0 * scale, top))
     right_start = imgui.get_cursor_screen_pos().x
-    if loop.replaying:
+    if replay:
         imgui.align_text_to_frame_padding()
         imgui.text_disabled("REPLAY")
         imgui.same_line(0.0, 14.0 * scale)
@@ -233,7 +240,8 @@ def draw(interface: Interface, layout: Layout) -> None:
 
     if session.show_fps and named:
         right_start = _frame_rate(interface, rect, right_start)
-    _objective(interface, rect, left_end, right_start)
+    if session.aside is None:
+        _objective(interface, rect, left_end, right_start)
     imgui.end()
 
 

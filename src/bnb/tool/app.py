@@ -1,13 +1,11 @@
 """The web tool's server: the page, the design's key numbers and charts (bnb.game.tuning through
-bnb.tool.design; the charts are PNGs drawn by the committed charts' matplotlib code), the flown
-checks on demand (bnb.tool.flown) and the hit range's WebSocket (bnb.tool.hit_range in a child
-process)."""
+bnb.tool.design; the charts are PNGs drawn by the committed charts' matplotlib code) and the
+flown checks on demand (bnb.tool.flown)."""
 
 import asyncio
 import contextlib
 import datetime
 import json
-import multiprocessing
 import threading
 from pathlib import Path
 
@@ -18,7 +16,7 @@ from pydantic import BaseModel
 
 from bnb.game import tuning
 
-from . import design, hit_range, saved, units
+from . import design, saved, units
 
 PAGE = Path(__file__).with_name("index.html")
 # What an unsolvable design raises in the tuning's solve (no solution, no top speed on the grid,
@@ -294,75 +292,3 @@ def flown_checks(request: DesignRequest):
     """Fly the design's checks in the game (seconds): the lowest speed of each line and the key
     points; the charts then draw them."""
     return _answer(design.fly_checks, request, png=False)
-
-
-def _receive(connection, process):
-    """Block (in a thread) until the child sends a message; None once it has gone."""
-    while process.is_alive() or connection.poll():
-        if connection.poll(0.5):
-            return connection.recv()
-    return None
-
-
-@app.websocket("/api/hit-range")
-async def range_socket(websocket: WebSocket):
-    """The first message {preset, profile?, values, fixed?, time_scale, ticks?} starts a range
-    that flies that design; then the messages bnb.tool.hit_range.run takes go to it, and every
-    tick comes back as a frame (bnb.tool.hit_range.frame)."""
-    await websocket.accept()
-    process = None
-    try:
-        start = await websocket.receive_json()
-        try:
-            row = await run_in_threadpool(
-                design.build_row,
-                start.get("preset", "p51d"),
-                start.get("values"),
-                start.get("fixed"),
-                start.get("profile"),
-            )
-        except UNSOLVABLE as error:
-            await websocket.send_json({"type": "error", "message": str(error)})
-            return
-        context = multiprocessing.get_context("spawn")
-        parent, child = context.Pipe()
-        process = context.Process(
-            target=hit_range.run,
-            daemon=True,
-            args=(
-                child,
-                row,
-                float(start.get("time_scale", tuning.TIME_FACTOR)),
-                start.get("ticks"),
-            ),
-        )
-        process.start()
-        loop = asyncio.get_running_loop()
-
-        async def forward():
-            while (
-                message := await loop.run_in_executor(None, _receive, parent, process)
-            ) is not None:
-                await websocket.send_json(message)
-
-        sender = asyncio.create_task(forward())
-        try:
-            while not sender.done():
-                receiving = asyncio.ensure_future(websocket.receive_json())
-                await asyncio.wait({receiving, sender}, return_when=asyncio.FIRST_COMPLETED)
-                if not receiving.done():
-                    receiving.cancel()
-                    break
-                parent.send(receiving.result())
-        finally:
-            sender.cancel()
-    except WebSocketDisconnect:
-        pass
-    finally:
-        if process is not None:
-            process.terminate()
-            process.join(timeout=5)
-        try:
-            await websocket.close()
-        except RuntimeError:
-            pass

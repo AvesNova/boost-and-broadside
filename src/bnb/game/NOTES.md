@@ -250,7 +250,7 @@ other packages: `src/bnb/contract.py`.
 - **Deflector** (the circle, author 2026-11-28; `GameConfig.deflector`, `card.DEFLECTOR_PRESETS`,
   `core.circle_entry`, `core.circle_turn`, `core.hump`, `core._deflect`). An invisible circle of
   radius `deflector_radius` 24 m (the old egg's side and rear) around every ship, the same for
-  every type and at any shield. Not drawn in play (the Hit range tab draws it). In the relative
+  every type and at any shield. Not drawn in play (the live window's hit range draws it). In the relative
   frame (bullet minus ship, as the hit test): on the tick a bullet's straight in-tick path
   first crosses a living ship's circle inward (one quadratic; a path starting inside never
   enters: a bullet fired from inside, or already turned, flies straight), its direction is
@@ -282,7 +282,7 @@ other packages: `src/bnb/contract.py`.
   compiled tick with no recompile (tested under `torch.compile(fullgraph=True)`). The
   hit test (`bnb.tool.hit_model`, in the live window's Ships panel: effective hit radius, hit
   chance against aim error, damage per second, time to kill, from the step on synthetic
-  bullets) and the web tool's Hit range tab use it.
+  bullets) and the hit range there (`bnb.view.hit_range`) use it.
 - **Collisions** (`collisions`; in the step after the move, with the bullet hits and the
   boundary damage, before `_shields`): every pair of ships alive at tick start, any teams, on
   the two straight moves: p the gap, w the relative move, R the two hit radii. A pair is scored

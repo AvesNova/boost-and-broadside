@@ -100,6 +100,15 @@ the time to kill, by the angle a bullet comes from, at the range and aim error y
 game's own ship stands beside it, dim, where the two differ. The two deflector sliders there
 change the test only; a match keeps the game's deflector.
 
+Open the hit range, in the same section, sets the match aside for a live range: one ship
+shoots at another without a pause. Drag either ship to move it and drag it with the right
+button to turn it, or set the range and the angle in the panel. Each bullet leaves its path
+on screen: it bends on the deflector's circle and changes to the target's colour where it
+hits. The panel gives the last ten seconds' hits, damage per second and time to kill, and how
+far from the target's centre the bullets pass before and after the turn. A change to the
+design or the deflector flies from the next tick. Leave the hit range brings the match back
+as it was.
+
 `--theme` picks a shipped theme, T steps through them and E
 opens the theme editor:
 

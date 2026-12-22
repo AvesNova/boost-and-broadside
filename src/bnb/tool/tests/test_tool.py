@@ -1,6 +1,6 @@
 """The web tool: the envelope function matches the game's quasi-steady maths, the server answers
-the envelope and ship endpoints and a design change, the sliders are the design inputs, saved
-presets keep their row, and the hit range's socket streams its frames. The tests of the solve
+the envelope and ship endpoints and a design change, the sliders are the design inputs, and saved
+presets keep their row. The tests of the solve
 (a moved top speed or climb, warm starts, progress, failing fast, cancelling) use the documents
 profile: under the card's (airframe and engine) nothing is solved."""
 
@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from bnb.game import card, core, tuning
-from bnb.tool import design, hit_range, units
+from bnb.tool import design, units
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
@@ -91,62 +91,6 @@ def test_server_answers_the_envelope_endpoint():
     assert data["design"]["key"]["top_speed"] == pytest.approx(
         at_game["design"]["key"]["top_speed"] / tuning.TIME_FACTOR, rel=1e-3
     )
-
-
-def test_the_range_flies_a_tuned_row_and_leaves_the_card():
-    """hit_range.run in-process: it sends the setup with the hit model's sliders
-    (core.HIT_MODEL) and the deflector presets, answers a change of the hit model with the new
-    values and flies on, places what the page asks, and the process-global card it flew its row
-    on is the one from before again."""
-
-    class Pipe:
-        def __init__(self):
-            self.sent = []
-            self.queue = [
-                {"shooter": [-120.0, 5.0], "target_heading": 0.5},
-                {"hit_model": {"deflector_radius": 30.0, "hit_radius": 15.0}},
-            ]
-
-        def send(self, message):
-            self.sent.append(message)
-
-        def poll(self):
-            return bool(self.queue)
-
-        def recv(self):
-            return self.queue.pop(0)
-
-    pipe, kept = Pipe(), card.CARD
-    hit_range.run(pipe, tuning.row_of("p51d"), tuning.TIME_FACTOR, max_ticks=5)
-    setup, changed, *frames = pipe.sent
-    assert setup["type"] == "setup" and setup["tick"] > 0
-    assert [entry["name"] for entry in setup["hit_model"]] == [e.name for e in core.HIT_MODEL]
-    assert setup["deflector_presets"] == card.DEFLECTOR_PRESETS
-    values = {entry["name"]: entry["value"] for entry in changed["hit_model"]}
-    assert values["deflector_radius"] == 30.0 and values["hit_radius"] == 15.0
-    assert [message["tick"] for message in frames] == [1, 2, 3, 4, 5]
-    shooter, target = frames[-1]["ships"]
-    assert (shooter["x"], shooter["y"]) == (-120.0, 5.0)
-    assert target["heading"] == pytest.approx(0.5) and isinstance(target["seen"], bool)
-    assert card.CARD is kept
-
-
-def test_the_range_keeps_its_hit_model_across_a_reset():
-    ranged = hit_range.HitRange(core.GameConfig())
-    ranged.set_hit_model(deflector_turn=0.5)
-    ranged.advance((-200.0, 0.0), 0.0)
-    ranged.reset()
-    assert core.hit_model_of(ranged.state.constants)["deflector_turn"] == 0.5
-    with pytest.raises(KeyError):
-        ranged.set_hit_model(gun_range=1.0)
-
-
-def test_the_shooter_has_the_games_spawn_speed():
-    """The range has no fields, so the shooter flies at the standard spawn speed whatever the
-    deal's fields were (one over the centre used to change it)."""
-    for seed in range(5):
-        ranged = hit_range.HitRange(core.GameConfig(), seed=seed)
-        assert ranged.shooter_speed == pytest.approx(card.SPAWN_SPEED, rel=1e-6)
 
 
 @pytest.mark.slow
@@ -561,48 +505,3 @@ def test_a_new_message_on_the_solve_socket_cancels_the_solve(monkeypatch):
         while not seen[0].is_set() and time.monotonic() - asked < 2.0:
             time.sleep(0.01)
         assert seen[0].is_set() and time.monotonic() - asked < 0.5
-
-
-@pytest.mark.slow
-def test_hit_range_mode_streams_range_readouts_and_damage():
-    """Hit range: the target pinned at the origin, the shooter 200 m astern of it."""
-    client = TestClient(app)
-    with client.websocket_connect("/api/hit-range") as socket:
-        socket.send_json({"preset": "p51d", "ticks": 150})
-        socket.receive_json()  # setup
-        socket.send_json({"shooter": [-200.0, 0.0], "target_heading": 0.0})
-        frames = [socket.receive_json() for _ in range(150)]
-    frames = [f for f in frames if f["type"] == "frame"]
-    last = frames[-1]
-    assert abs(last["range"]["distance"] - 200.0) < 1e-3
-    assert last["range"]["aspect"] < 1.0  # dead astern
-    assert last["deflector"]["deflector_radius"] > last["deflector"]["hit_radius"] > 0
-    assert last["range"]["hits"] > 0 and last["range"]["damage_per_second"] > 0
-    assert last["range"]["implied_time_to_kill"] > 0
-    ship = last["ships"][0]
-    reaches = (ship["vision_ahead"], ship["vision_side"], ship["vision_behind"])
-    assert ship["tracking_radius"] == max(reaches)
-    assert last["range"]["spreads"]["straight"]["metres"] > 0
-    assert last["range"]["spreads"]["width"]["metres"] > 0
-    assert any(f["finished"] for f in frames)
-    assert last["ships"][1]["x"] == 0.0 and last["ships"][1]["speed"] == 0.0
-
-
-@pytest.mark.slow
-def test_hit_range_paths_run_the_whole_life_and_colour_from_the_contact():
-    """A bullet that hit keeps flying: its finished path is a whole life (BULLET_SLOTS ticks
-    after the muzzle) with a contact index inside it; a miss has none."""
-    from bnb.contract import BULLET_SLOTS
-
-    client = TestClient(app)
-    with client.websocket_connect("/api/hit-range") as socket:
-        socket.send_json({"preset": "p51d", "ticks": 120})
-        socket.receive_json()
-        socket.send_json({"shooter": [-150.0, 0.0], "target_heading": 0.0})
-        frames = [f for f in (socket.receive_json() for _ in range(120)) if f["type"] == "frame"]
-    flights = [flight for f in frames for flight in f["finished"]]
-    assert flights and all(len(points) == BULLET_SLOTS + 1 for points, _ in flights)
-    contacts = [c for _, c in flights if c is not None]
-    assert contacts and all(0 < c <= BULLET_SLOTS for c in contacts)
-    last = frames[-1]["range"]
-    assert 0 < last["hits"] <= last["shots"]

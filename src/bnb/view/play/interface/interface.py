@@ -4,8 +4,9 @@ Each frame draws, in order: the top bar, the fleets card, the selection card, th
 minimap, the kill feed, the scrubber, the flying HUD (while flying), the menu, the theme
 editor, the Map / mode panel and the key list; then it reads the input nothing else took: a
 click on the battlefield selects (the hit test), a drag pans, the wheel zooms, the flight
-keys fill the pilot's inputs, and the shortcuts call their session methods. Which cards are
-open is remembered for the session.
+keys fill the pilot's inputs, and the shortcuts call their session methods. In the hit range a
+drag on a ship moves or turns it, and the match's cards are not drawn. Which cards are open is
+remembered for the session.
 """
 
 from typing import TYPE_CHECKING
@@ -40,6 +41,7 @@ class Interface:
         self.menu = menus.Menu(session)
         self.pressed_on_battlefield = False
         self.dragging = False
+        self.held: tuple[int, int] | None = None  # the hit range's ship: mouse button, index
         self.scrubbing = False  # the scrubber's timeline is being dragged
         # A team's agent spec while it is typed in the fleets card (None: the match's shows).
         self.typed_sides: list[str | None] = [None, None]
@@ -111,10 +113,11 @@ class Interface:
             return
         layout = self.layout()
         top_bar.draw(self, layout)
-        fleets.draw(self, layout)
-        inspector.draw(self, layout)
-        minimap.draw(self, layout)
-        kill_feed.draw(self, layout)
+        if session.aside is None:  # the hit range has the battlefield to itself
+            fleets.draw(self, layout)
+            inspector.draw(self, layout)
+            minimap.draw(self, layout)
+            kill_feed.draw(self, layout)
         scrubber.draw(self, layout)
         # A control above may have released the ship this frame: the layout decides.
         if layout.flying and session.loop.pilot is not None:
@@ -200,6 +203,8 @@ class Interface:
         """Click to select, drag to pan, wheel to zoom, where no card is."""
         session, io = self.session, imgui.get_io()
         camera = session.camera
+        if session.aside is not None and self._place_ships():
+            return
         if imgui.is_mouse_clicked(0):
             self.pressed_on_battlefield = not self._over_interface()
             self.dragging = False
@@ -221,6 +226,26 @@ class Interface:
             self.pressed_on_battlefield = self.dragging = False
         if io.mouse_wheel != 0.0 and not self._over_interface():
             camera.zoom(WHEEL_ZOOM**io.mouse_wheel, io.mouse_pos.x, io.mouse_pos.y)
+
+    def _place_ships(self) -> bool:
+        """In the hit range a left drag moves the ship under the pointer and a right drag turns
+        its nose to the pointer. Returns whether a ship is held."""
+        session, io = self.session, imgui.get_io()
+        x, y = session.camera.world(*io.mouse_pos)
+        for button in (0, 1):
+            if self.held is None and imgui.is_mouse_clicked(button) and not self._over_interface():
+                metres_per_pixel = session.camera.metres_per_pixel
+                under = hit_test(session.frame, session.view_team, x, y, metres_per_pixel)
+                if under is not None and under.kind == "ship":
+                    self.held = button, under.index
+        if self.held is None:
+            return False
+        button, ship = self.held
+        if io.mouse_delta.x or io.mouse_delta.y:
+            (session.loop.turn if button else session.loop.move)(ship, x, y)
+        if not imgui.is_mouse_down(button):
+            self.held = None
+        return True
 
     def _keyboard(self) -> None:
         """The flight keys into the pilot's inputs, and the shortcuts (neither while a text

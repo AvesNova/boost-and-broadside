@@ -158,6 +158,19 @@ the Maps page and the Map / mode panel).
   are read from it in the window at once. The game's own ship is measured once and shown dim
   where the design differs. The deflector's radius and turn are no card fields: they change
   the test and never a match. On the solver's one thread a measurement takes 2 to 3 s here.
+- **The hit range** (`bnb.view.hit_range`, `play/range_loop.py`): the Hit test's two numbers
+  live, on ships the player drags. `Session.open_range` keeps the match, its camera and its
+  selection in `Session.aside` and shows a `RangeLoop`; `close_range` puts them back, as does
+  anything that shows another loop. The loop asks for one tick at a time with the poses it
+  holds, as a flown match does, so a drag shows on the next tick. The step is the real one
+  with both ships put back in place each tick and the target at rest, where the Hit test has
+  both at cruise. A miss is the distance at which a bullet's line passes the target's centre
+  (two standard deviations over 10 s): the line it was fired along, and that line turned by
+  `core.circle_entry` and `core.circle_turn`. Paths are read from the frames' bullet slots; a
+  bend is where the line before a move meets the line after it. A contacted bullet flies on.
+  Before the web tool's hit range was removed (2026-12-22) both flew the same two designs from
+  the same seed: every bullet position, hit and shield equal, the readings within 1e-12, and
+  every point and colour of its finished paths among these.
 - **The solver's one thread** (2026-12-22): alone, a solve is as fast on 1 thread as on 4;
   beside a drawing session's match on 4 cores two moved inputs took 22 s on 4 threads and
   3.6 s on 1.
