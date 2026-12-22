@@ -559,9 +559,9 @@ class ModelConfig:
     retention_high: float = 0.999
     position_code: str = "fourier"
     position_periods: tuple[float, ...] = _default_position_periods()
-    grid_phases: int = (
-        3  # 2 cannot tell a position from its point reflection (literature-model-choices.md)
-    )
+    # Two phases cannot tell a position from its point reflection
+    # (records:literature-model-choices.md).
+    grid_phases: int = 3
     rotary_finest: float = 64.0
     rotary_ratio: float = 2.0
     # The default game's (bnb.game.GameConfig.arena_radius 4,200 m) reach; a run builds its

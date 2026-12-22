@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from bnb.contract import LEVEL_NAMES, OWN_LEVEL_NAMES, SINGLE_CRITIC_LEVEL, level_names
 
 # Placeholder league personas (LearnConfig.league_personas): round 1's spread-1 personas by
-# label, every sampled row (skill.json's values to 4 significant figures).
+# label, every sampled row (records:sections/lookahead-personas/skill.json's values to 4
+# significant figures).
 # fmt: off
 PLACEHOLDER_PERSONAS: tuple = (
     ("persona14", (
@@ -123,10 +124,10 @@ class LearnConfig:
     # denominator). Also the batch of the critic's target pass. Speed only (the same recipe
     # to rounding), and per GPU: on the laptop's 4070 smaller is faster (smaller kernels stay
     # in its 32 MB L2; records:sections/training-review-2.md section 2): a whole BC update
-    # 124.8 s at 64, 111.2 at 16, 107.4 at 8 (2026-11-28, speed-5-progress.md), peak 5.1 ->
-    # 1.3 GiB. Below 8 the host's ~6 ms per micro-batch binds. Re-measure on another GPU
-    # (the 5090: 96 MB of L2, faster kernels, so the host binds at a larger size). 2 at 512
-    # ticks (arm 3) keeps 8 x 128's rows per micro-batch (1,024 view-ticks).
+    # 124.8 s at 64, 111.2 at 16, 107.4 at 8 (2026-11-28, records:sections/speed-5-progress.md),
+    # peak 5.1 -> 1.3 GiB. Below 8 the host's ~6 ms per micro-batch binds. Re-measure on another GPU
+    # (the 5090: 96 MB of L2, faster kernels, so the host binds at a larger size). 2 at 512 ticks
+    # (arm 3) keeps 8 x 128's rows per micro-batch (1,024 view-ticks).
     micro_batch_views: int = 2
     # The rollout's large records in pinned host memory, streamed (bnb.learn.store); False
     # keeps everything on the device. Ignored on the CPU.
@@ -445,7 +446,7 @@ class LearnConfig:
     # The scripted personas in the league from RL's start, each (label, ((row, value), ...)):
     # named points of the scripted agent's parameters (bnb.scripted.PARAMETERS; rows not
     # named keep the yardstick's value). Placeholders (2026-11-27): four of round 1's
-    # spread-1 personas (records:sections/lookahead-personas/results.md, skill.json),
+    # spread-1 personas (records:sections/lookahead-personas/results.md and skill.json beside it),
     # the strongest in 1v1 (persona14, 1319 / 974 Elo 1v1 / 4v4), in 4v4 (persona21,
     # 1079 / 1107), in both (persona27, 1248 / 1046) and persona09 (1284 / 1010), until the
     # persona study picks the league's personas.

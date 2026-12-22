@@ -4,10 +4,10 @@ as data files (TOML).
 Every colour is a hex code, "#RRGGBB" or "#RRGGBBAA" (alpha where it matters). The look
 settings (`LOOK_FIELDS`: true size, the dot grid's pattern, the contours' shapes, the
 look-ahead, the bullets' look) are plain values. A theme file lists every colour and
-number of `Theme` and no unknown value; `load` checks that. A look setting a file
-omits takes its default (`LOOK_DEFAULTS`), so a theme written before a setting existed
-still loads and looks as it did. The values reach the shaders as uniforms each frame,
-so an edited theme draws on the next frame.
+number of `Theme`; `load` checks that. A saved theme outlives the settings: a look setting
+it omits, or holds at a choice that is gone, takes its default (`LOOK_DEFAULTS`), and a
+value `Theme` no longer has is left out. The values reach the shaders as uniforms each
+frame, so an edited theme draws on the next frame.
 
 Themes live in two places (`Library`): the shipped ones in the package's `themes/`, which
 are read-only, and the user's in a per-user configuration directory, where "Save as"
@@ -165,29 +165,26 @@ COLOUR_FIELDS = tuple(
 
 
 def _look_value(name: str, field: str, value):
-    """A look setting from a file's value; fails when it is not of the setting's kind."""
+    """A look setting from a file's value (its default for a choice that is gone); fails when it
+    is not of the setting's kind."""
     default = LOOK_DEFAULTS[field]
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise ValueError(f"theme {name}: {field} must be true or false")
         return value
     if field in LOOK_CHOICES:
-        if value not in LOOK_CHOICES[field]:
-            raise ValueError(f"theme {name}: {field} must be one of {list(LOOK_CHOICES[field])}")
-        return value
+        return value if value in LOOK_CHOICES[field] else default
     if isinstance(value, bool) or not isinstance(value, int | float) or not value >= 0.0:
         raise ValueError(f"theme {name}: {field} must be a number, zero or more")
     return float(value)
 
 
 def parse(name: str, values: dict) -> Theme:
-    """A theme from a file's table; fails on a missing colour or number, an unknown value
-    or a malformed one. A missing look setting takes its default."""
-    expected = {field.name for field in dataclasses.fields(Theme)} - {"name"}
-    missing = expected - values.keys() - set(LOOK_FIELDS)
-    unknown = values.keys() - expected
-    if missing or unknown:
-        raise ValueError(f"theme {name}: missing {sorted(missing)}, unknown {sorted(unknown)}")
+    """A theme from a file's table; fails on a missing colour or number or a malformed value.
+    A missing look setting takes its default, and a value no theme has is left out."""
+    missing = {*COLOUR_FIELDS, *NUMBER_FIELDS} - values.keys()
+    if missing:
+        raise ValueError(f"theme {name}: missing {sorted(missing)}")
     out = {}
     for field in dataclasses.fields(Theme):
         if field.name == "name":

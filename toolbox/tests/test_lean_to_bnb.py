@@ -13,7 +13,9 @@ import torch
 
 from bnb import contract, game, model
 from bnb.eval import NetworkAgent, ScriptedAgent, Store
-from bnb.eval.store import file_hash
+from bnb.eval.sd_elo import Pool
+from bnb.eval.store import file_hash, short_hash
+from bnb.eval.versions import GAME_VERSION
 from bnb.learn import LearnConfig, WeightAverages, load_checkpoint, save_checkpoint, weights
 
 SPEC = importlib.util.spec_from_file_location(
@@ -22,6 +24,7 @@ SPEC = importlib.util.spec_from_file_location(
 lean_to_bnb = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(lean_to_bnb)
 SMALL = model.ModelConfig(blocks=1)
+CORE_ID = "506252db41d0"  # core's id for the default game at 1v1 (4977e1d5)
 
 
 def write_old(path, content: dict) -> None:
@@ -89,8 +92,13 @@ def test_an_old_checkpoint_loads_again_with_every_value(files, tmp_path):
 def test_a_dry_run_writes_nothing(files, tmp_path):
     run, _ = files
     before = (run / "rl.pt").read_bytes()
+    config = dataclasses.replace(SMALL)
+    vars(config).update(body_frame=True)
+    write_old(run / "gone.pt", {"model_config": config})
     result = lean_to_bnb.convert([run], tmp_path / "map.tsv")
     assert [path.name for path in result["converted"]] == ["rl.pt"]
+    # A file that --apply refuses is named here already.
+    assert [path.name for path in result["failed"]] == ["gone.pt"]
     assert (run / "rl.pt").read_bytes() == before and not (tmp_path / "map.tsv").exists()
 
 
@@ -195,6 +203,58 @@ def test_the_stored_games_follow_the_converted_file(files, tmp_path):
     # Again: nothing left to rewrite.
     again = lean_to_bnb.rewrite_ratings(pool, map_path, kept, apply=True)["store-1v1.sqlite"]
     assert again["agents"] == again["games"] == 0
+
+
+def old_conditions(store: Store, sizes, **settings) -> str:
+    """Match conditions as core wrote them, with settings that are gone; their id."""
+    played = json.loads(json.dumps(dataclasses.asdict(game.GameConfig())))
+    description = {"game": {**played, **settings}, "sizes": list(sizes)}
+    identity = short_hash(description, GAME_VERSION)
+    with store.connection:
+        store.connection.execute(
+            "INSERT INTO conditions VALUES (?, ?, ?)",
+            (identity, GAME_VERSION, json.dumps(description)),
+        )
+    return identity
+
+
+def test_games_under_a_setting_that_is_gone_count_again(files, tmp_path):
+    """A store written by core: its conditions name `count_encoding`. The games under the value
+    today's code plays count again, with those of the converted file that were played before
+    this step; the ones under another value stay apart."""
+    run, _ = files
+    agent, scripted = NetworkAgent(str(run / "rl.pt")), ScriptedAgent.of()
+    pool = tmp_path / "ratings"
+    pool.mkdir()
+    store = Store(pool / "store-1v1.sqlite")
+    for one in (agent, scripted):
+        store.add_agent(one)
+    kept = old_conditions(store, (1, 1), count_encoding="fractions")
+    assert kept == CORE_ID
+    other = old_conditions(store, (1, 1), count_encoding="logs")
+    store.add_games(agent.id, scripted.id, kept, [0, 1, 0], [0, 1, 2], [10, 12, 9])
+    store.add_games(agent.id, scripted.id, other, [0], [0], [10])
+    assert Pool.read(pool, game.GameConfig()).stores["store-1v1.sqlite"]["eligible"] == 0
+    map_path = converted(run, tmp_path)
+    file_hash.cache_clear()
+    new, today = store.add_agent(agent), store.add_conditions(game.GameConfig(), (1, 1))
+    store.add_games(new, scripted.id, today, [0], [1], [8])
+    store.connection.close()
+
+    backup = tmp_path / "backup-ratings"
+    counts = lean_to_bnb.rewrite_ratings(pool, map_path, backup, apply=True)["store-1v1.sqlite"]
+    assert (counts["agents"], counts["conditions"], counts["games"]) == (1, 1, 4)
+    assert counts["unknown"] == [other] and counts["games_in_store"] == 5
+    read = Pool.read(pool, game.GameConfig())
+    assert read.stores["store-1v1.sqlite"] == dict(total=5, eligible=4, equal_self_play=0)
+    assert set(read.kinds) == {new, scripted.id} and list(read.agents) == [new]
+    connection = sqlite3.connect(pool / "store-1v1.sqlite")
+    rows = connection.execute("SELECT id, description FROM conditions WHERE id != ?", (other,))
+    assert [(name, json.loads(text)["game"].get("count_encoding")) for name, text in rows] == [
+        (today, None)
+    ]
+    again = lean_to_bnb.rewrite_ratings(pool, map_path, backup, apply=True)["store-1v1.sqlite"]
+    assert again["agents"] == again["conditions"] == again["games"] == 0
 
 
 def test_an_agent_whose_id_its_description_does_not_give_is_left_alone(files, tmp_path):

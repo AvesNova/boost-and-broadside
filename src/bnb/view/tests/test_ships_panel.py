@@ -20,6 +20,8 @@ from bnb.view.match import SCRIPTED, MatchSettings
 from bnb.view.play import hit_testing, ships_panel
 from bnb.view.play.ships_panel import ShipsPanel, display_factor, row_help, unit_label
 
+from .shell import answered, opened
+
 KIND = card.TYPE_NAMES[0]
 FIELD, OTHER = card.CARD_FIELDS[0], card.CARD_FIELDS[1]  # the fields the hand-made inputs set
 
@@ -380,22 +382,9 @@ def test_the_hit_tests_readings_and_how_they_are_written():
 
 @pytest.fixture(scope="module")
 def shell(tmp_path_factory):
-    pytest.importorskip("moderngl")
-    from bnb.view.play import app
-
-    from .test_session import HEIGHT, WIDTH, Shell
-
-    try:
-        context = app.offscreen_context()
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"no EGL context: {error}")
-    options = app.Options(width=WIDTH, height=HEIGHT, ships_per_team=(1,), fields=0)
-    session = app.Session(options, context, WIDTH, HEIGHT)
-    session.ships_panel.store = Saved(tmp_path_factory.mktemp("designs"))
-    target = context.framebuffer(color_attachments=[context.texture((WIDTH, HEIGHT), 4)])
-    yield Shell(app, session, target, options, session.loop.settings, 2)
-    session.close()
-    context.release()
+    with opened(ships_per_team=(1,), fields=0) as shell:
+        shell.session.ships_panel.store = Saved(tmp_path_factory.mktemp("designs"))
+        yield shell
 
 
 def drawn_until(shell, reached, seconds: float = 180.0) -> None:
@@ -412,8 +401,6 @@ def drawn_until(shell, reached, seconds: float = 180.0) -> None:
 @pytest.mark.slow
 def test_the_session_draws_the_panel_starting_then_its_rows_and_restart_plays_the_card(shell):
     from bnb.game import tuning
-
-    from .test_session import answered
 
     session, panel = shell.session, shell.session.ships_panel
     before = shell.draw(2)

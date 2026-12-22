@@ -119,7 +119,7 @@ class Airframe:
         return momentum ** (1.0 / 3.0)
 
 
-# The P-51D's data (records:aircraft-references.md, p51d-inputs-sources.md): 4,427 kg and
+# The P-51D's data (records:aircraft-references.md, records:p51d-inputs-sources.md): 4,427 kg and
 # 1,630 hp at 67 in Hg (war emergency rating) as tested (AAF TSCEP5E-1908); wing area 21.67 m^2
 # (NACA ACR 4K02); AR 5.83; C_Lmax 1.6 (the AAF's power-on value for its turn calculation;
 # stall-derived values span 1.50-1.70); Oswald e 0.85 (author 2026-11-24; WWII fighters

@@ -10,7 +10,6 @@ import dataclasses
 
 import numpy as np
 import pytest
-import torch
 
 from bnb.view.maps import DEFAULT, Map, Maps
 from bnb.view.match import (
@@ -22,94 +21,16 @@ from bnb.view.match import (
 )
 from bnb.view.play import flight
 
-WIDTH, HEIGHT = 1280, 900
+from .shell import HEIGHT, WIDTH, answered, fresh_checkpoint, opened
 
 pytestmark = pytest.mark.slow
 
 
-@dataclasses.dataclass
-class Shell:
-    """The file's session, its render target, the options and the match it started with."""
-
-    app: object
-    session: object
-    target: object
-    options: object
-    first: MatchSettings
-    first_ships: int
-
-    def draw(self, frames: int = 1) -> np.ndarray:
-        """Advance and draw `frames` frames; the last one's pixels."""
-        for _ in range(frames):
-            self.session.update(self.app.FRAME_SECONDS)
-            self.session.draw(self.target)
-        return self.app.read_pixels(self.target)
-
-    def click(self, control: str | None, across: float = 0.5) -> None:
-        """Press and release the left button on a control of the last frame, by name, at
-        `across` of its width from its left edge (None: in the middle of the screen, on the
-        battlefield)."""
-        from imgui_bundle import imgui
-
-        io = imgui.get_io()
-        if control is None:
-            io.add_mouse_pos_event(0.5 * WIDTH, 0.5 * HEIGHT)
-        else:
-            rect = self.session.interface.controls.rect(control)
-            io.add_mouse_pos_event(rect.x + across * rect.width, rect.y + 0.5 * rect.height)
-        self.draw()
-        io.add_mouse_button_event(0, True)
-        self.draw()
-        io.add_mouse_button_event(0, False)
-        self.draw(2)
-
-    def controls(self, prefix: str) -> set[str]:
-        """The names under `prefix/` of the controls the last frame drew."""
-        return {
-            name.removeprefix(prefix + "/").split("/")[0]
-            for name in self.session.interface.controls.current
-            if name.startswith(prefix + "/")
-        }
-
-
 @pytest.fixture(scope="module")
 def shell(tmp_path_factory):
-    pytest.importorskip("moderngl")
-    from bnb.view.play import app
-
-    try:
-        context = app.offscreen_context()
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"no EGL context: {error}")
     directory = tmp_path_factory.mktemp("maps")
-    options = app.Options(width=WIDTH, height=HEIGHT)
-    session = app.Session(
-        options, context, WIDTH, HEIGHT, maps=Maps(directory / "user", directory / "project")
-    )
-    target = context.framebuffer(color_attachments=[context.texture((WIDTH, HEIGHT), 4)])
-    ships = len(session.frame.ships.x)
-    yield Shell(app, session, target, options, session.loop.settings, ships)
-    session.close()
-    context.release()
-
-
-def answered(loop, last: int = 0) -> None:
-    """Wait until the game process has answered every branch and sent tick `last`."""
-    while loop.awaiting or (loop.replay.last < last and not loop.finished):
-        loop.receive(block=True)
-
-
-def fresh_checkpoint(directory, name: str = "net", **extra) -> str:
-    """The `net:` spec of a fresh untrained network's checkpoint `name` in `directory`,
-    holding `extra` beside what every checkpoint holds (a run's plan)."""
-    from bnb import model
-    from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
-
-    torch.manual_seed(0)
-    policy = model.Policy(model.ModelConfig())
-    path = directory / f"{name}.pt"
-    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig(), **extra)
-    return f"net:{path}:ema"
+    with opened(maps=Maps(directory / "user", directory / "project")) as shell:
+        yield shell
 
 
 def other_than(settings: MatchSettings) -> MatchSettings:
@@ -118,8 +39,9 @@ def other_than(settings: MatchSettings) -> MatchSettings:
 
 
 def test_a_session_starts_the_default_options_match_and_draws_a_frame(shell):
-    assert shell.first == DEFAULT.match(seed=shell.options.seed) == shell.options.settings()
-    assert shell.first_ships == sum(DEFAULT.ships_per_team)
+    settings, ships = shell.first
+    assert settings == DEFAULT.match(seed=shell.options.seed) == shell.options.settings()
+    assert ships == sum(DEFAULT.ships_per_team)
     pixels = shell.draw()
     assert pixels.shape == (HEIGHT, WIDTH, 3)
     assert len(np.unique(pixels.reshape(-1, 3), axis=0)) > 50  # drawn, not one colour

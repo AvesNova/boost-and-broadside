@@ -85,12 +85,6 @@ def speed_axis(lowest: dict[str, float], factor: float = TIME_FACTOR) -> np.ndar
     return np.linspace(min(lowest.values()), SPEED_TOP * factor / TIME_FACTOR, SPEED_POINTS)
 
 
-def lowest_speeds() -> dict[str, float]:
-    """Per line (bnb.tool.flown.CONDITIONS), the lowest speed the game flies it (game m/s), for
-    the card's type 0. Flies about a thousand ticks: cache it."""
-    return flown.achievable_speeds()
-
-
 def key_points(lowest: dict[str, float], fraction=None) -> dict:
     """The quasi-steady corner (Snap's line's peak, tuning.level_lines), best sustained
     and tightest sustained points (any stick: tuning.envelope; from the lowest full-stick speed
@@ -156,10 +150,10 @@ def draw_panel(
     bnb.game.tuning.flying): Ps shading where some stick level is flown, the envelope, the
     stick levels (Sustain the Ps = 0 curve), dive and climb, the corner, best sustained and
     tightest sustained points, and the flown points (game units, as flown.critical_points
-    returns them) if given. `lowest`: game m/s per line (lowest_speeds). real: divide speeds,
-    rates and Ps by `factor` (1x real time); system (bnb.tool.units: game, real_metric,
-    real_imperial) overrides it and sets every axis, label and guide in that system's units.
-    top (deg/s) and limit (the Ps colour range) default to the panel's own; returns both."""
+    returns them) if given. `lowest`: game m/s per line (flown.achievable_speeds). real: divide
+    speeds, rates and Ps by `factor` (1x real time); system (bnb.tool.units: game, real_metric,
+    real_imperial) overrides it and sets every axis, label and guide in that system's units. top
+    (deg/s) and limit (the Ps colour range) default to the panel's own; returns both."""
     system = _system(real, system)
     sv, sr, sl, sc = (
         units.factor(kind, system, factor) for kind in ("speed", "angular_rate", "length", "climb")

@@ -175,7 +175,7 @@ The learner: rollouts, a BC stage, RL against a league, weight averages, checkpo
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
   advantages summed over levels and divided by their standard deviation, mean kept.
-- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.02 (0.1 before 2026-11-30), hit 0.05, entropy
+- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29; 0.25 from 2026-11-28, records:literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.02 (0.1 before 2026-11-30), hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the incoming-hit and damage heads
   (PROVISIONAL, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL, as hit) 0.05. The pair, field-edge and map-edge terms are gone
   (author 2026-11-29; below).

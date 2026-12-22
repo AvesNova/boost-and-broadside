@@ -148,7 +148,7 @@ for each stick level, power, 17 store nodes (the store matters only in its edge 
 sink-room nodes, 9 top-room nodes, `core.store_room`) and 400 speeds (half Sustain's step,
 from a quarter of stall speed). `core.steady_lookup` reads it bilinearly by the ship's type
 (`State.type`); the table rides on `Constants.per_type` (by type, not dealt to slots). Its
-error against the direct functions and the path check: progress.md (round 3, step 1).
+error against the direct functions and the path check: records:sections/scripted-lookahead/progress.md (round 3, step 1).
 
 ## Open
 

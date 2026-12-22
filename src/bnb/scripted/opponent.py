@@ -1108,12 +1108,10 @@ def _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read):
     return aligned * (worthwhile & clear).float()
 
 
-def _mate_clear(state, distance: Tensor, read) -> Tensor:
-    """(E, N, ENEMIES) the soft share of the line of fire clear of team-mates: the product over
-    the living team-mates ahead along my nose and nearer than each enemy of sigmoid(log(|his
-    offset from the line| / clearance) / `fire_gate_scale`), the clearance `ally_clearance` hit
-    radii (one half at the clearance; a mate on the line blocks fully)."""
-    c = state.constants
+def _mates_along(state, read) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """The other ships against each one's line of fire, (E, N, other): whether it is a living
+    team-mate ahead along the nose, its distance along the nose, its offset from the line, and
+    the clearance a mate needs, `ally_clearance` hit radii."""
     slots = state.x.shape[1]
     index = slot_indices(slots, state.x.device).ship
     alive = state.exists & state.alive
@@ -1126,11 +1124,19 @@ def _mate_clear(state, distance: Tensor, read) -> Tensor:
     offset_y = state.y[:, None, :] - state.y[:, :, None]
     along = offset_x * state.heading_cos[..., None] + offset_y * state.heading_sin[..., None]
     across = offset_x * state.heading_sin[..., None] - offset_y * state.heading_cos[..., None]
-    clearance = read("ally_clearance", 1) * _lay(c["hit_radius"], 1)
+    clearance = read("ally_clearance", 1) * _lay(state.constants["hit_radius"], 1)
+    return mate & (along > 0.0), along, across.abs(), clearance
+
+
+def _mate_clear(state, distance: Tensor, read) -> Tensor:
+    """(E, N, ENEMIES) the soft share of the line of fire clear of team-mates: the product over
+    the living team-mates ahead along my nose and nearer than each enemy of sigmoid(log(|his
+    offset from the line| / clearance) / `fire_gate_scale`), the clearance `ally_clearance` hit
+    radii (one half at the clearance; a mate on the line blocks fully)."""
+    ahead, along, across, clearance = _mates_along(state, read)
     clear = torch.sigmoid(
-        torch.log(across.abs().clamp_min(TINY) / clearance) / read("fire_gate_scale", 1)
+        torch.log(across.clamp_min(TINY) / clearance) / read("fire_gate_scale", 1)
     )
-    ahead = mate & (along > 0.0)  # (E, N, other)
     nearer = along[:, :, None, :] < distance[..., None]  # (E, N, ENEMIES, other)
     blocking = ahead[:, :, None, :] & nearer
     return torch.where(blocking, clear[:, :, None, :], 1.0).prod(-1)
@@ -1139,21 +1145,8 @@ def _mate_clear(state, distance: Tensor, read) -> Tensor:
 def _mate_in_line(state, distance: Tensor, read) -> Tensor:
     """(E, N, ENEMIES) bool: a living team-mate ahead along my nose, nearer than each enemy and
     within the clearance of the line of fire."""
-    c = state.constants
-    slots = state.x.shape[1]
-    index = slot_indices(slots, state.x.device).ship
-    alive = state.exists & state.alive
-    mate = (
-        (state.team[:, :, None] == state.team[:, None, :])
-        & alive[:, None, :]
-        & (index[:, None] != index[None, :])
-    )
-    offset_x = state.x[:, None, :] - state.x[:, :, None]
-    offset_y = state.y[:, None, :] - state.y[:, :, None]
-    along = offset_x * state.heading_cos[..., None] + offset_y * state.heading_sin[..., None]
-    across = offset_x * state.heading_sin[..., None] - offset_y * state.heading_cos[..., None]
-    clearance = read("ally_clearance", 1) * _lay(c["hit_radius"], 1)
-    near_line = mate & (along > 0.0) & (across.abs() < clearance)  # (E, N, other)
+    ahead, along, across, clearance = _mates_along(state, read)
+    near_line = ahead & (across < clearance)  # (E, N, other)
     nearer = along[:, :, None, :] < distance[..., None]  # (E, N, ENEMIES, other)
     return (near_line[:, :, None, :] & nearer).any(-1)
 

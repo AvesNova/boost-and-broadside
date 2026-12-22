@@ -19,15 +19,20 @@ file at a value that today's code cannot play is not converted). A file whose ga
 field of today's cannot be resumed by today's code: it is written without the state and the carry,
 and a line says so. Files with tensors only (the league's snapshots) are left alone. --map gets a
 line per file: the old file hash, the new one, the path. A stopped run is run again: files already
-converted are left alone.
+converted are left alone. The backup is a full second copy: check that there is room, and keep it
+outside the directories that `bnb.tool.hf_backup` uploads. Without --apply every file is read and
+brought to today's settings all the same, so a file that --apply would refuse is named.
 
 ratings: a network's id in a rating store is made from its checkpoint file's hash, which the
 first command changes, so without this step every game a converted checkpoint played would
 belong to an agent nobody can name. With the map, each store (`*.sqlite`) of the directory gets
 the ids the new files have, in its agents and its games, and so do the arm tests' reports
-(`*/report.json`). No game is added, changed or dropped. The old and new ids are written to
-MAP.tsv.ids before the first store changes, so a stopped run is run again too. Stop the queue
-first.
+(`*/report.json`). A store also records the whole game config its games were played under, and
+only games under today's exact config count: a record of GAME_VERSION that names a setting that is
+gone, at the value today's code plays, loses the setting, and it and its games get the id that
+leaves. An id that a store holds already (games played after the first command) becomes one with
+the old one. No game is added or dropped. The old and new ids are written to MAP.tsv.ids before
+the first store changes, so a stopped run is run again too. Stop the queue first.
 
 Do both together, checkpoints first, on the tree that has the new name; then regenerate the
 leaderboards (`python -m bnb.eval leaderboard`), which print ids.
@@ -42,12 +47,14 @@ import shutil
 import sqlite3
 import sys
 import types
+from collections import Counter
 from pathlib import Path
 
 import torch
 from torch import Tensor
 
 from bnb.eval.store import file_hash, short_hash
+from bnb.eval.versions import GAME_VERSION
 from bnb.game import GameConfig
 from bnb.learn import LearnConfig
 from bnb.learn.weights import load_checkpoint, packed, write_checkpoint
@@ -224,6 +231,8 @@ def convert(paths, map_path: Path, backup: Path | None = None, apply: bool = Fal
             names = classes(path)
             if names and apply:
                 convert_file(path, map_path, backup)
+            elif names:
+                packed(modern(read_old(path), path))  # fails where --apply would
         except Exception as error:  # whatever is wrong with one file, the others go on
             print(f"NOT converted: {path}: {type(error).__name__}: {error}")
             result["failed"].append(path)
@@ -273,43 +282,76 @@ def renamed_agents(connection: sqlite3.Connection, hashes: dict[str, str]):
     return agents, unknown
 
 
+def renamed_conditions(connection: sqlite3.Connection):
+    """({old id: (new id, new description)} of the store's match conditions that name a setting
+    that is gone, at the value today's code plays; the ids of those that today's code cannot play
+    or whose id is not what their description gives, which are left alone)."""
+    conditions, unknown = {}, []
+    for identity, text in connection.execute(
+        "SELECT id, description FROM conditions WHERE version = ?", (str(GAME_VERSION),)
+    ):
+        description = json.loads(text)
+        if not description["game"].keys() & REMOVED["game"].keys():
+            continue
+        try:
+            game = kept_settings("game", description["game"])
+        except ValueError:
+            game = None
+        if game is None or short_hash(description, GAME_VERSION) != identity:
+            unknown.append(identity)
+            continue
+        description["game"] = game
+        conditions[identity] = (short_hash(description, GAME_VERSION), description)
+    return conditions, unknown
+
+
+def rename(connection: sqlite3.Connection, table: str, columns, rows: dict) -> None:
+    """Gives the rows of `table` their new ids and descriptions, {old id: (new id, new
+    description)}, and the games that name them in `columns` the new ids. A row that has the new
+    id already is the same agent or the same conditions: the renamed one takes its place."""
+    for old, (new, description) in rows.items():
+        connection.execute(f"DELETE FROM {table} WHERE id = ?", (new,))
+        connection.execute(
+            f"UPDATE {table} SET id = ?, description = ? WHERE id = ?",
+            (new, json.dumps(description), old),
+        )
+        for column in columns:
+            connection.execute(f"UPDATE games SET {column} = ? WHERE {column} = ?", (new, old))
+
+
 def rewrite_store(path: Path, hashes: dict[str, str], apply: bool = False) -> dict:
-    """One store's counts: agents and games that get new ids, agents left alone (`unknown`)
-    and games in all. {old id: new id} is under "ids"."""
+    """One store's counts: agents, match conditions and games that get new ids, the ids of agents
+    and conditions left alone (`unknown`) and games in all. The agents' {old id: new id} is under
+    "ids"."""
     connection = sqlite3.connect(f"file:{path}" + ("" if apply else "?mode=ro"), uri=True)
     try:
         agents, unknown = renamed_agents(connection, hashes)
-
-        def games() -> int:
-            return connection.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-
-        def naming(ids) -> int:
-            marks = ",".join("?" * len(ids))
-            return connection.execute(
-                f"SELECT COUNT(*) FROM games WHERE agent_a IN ({marks}) OR agent_b IN ({marks})",
-                [*ids, *ids],
-            ).fetchone()[0]
-
-        before, touched = games(), naming(agents)
+        conditions, others = renamed_conditions(connection)
+        ids = {old: new for old, (new, _) in agents.items()}
+        renamed = ids | {old: new for old, (new, _) in conditions.items()}
+        select = "SELECT agent_a, agent_b, conditions, SUM(games) FROM counts GROUP BY 1, 2, 3"
+        pairings = connection.execute(select).fetchall()
+        expected, touched = Counter(), 0
+        for *names, games in pairings:
+            new = tuple(renamed.get(name, name) for name in names)
+            expected[new] += games
+            touched += games if new != tuple(names) else 0
         if apply:
             with connection:  # one transaction: an exception below leaves the store as it was
-                for old, (new, description) in agents.items():
-                    if connection.execute("SELECT 1 FROM agents WHERE id = ?", (new,)).fetchone():
-                        raise RuntimeError(f"{path}: {new} is in the store already")
-                    connection.execute(
-                        "UPDATE agents SET id = ?, description = ? WHERE id = ?",
-                        (new, json.dumps(description), old),
-                    )
-                    for seat in ("agent_a", "agent_b"):
-                        connection.execute(
-                            f"UPDATE games SET {seat} = ? WHERE {seat} = ?", (new, old)
-                        )
-                if games() != before or naming([new for new, _ in agents.values()]) != touched:
-                    raise RuntimeError(f"{path}: the games' counts changed")
+                rename(connection, "agents", ("agent_a", "agent_b"), agents)
+                rename(connection, "conditions", ("conditions",), conditions)
+                if {(a, b, c): games for a, b, c, games in connection.execute(select)} != expected:
+                    raise RuntimeError(f"{path}: a game does not name what it should")
     finally:
         connection.close()
-    ids = {old: new for old, (new, _) in agents.items()}
-    return dict(agents=len(agents), games=touched, unknown=unknown, games_in_store=before, ids=ids)
+    return dict(
+        agents=len(agents),
+        conditions=len(conditions),
+        games=touched,
+        unknown=unknown + others,
+        games_in_store=expected.total(),
+        ids=ids,
+    )
 
 
 def rewrite_ratings(
@@ -330,13 +372,13 @@ def rewrite_ratings(
     if apply:
         write_whole(ids_path, json.dumps(ids, indent=1))
     for store, counts in found.items():
-        if apply and counts["agents"]:
+        if apply and counts["agents"] + counts["conditions"]:
             back_up_store(store, backup)
             rewrite_store(store, hashes, apply=True)
         print(
-            f"{store.name}: {counts['agents']} agents and {counts['games']} of "
-            f"{counts['games_in_store']} games"
-            + (f"; left alone, unrecognised: {counts['unknown']}" if counts["unknown"] else "")
+            f"{store.name}: {counts['agents']} agents, {counts['conditions']} match conditions "
+            f"and {counts['games']} of {counts['games_in_store']} games"
+            + (f"; left alone: {counts['unknown']}" if counts["unknown"] else "")
         )
     for report in sorted(directory.glob("*/report.json")):
         text = renamed = report.read_text()

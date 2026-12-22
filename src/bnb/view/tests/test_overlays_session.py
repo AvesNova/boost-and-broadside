@@ -10,12 +10,13 @@ import dataclasses
 
 import numpy as np
 import pytest
-import torch
 
+from bnb.view.maps import Maps
 from bnb.view.match import SCRIPTED, MatchSettings
 from bnb.view.play import overlays
 
-WIDTH, HEIGHT = 1280, 900
+from .shell import HEIGHT, WIDTH, answered, fresh_checkpoint, opened
+
 TICKS = 150  # the ticks the tests wait for
 
 pytestmark = pytest.mark.slow
@@ -39,70 +40,16 @@ def same(first, second) -> bool:
     )
 
 
-def answered(loop, last: int = 0) -> None:
-    """Wait until the game process has answered every branch and sent tick `last`."""
-    while loop.awaiting or (loop.replay.last < last and not loop.finished):
-        loop.receive(block=True)
-
-
-@dataclasses.dataclass
-class Shell:
-    """The file's session, its render target and its app module."""
-
-    app: object
-    session: object
-    target: object
-
-    def draw(self, frames: int = 1) -> np.ndarray:
-        """Advance and draw `frames` frames; the last one's pixels."""
-        for _ in range(frames):
-            self.session.update(self.app.FRAME_SECONDS)
-            self.session.draw(self.target)
-        return self.app.read_pixels(self.target).copy()
-
-    def click(self, control: str) -> None:
-        """Press and release the left button on a control of the last frame, by name."""
-        from imgui_bundle import imgui
-
-        rect = self.session.interface.controls.rect(control)
-        io = imgui.get_io()
-        io.add_mouse_pos_event(rect.x + 0.5 * rect.width, rect.y + 0.5 * rect.height)
-        self.draw()
-        io.add_mouse_button_event(0, True)
-        self.draw()
-        io.add_mouse_button_event(0, False)
-        self.draw(2)
-
-
 @pytest.fixture(scope="module")
 def shell(tmp_path_factory):
     """A session on a fogged match, a fresh untrained network (team 0) against the scripted
     agent, with TICKS ticks received."""
-    pytest.importorskip("moderngl")
-    from bnb import model
-    from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
-    from bnb.view.maps import Maps
-    from bnb.view.play import app
-
-    try:
-        context = app.offscreen_context()
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"no EGL context: {error}")
     directory = tmp_path_factory.mktemp("overlays")
-    torch.manual_seed(0)
-    policy = model.Policy(model.ModelConfig())
-    path = directory / "net.pt"
-    save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
-    options = app.Options(width=WIDTH, height=HEIGHT, ships_per_team=(2, 2), seed=3)
-    options.agent0 = f"net:{path}:ema"
-    session = app.Session(
-        options, context, WIDTH, HEIGHT, maps=Maps(directory / "user", directory / "project")
-    )
-    target = context.framebuffer(color_attachments=[context.texture((WIDTH, HEIGHT), 4)])
-    answered(session.loop, TICKS)
-    yield Shell(app, session, target)
-    session.close()
-    context.release()
+    maps = Maps(directory / "user", directory / "project")
+    agent = fresh_checkpoint(directory)
+    with opened(maps=maps, ships_per_team=(2, 2), seed=3, agent0=agent) as shell:
+        answered(shell.session.loop, TICKS)
+        yield shell
 
 
 def test_a_network_sides_frames_arrive_from_the_game_process_with_their_predictions(shell):
@@ -223,10 +170,10 @@ def test_the_overlays_button_opens_a_popup_that_lists_exactly_the_offered_overla
     session.show_interface = True
     session.select(None)
     shell.draw(2)
-    assert shell_controls(shell) == set()  # closed: only the button itself
+    assert shell.controls("overlays") == set()  # closed: only the button itself
     shell.click("overlays")
     offered = session.offered_overlays()
-    assert shell_controls(shell) == set(offered) | {"side", "truth"}
+    assert shell.controls("overlays") == set(offered) | {"side", "truth"}
     sides = {
         name for name in session.interface.controls.current if name.startswith("overlays/side/")
     }
@@ -238,12 +185,3 @@ def test_the_overlays_button_opens_a_popup_that_lists_exactly_the_offered_overla
     shell.click("overlays/truth")
     assert session.overlays.truth
     session.overlays = overlays.OverlaySettings()
-
-
-def shell_controls(shell) -> set[str]:
-    """The names under `overlays/` of the controls the last frame drew."""
-    return {
-        name.removeprefix("overlays/").split("/")[0]
-        for name in shell.session.interface.controls.current
-        if name.startswith("overlays/")
-    }

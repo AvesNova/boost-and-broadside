@@ -16,9 +16,9 @@ from bnb.game import core
 from bnb.view import replays
 from bnb.view.match import Match, MatchSettings
 
+from .shell import HEIGHT, WIDTH, opened
 from .test_branching import same
 
-WIDTH, HEIGHT = 1280, 900
 SMALL = (640, 480)  # the offscreen runs' frames
 NETWORK = "net:RUN/checkpoints/rl.pt:ema"
 
@@ -76,51 +76,11 @@ def test_the_replay_flag_plays_a_file_offscreen_without_a_game_process(tmp_path,
         live.main(["--replay", str(tmp_path / "missing.npz"), *flags])
 
 
-@dataclasses.dataclass
-class Shell:
-    """The file's session, its render target and its context."""
-
-    app: object
-    session: object
-    target: object
-    context: object
-
-    def draw(self, frames: int = 1) -> np.ndarray:
-        """Advance and draw `frames` frames; the last one's pixels."""
-        for _ in range(frames):
-            self.session.update(self.app.FRAME_SECONDS)
-            self.session.draw(self.target)
-        return self.app.read_pixels(self.target)
-
-    def controls(self, prefix: str) -> set[str]:
-        """The names under `prefix/` of the controls the last frame drew."""
-        return {
-            name.removeprefix(prefix + "/").split("/")[0]
-            for name in self.session.interface.controls.current
-            if name.startswith(prefix + "/")
-        }
-
-    def shown(self, name: str) -> bool:
-        """Whether the last frame drew a control of this name."""
-        return name in self.session.interface.controls.current
-
-
 @pytest.fixture(scope="module")
 def shell(tmp_path_factory):
-    pytest.importorskip("moderngl")
-    from bnb.view.play import app
-
-    try:
-        context = app.offscreen_context()
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"no EGL context: {error}")
     kept = tmp_path_factory.mktemp("replays") / "kept"
-    options = app.Options(ships_per_team=(1,), fields=0, width=WIDTH, height=HEIGHT, replays=kept)
-    session = app.Session(options, context, WIDTH, HEIGHT)
-    target = context.framebuffer(color_attachments=[context.texture((WIDTH, HEIGHT), 4)])
-    yield Shell(app, session, target, context)
-    session.close()
-    context.release()
+    with opened(ships_per_team=(1,), fields=0, replays=kept) as shell:
+        yield shell
 
 
 @pytest.fixture(scope="module")
@@ -315,22 +275,6 @@ def test_recording_saves_on_quit_what_was_played_and_nothing_of_an_unwatched_mat
     shell.draw()  # the file's session draws on
 
 
-def click(shell, name: str, times: int = 1) -> None:
-    """Click the control of this name with the mouse, as the window's input would."""
-    from imgui_bundle import imgui
-
-    shell.draw()  # a popup that has just opened takes a frame to settle where it draws
-    rect = shell.session.interface.controls.rect(name)
-    io = imgui.get_io()
-    io.add_mouse_pos_event(rect.x + 0.5 * rect.width, rect.y + 0.5 * rect.height)
-    shell.draw()
-    for _ in range(times):
-        io.add_mouse_button_event(0, True)
-        shell.draw()
-        io.add_mouse_button_event(0, False)
-        shell.draw()
-
-
 def test_the_replays_page_opens_on_a_double_click_and_deletes_after_its_popup(
     shell, saved, tmp_path, monkeypatch
 ):
@@ -345,22 +289,22 @@ def test_the_replays_page_opens_on_a_double_click_and_deletes_after_its_popup(
     menu.show("replays")
     shell.draw(2)
     assert [item.path for item in menu.replays.entries] == [newer, older]
-    click(shell, "replays/1")  # one click chooses
+    shell.click("replays/1")  # one click chooses
     assert menu.replays.chosen == older.stem and session.loop is before and menu.is_open
-    click(shell, "replays/delete")
+    shell.click("replays/delete")
     assert {"confirm", "cancel"} <= shell.controls("replays/delete")
-    click(shell, "replays/delete/cancel")
+    shell.click("replays/delete/cancel")
     shell.draw()
     assert older.is_file() and not shell.controls("replays/delete")
-    click(shell, "replays/0", times=2)  # a double click opens
+    shell.click("replays/0", times=2)  # a double click opens
     loop = session.loop
     assert loop is not before and loop.replaying and not menu.is_open
     assert all_same(loop.frames, live)
     menu.show("replays")
     shell.draw(2)
-    click(shell, "replays/1")
-    click(shell, "replays/delete")
-    click(shell, "replays/delete/confirm")
+    shell.click("replays/1")
+    shell.click("replays/delete")
+    shell.click("replays/delete/confirm")
     assert not older.exists() and newer.is_file()
     assert [item.path for item in menu.replays.entries] == [newer]
     session.interface.close_menu()

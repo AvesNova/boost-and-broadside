@@ -14,6 +14,8 @@ from bnb.view.hit_range import HitRange, Pose
 from bnb.view.play import range_loop
 from bnb.view.play.range_loop import SHOOTER, TARGET, flights
 
+from .shell import opened
+
 NEAR, HERE = Pose(-150.0, 20.0, 0.0), Pose(0.0, 20.0, 0.0)
 
 
@@ -89,23 +91,17 @@ def test_the_process_starts_anew_for_another_design_and_says_why_one_fails():
     assert card.CARD is kept
 
 
+@pytest.fixture
+def shell():
+    with opened(ships_per_team=(1,), fields=0) as shell:
+        yield shell
+
+
 @pytest.mark.slow
-def test_the_range_is_dragged_beside_a_match_that_waits(monkeypatch):
-    pytest.importorskip("moderngl")
+def test_the_range_is_dragged_beside_a_match_that_waits(shell, monkeypatch):
     from imgui_bundle import imgui
 
-    from bnb.view.play import app
-
-    from .test_session import HEIGHT, WIDTH, Shell
-
-    try:
-        context = app.offscreen_context()
-    except Exception as error:  # noqa: BLE001
-        pytest.skip(f"no EGL context: {error}")
-    options = app.Options(width=WIDTH, height=HEIGHT, ships_per_team=(1,), fields=0)
-    session = app.Session(options, context, WIDTH, HEIGHT)
-    target = context.framebuffer(color_attachments=[context.texture((WIDTH, HEIGHT), 4)])
-    shell = Shell(app, session, target, options, session.loop.settings, 2)
+    app, session = shell.app, shell.session
     match, io = session.loop, imgui.get_io()
     session.select(app.Selection("ship", 1))
     session.camera.zoom(2.0, 100.0, 100.0)
@@ -159,5 +155,3 @@ def test_the_range_is_dragged_beside_a_match_that_waits(monkeypatch):
     assert session.selection == app.Selection("ship", 1) and not loop.process.is_alive()
     session.open_range(row, {"no such": 1.0}, 0.0, 200.0)
     assert session.loop is match and "no such" in session.notice
-    session.close()
-    context.release()

@@ -29,3 +29,5 @@ and record the new source hash.
 | inference | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |
 | game | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |
 | inference | 1 | d8759efa | no behaviour change: Comments only. |
+| inference | 1 | 3fef749e | no behaviour change: Two copies of the scripted ship's look at team-mates in its line of fire joined into one function; comments. The scripted tests and 45 short training runs give the same results bit for bit. |
+| game | 1 | 3fef749e | no behaviour change: Two copies of the scripted ship's look at team-mates in its line of fire joined into one function; comments. The scripted tests and 45 short training runs give the same results bit for bit. |
