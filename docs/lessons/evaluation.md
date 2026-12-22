@@ -83,8 +83,7 @@ to three seeds, most rows of the results page therefore read "not a winner (clos
 behaviour cloning, seed 0 beat seed 1 by 110 to 115 Elo in three configurations, so like
 seeds were compared. In the RL experiments of December the opposite held: the seed's share
 of the variance was at most 0.06, the swings were specific to each configuration, and
-pairing a run with its same-seed control added noise. The tools today still report paired
-differences, with the unpaired error beside them.
+pairing a run with its same-seed control added noise.
 *Source: model-audit.md, "Lessons to carry into the rewrite", 10; queue.md, "Log",
 2026-12-20 11:20.*
 

@@ -30,13 +30,10 @@ def a_record(name: str = "seven") -> dict:
 
 def test_the_default_directory_is_the_tool_presets_of_the_data_beside_the_repository():
     """Where the web tool has always kept them (it named the place by its full path on one
-    machine): `data/` is beside the checkout, as bnb.experiment.spec's GPU lock says too."""
-    from bnb.experiment import spec
-
+    machine): `data/` is beside the checkout."""
     root = Path(design.__file__).resolve().parents[3]
     assert (root / "pyproject.toml").is_file() and (root / "src" / "bnb" / "tool").is_dir()
     assert saved.DIRECTORY == root.parent / "data" / "tool-presets" == Saved().directory
-    assert saved.DIRECTORY.parent == spec.default_lock().parent
 
 
 def test_documents_are_saved_listed_found_and_deleted_by_name(tmp_path):

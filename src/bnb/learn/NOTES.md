@@ -126,7 +126,12 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
 - **Seeds:** the explicit generator takes `--seed` + 1,000,003, torch's default generators
   (initial weights, the compiled rollout's draws) `--seed`, the deal generator (`start`'s and
   each segment's deals, compiled or not: `collect(..., deals=)`) `--seed` + 2,000,003, so runs
-  of one seed that differ in a setting get the same deals (src/bnb/experiment/NOTES.md).
+  of one seed that differ in a setting get the same deals: the same starting games, and each
+  segment the same pool of deals in the same order, while the environment count, segment
+  length, team-size range, persona spread and the game's deal settings match. Which
+  environment a deal lands in follows the games' lengths, so it differs once the policies do.
+  Runs from one BC start from the same weights. Sampled actions are not matched in any useful
+  sense: the games diverge from the first different action.
 - **BC stage** (`update(..., cloning=True)`): the student plays its own games (half self-play,
   half against the scripted agent). Loss: cross-entropy of the 42-way policy against the scripted
   teacher's full distribution (its joint over the 42 actions, flight x fire, `bnb.scripted.Choice`) at 1.0, plus the
@@ -1050,7 +1055,7 @@ simpler ones) and in how its errors reach the advantage.
   split them, and zero would drop the outcome from a dying ship's last target, so the fill
   over-counts the team-mates' own future damage and kills instead.
 - The BC stage trains the critic too, so the switch changes BC: a run code class "both", and
-  an arm needs its own BC (`bnb.experiment.spec.CRITIC_LEVEL_FIELDS`). A per-level BC
+  an arm needs its own BC. A per-level BC
   checkpoint cannot start a single-critic RL stage (the head's shape differs; `bnb.train`
   refuses it). The policy head and every other output are unchanged, so rating and the league
   load such a checkpoint as any other.

@@ -146,4 +146,4 @@ That is everything a resume needs to continue the run as if it had not stopped.
 A run draws from separate generators (`src/bnb/train.py`). The deals have their own, so runs of
 one seed that differ in a setting start the same games and are dealt the same pool of
 deals each segment, as long as the sizes that shape a deal match.
-[Experiments and run codes](experiments-and-run-codes.md) relies on this.
+[Run codes](run-codes.md) relies on this.

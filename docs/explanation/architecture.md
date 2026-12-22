@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/contract.py, src/bnb/game/__init__.py, src/bnb/model/agent.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # Architecture
@@ -21,7 +21,7 @@ passes between them. The shared types are in `src/bnb/contract.py`; start there.
 | `bnb.learn`, `bnb.train` | the learner (rollout, rewards, returns, the update, the league) and the trainer's command |
 | `bnb.exploit` | training a fresh learner against one frozen target |
 | `bnb.eval` | evaluation: the runner, the store of games, the ratings |
-| `bnb.experiment`, `bnb.runcodes` | experiments of arms and seeds, and the codes that name a run |
+| `bnb.runcodes` | the codes that name a run |
 | `bnb.sandbox`, `bnb.tool` | the flight sandbox on the real game step, and the local web tool that flies it and charts ship tuning |
 | `bnb.view` | the viewer: the live window and the videos |
 | `bnb.wandb_log`, `bnb.wandb_views` | logging a training run to W&B |

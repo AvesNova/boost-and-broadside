@@ -119,7 +119,7 @@ two never replay each other's draws (correctness-review-2026-11-28 finding 8). T
 and NextEpisodes) have a generator of their own, seeded `--seed` + DEAL_SEED_OFFSET: whatever
 the policy does, a seed deals the same starting games and, each segment, the same pool of
 deals taken in the same order (the k-th game to start takes deal k), so runs of one seed that
-differ in a setting see the same stream of deals (bnb.experiment) while the environment
+differ in a setting see the same stream of deals while the environment
 count, the segment's length and the team-size range match.
 
 `--settings FILE` (a fresh run): a JSON object {"learn": {...}, "game": {...}, "model": {...}}

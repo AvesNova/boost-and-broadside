@@ -116,7 +116,7 @@ nav:
       - Learning: explanation/learning.md
       - The league: explanation/league.md
       - Evaluation: explanation/evaluation.md
-      - Experiments and run codes: explanation/experiments-and-run-codes.md
+      - Run codes: explanation/run-codes.md
       - The viewer: explanation/viewer.md
   - Reference:
       - reference/index.md
@@ -127,7 +127,6 @@ nav:
       - learn: reference/learn.md
       - train: reference/train.md
       - eval: reference/eval.md
-      - experiment: reference/experiment.md
       - exploit: reference/exploit.md
       - runcodes: reference/runcodes.md
       - sandbox: reference/sandbox.md

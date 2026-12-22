@@ -550,12 +550,6 @@ def leaderboard_flags() -> str:
     return _subcommand_tables(_parser("eval.leaderboard"))
 
 
-def experiment_flags() -> str:
-    """The experiment runner's arguments and flags (the parser experiment.__main__.main
-    builds)."""
-    return _parser_table(_parser("experiment.__main__"))
-
-
 def runcodes_flags() -> str:
     """The run-code commands and their arguments (the subparsers of
     runcodes.__main__.build_parser)."""
@@ -895,7 +889,6 @@ BLOCKS: dict[str, Callable[..., str]] = {
     "eval-flags": eval_flags,
     "rate-flags": rate_flags,
     "leaderboard-flags": leaderboard_flags,
-    "experiment-flags": experiment_flags,
     "runcodes-flags": runcodes_flags,
     "video-flags": video_flags,
     "overlay-names": overlay_names,

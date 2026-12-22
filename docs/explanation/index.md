@@ -20,5 +20,5 @@ for what was tried and dropped, see [Lessons learned](../lessons/index.md).
 | [Learning](learning.md) | behaviour cloning, then PPO: the rollout, rewards, returns, the loss, checkpoints |
 | [The league](league.md) | the opponents of reinforcement learning, how they are sampled and how they are held |
 | [Evaluation](evaluation.md) | the store of games, the versions that tie games together, the runner, the rating model and the planner |
-| [Experiments and run codes](experiments-and-run-codes.md) | how a run is named by its settings, and how a matrix of arms and seeds is run and analysed |
+| [Run codes](run-codes.md) | how a run is named by its settings |
 | [The viewer](viewer.md) | the match and its frames, the game process, branching, replays, overlays, tuning |
