@@ -57,8 +57,9 @@ def operations(graph_module) -> int:
     )
 
 
-def counting_backend(name: str):
-    """Inductor (as torch.compile's default backend) with each graph's sizes recorded."""
+def counting_backend(name: str, settings: dict):
+    """Inductor (as torch.compile's default backend) under its config `settings`, with each
+    graph's sizes recorded."""
 
     def backend(graph_module, example_inputs):
         record = {"function": name, "operations": operations(graph_module), "aot": []}
@@ -70,7 +71,9 @@ def counting_backend(name: str):
             return compile_fx_inner(graph, inputs, **keywords)
 
         began = time.perf_counter()
-        compiled = compile_fx(graph_module, example_inputs, inner_compile=inner)
+        compiled = compile_fx(
+            graph_module, example_inputs, inner_compile=inner, config_patches=settings
+        )
         record["backend_s"] = time.perf_counter() - began
         GRAPHS.append(record)
         return compiled
@@ -85,8 +88,12 @@ def instrument() -> None:
     def compile_counted(model=None, **keywords):
         if model is None:
             return lambda function: compile_counted(function, **keywords)
-        keywords["backend"] = counting_backend(getattr(model, "__name__", type(model).__name__))
-        return original(model, **keywords)
+        # torch.compile hands `mode` and `options` on to a backend of one's own as they are; its
+        # default backend turns them into inductor's config, so the counting one takes that.
+        mode, options = keywords.pop("mode", None), keywords.pop("options", None)
+        inductor = torch._TorchCompileInductorWrapper(mode, options, keywords.get("dynamic"))
+        name = getattr(model, "__name__", type(model).__name__)
+        return original(model, backend=counting_backend(name, inductor.config), **keywords)
 
     torch.compile = compile_counted
 
