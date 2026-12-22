@@ -1,6 +1,6 @@
 ---
 covers: [pyproject.toml, .python-version, README.md, src/bnb/view/video.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # Install

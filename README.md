@@ -32,6 +32,13 @@ Training, evaluation, experiments and the web tool: the commands are in
 [`src/bnb/README.md`](src/bnb/README.md). The viewer's flags are in
 [`src/bnb/view/NOTES.md`](src/bnb/view/NOTES.md).
 
+## White paper
+
+[The white paper (PDF)](docs/portfolio/whitepaper.pdf) is a seven-page summary of the first
+version's results (v1, November 2026): a policy trained only at 4 against 4, run unchanged at
+1 to 64 ships a side. The code here is a later version; `docs/portfolio/README.md` says where
+v1's is.
+
 ## Where things are written down
 
 - Each package's notes: `src/bnb/*/NOTES.md`, listed in `src/bnb/README.md`.

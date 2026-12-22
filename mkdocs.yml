@@ -6,10 +6,11 @@ edit_uri: ""
 copyright: MIT license
 
 docs_dir: docs
-# docs/rewrite/ (the old working docs) and the two working files beside it stay out of the
-# site. The hook is a build input, not a page.
+# docs/rewrite/ (the old working docs), the two working files beside it and docs/portfolio/ (the
+# white paper on an earlier version) stay out of the site. The hook is a build input, not a page.
 exclude_docs: |
   rewrite/
+  portfolio/
   hooks/
   questions.md
   provenance.md

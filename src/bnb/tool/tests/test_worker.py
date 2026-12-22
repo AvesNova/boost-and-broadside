@@ -64,7 +64,9 @@ def test_ready_carries_the_design_inputs_per_profile_the_profiles_and_the_units(
     assert ready["units"]["systems"] == units.descriptors()
 
 
-def test_a_moved_input_is_solved_to_the_row_the_solve_gives_in_this_process(solver):
+def test_a_moved_input_is_solved_to_the_row_the_solve_gives_in_this_process(solver, monkeypatch):
+    monkeypatch.setattr(design, "_SOLVED", {})  # other tests' solves would warm this one's start
+    monkeypatch.setattr(design, "_WARM", {})
     connection, ready = solver
     reference = {
         row["name"]: row["value"] for row in ready["presets"][KIND]["profiles"][SOLVED_PROFILE]

@@ -550,22 +550,32 @@ def test_a_cancelled_solve_stops_within_an_evaluation_and_keeps_the_warm_start(m
     documents = tuning.reference("p51d", "documents").design
     warm = design.solve("p51d", {"best_climb": 1.03 * documents["best_climb"]}, profile="documents")
     kept = dict(design._WARM)
-    cancel, outcome = threading.Event(), {}
+    cancel, outcome, evaluations = threading.Event(), {}, []
     top = documents["top_speed"]
+    performance = tuning.performance
+
+    def counted(row):
+        evaluations.append(time.monotonic())
+        return performance(row)
+
+    monkeypatch.setattr(tuning, "performance", counted)
 
     def work():
         try:
             design.solve("p51d", {"top_speed": 5.0 * top}, profile="documents", cancel=cancel)
         except tuning.SolveCancelled:
-            outcome["at"] = time.monotonic()
+            outcome["cancelled"] = True
 
     thread = threading.Thread(target=work)
     thread.start()
     time.sleep(0.6)
     asked = time.monotonic()
     cancel.set()
-    thread.join(5.0)
-    assert not thread.is_alive() and outcome["at"] - asked < 0.5
+    thread.join(30.0)
+    assert not thread.is_alive() and outcome == {"cancelled": True}
+    assert evaluations[0] < asked  # it was running
+    # At most the one whose check of `cancel` came just before it was set.
+    assert sum(at > asked for at in evaluations) <= 1
     assert design._WARM == kept and design._WARM[("p51d", "documents")] is warm
 
 

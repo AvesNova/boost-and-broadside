@@ -1,14 +1,15 @@
 ---
 covers: [docs/hooks/literal_brackets.py, toolbox/tests/docs/pages.py, toolbox/tests/docs/resolve.py, toolbox/tests/docs/staleness.py, toolbox/tests/docs/test_examples.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # Writing docs
 
 The docs are a MkDocs Material site built from `docs/`, with the reference generated from
 the code by mkdocstrings. `mkdocs.yml` keeps the old working files in `docs/` out of the
-site: `docs/rewrite/`, `docs/questions.md` and `docs/provenance.md`. These rules do not
-apply to them.
+site: `docs/rewrite/`, `docs/questions.md` and `docs/provenance.md`. It also leaves out
+`docs/portfolio/`, a dated white paper on an earlier version. These rules do not apply to
+any of them.
 
 ## The owner's rules for this site
 
@@ -163,7 +164,7 @@ against it:
 ```markdown
 ---
 covers: [src/bnb/game/core.py, src/bnb/game/card.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 ```
 
