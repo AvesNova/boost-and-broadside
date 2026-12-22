@@ -27,7 +27,8 @@ Where things are written down:
 Run from the repository root, each with `uv run --no-sync` in front and `PYTHONPATH=src`.
 
     pytest -m "not slow" -q                         # the fast tests: about a minute on 4 cores, CPU
-    pytest -m slow -q                               # training runs, full games, compiled code, the web tool
+    pytest -m "slow and not gpu" -q                 # training runs, full games, the web tool
+    pytest -m gpu -n 2 -q                           # compiled networks and GPU kernels, on a GPU
     pytest -n 0 PATH::TEST                          # one process (a debugger); the rules: src/bnb/conftest.py
     ruff format . && ruff check .                   # format and lint at the project line length (100); run often
     python -m bnb.train --smoke --device cpu       # BC then RL, a few tiny eager updates

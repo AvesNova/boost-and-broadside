@@ -18,10 +18,10 @@ from bnb.model.state_critic import STATE_COLUMNS, state_critic_record
 TICKS = 8
 
 
-def setting(envs: int = 4, **model_fields):
+def setting(envs: int = 4, device="cpu", **model_fields):
     """bnb.learn.tests.setting.small with the policy's state critic on (its last layer away
     from its near-zero start, so its values differ from tick to tick)."""
-    config, game_config, _, opponent, state, carry, generator = small(envs)
+    config, game_config, _, opponent, state, carry, generator = small(envs, device=device)
     torch.manual_seed(0)
     policy = model.Policy(
         model.ModelConfig.for_arena(game_config.arena_radius, state_critic=True, **model_fields)
@@ -29,6 +29,7 @@ def setting(envs: int = 4, **model_fields):
     with torch.no_grad():
         policy.state_critic.output.weight.normal_(std=0.3)
         policy.state_critic.output.bias.normal_(std=0.3)
+    policy.to(device)
     return config, game_config, policy, opponent, state, carry, generator
 
 
@@ -136,13 +137,14 @@ def test_a_rollout_of_another_critic_cannot_train_the_state_critic():
         update(config, policy, make_optimiser(config, policy), rollout)
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_compiled_collect_and_update_run_with_the_state_critic():
+def test_compiled_collect_and_update_run_with_the_state_critic(device):
     """The compiled path (bnb.learn.compiled) with the option on: the tick and the loss trace
     with the record, and the compiled collection stores it. Dynamic shapes: other tests
     compile the same functions at other sizes."""
     config, game_config, policy, opponent, state, carry, generator = setting(
-        envs=8, state_critic_trunk_features=True
+        envs=8, device=device, state_critic_trunk_features=True
     )
     config = dataclasses.replace(config, compile_shapes="dynamic", targets_every_epoch=True)
     for _ in range(2):  # the second rollout reuses the graphs

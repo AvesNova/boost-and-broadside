@@ -474,9 +474,10 @@ def test_packing_rejects_auto_size(monkeypatch, tmp_path):
         train.main()
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
 @pytest.mark.parametrize("layout", ["fixed_row", "row_per_size"])
-def test_compiled_packed_collect_and_update(layout):
+def test_compiled_packed_collect_and_update(layout, device):
     """The packed graphs trace and keep one static shape each: a second rollout and update
     reuse them (a static graph refuses to compile again)."""
     from bnb.learn import League, make_optimiser, update
@@ -486,10 +487,10 @@ def test_compiled_packed_collect_and_update(layout):
     config = mix_config(layout, league_capacity_factor=4.0)
     game_config = game.GameConfig(training_spawn=True)
     torch.manual_seed(0)
-    policy = model.Policy(model.ModelConfig())
-    league = League(config)
+    policy = model.Policy(model.ModelConfig()).to(device)
+    league = League(config, device)
     opponent = Opponent(scripted.ScriptedConfig(), league)
-    generator = torch.Generator().manual_seed(1)
+    generator = torch.Generator(device).manual_seed(1)
     games, carry = start(config, game_config, policy, opponent, 8, generator)
     for _ in range(2):
         rollout = collect(

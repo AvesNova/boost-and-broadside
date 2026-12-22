@@ -106,6 +106,7 @@ def _tick(tallies: Tallies):
     return tick
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
 def test_replayed_ticks_equal_ticks_run_one_call_at_a_time():
     device = torch.device("cuda")
@@ -143,6 +144,7 @@ def test_replayed_ticks_equal_ticks_run_one_call_at_a_time():
         torch.testing.assert_close(replay, eager)
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
 def test_segments_reuse_the_graphs_memory():
     device = torch.device("cuda")
@@ -174,6 +176,7 @@ def _tick_with_temporaries(roots):
     return (position + 1,), {"record": record * 2}
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
 def test_a_replays_outputs_survive_the_other_captures_replay():
     # The store reads a tick's records on its copy stream while the next tick (the other

@@ -32,19 +32,20 @@ def small(
     model_config=None,
     league: bool = False,
     seed: int = 0,
+    device="cpu",
     **overrides,
 ):
     """(config, game_config, policy, opponent, state, carry, generator): the real game (the
     default game with the training spawn unless `game_config`), the default model (unless
     `model_config`), the scripted
     agent, `envs` environments of 2v2 by default; a League (the scripted agent only) when
-    `league`. `overrides` replace LearnConfig fields."""
+    `league`; all on `device`. `overrides` replace LearnConfig fields."""
     torch.manual_seed(seed)
-    generator = torch.Generator().manual_seed(seed)
+    generator = torch.Generator(device).manual_seed(seed)
     config = dataclasses.replace(LearnConfig(), **{**SMALL, **overrides})
     game_config = game.GameConfig(training_spawn=True) if game_config is None else game_config
-    policy = model.Policy(model.ModelConfig() if model_config is None else model_config)
-    opponent = Opponent(scripted.ScriptedConfig(), League(config) if league else None)
+    policy = model.Policy(model.ModelConfig() if model_config is None else model_config).to(device)
+    opponent = Opponent(scripted.ScriptedConfig(), League(config, device) if league else None)
     state, carry = start(config, game_config, policy, opponent, envs, generator)
     return config, game_config, policy, opponent, state, carry, generator
 
@@ -86,9 +87,12 @@ def place(league: League, carry, members):
             if bool(league.scripted[int(member)])
             else loaded_slots(league, int(member))[0]
             for member in members
-        ]
+        ],
+        device=carry.slot.device,
     )
-    return dataclasses.replace(carry, member=torch.as_tensor(members), slot=slots)
+    return dataclasses.replace(
+        carry, member=torch.as_tensor(members, device=carry.member.device), slot=slots
+    )
 
 
 class StepRecorder:

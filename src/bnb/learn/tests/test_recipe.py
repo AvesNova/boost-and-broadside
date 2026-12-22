@@ -491,6 +491,7 @@ def test_the_optimiser_is_fused_adam_without_weight_decay():
     assert group["eps"] == config.adam_epsilon
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_the_optimiser_is_fused_on_cuda():
     policy = model.Policy(model.ModelConfig()).cuda()

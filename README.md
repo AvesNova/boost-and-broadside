@@ -21,7 +21,8 @@ From the repository root:
 ```bash
 export PYTHONPATH=src
 uv run --no-sync pytest -m "not slow" -q        # the fast tests (CPU)
-uv run --no-sync pytest -m slow -q              # training runs, full games, compiled code
+uv run --no-sync pytest -m "slow and not gpu" -q  # training runs, full games
+uv run --no-sync pytest -m gpu -n 2 -q         # compiled networks, on a GPU
 uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
 uv run --no-sync python -m bnb.view.live       # the live window on a match (needs OpenGL)
 uv run --no-sync python -m bnb.view.video --ships-per-team 4 --seeds 0 --out DIR

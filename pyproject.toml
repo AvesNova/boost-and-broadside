@@ -101,4 +101,5 @@ pythonpath = ["src", "."]  # this checkout's package, whatever is installed, and
 addopts = ["-n", "auto", "--dist", "loadfile"]
 markers = [
     "slow: trains, plays full games, compiles or vmaps a network, or takes more than a few seconds",
+    "gpu: compiles a network, or needs a GPU: run on a GPU machine (src/bnb/conftest.py)",
 ]

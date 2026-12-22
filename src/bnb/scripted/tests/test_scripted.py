@@ -618,6 +618,7 @@ def test_opponent_beats_chaser():
     assert wins > 2 * losses
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the kernel runs on CUDA")
 def test_the_pair_kernel_matches_its_plain_twin():
     """bnb.scripted.kernels.pair_scores against opponent.pair_tables + collapse: the same

@@ -80,6 +80,10 @@ SHIP_NAMES = ("ship", "pos", "heading", "key_mask", "own", "visible", "since_see
 FIELD_NAMES = ("field", "field_pos", "field_mask")
 
 
+def to_device(obs, device):
+    return SimpleNamespace(**{name: value.to(device) for name, value in vars(obs).items()})
+
+
 def index_obs(obs, index):
     return SimpleNamespace(**{name: value[index] for name, value in vars(obs).items()})
 
@@ -639,18 +643,20 @@ def test_linear_scan_equals_the_loop_and_the_doubling_scan():
     check_scan("cpu")
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the Triton kernels need a GPU")
 def test_the_scan_kernels_equal_the_loop():
     """The same on the GPU: the Triton forward and backward kernels."""
     check_scan("cuda")
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_the_scan_compiles_static_and_dynamic():
+def test_the_scan_compiles_static_and_dynamic(device):
     """The scan is one opaque operator in a compiled graph (static and dynamic), with the
     same states and gradients as eager."""
     generator = torch.Generator().manual_seed(1)
-    decay, update, initial = next(iter(scan_cases("cpu", generator)))
+    decay, update, initial = next(iter(scan_cases(device, generator)))
     decay, update = decay.expand(4, -1, -1, -1).clone(), update.expand(4, -1, -1, -1).clone()
     for dynamic in (False, True):
         torch._dynamo.reset()
@@ -916,14 +922,16 @@ def test_bf16_autocast_step_stays_close_to_float32(recurrence):
     assert (new_carry - half_carry).abs().max() < 0.05
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
 @pytest.mark.parametrize("recurrence", RECURRENCES)
-def test_compiled_step_matches_eager(recurrence):
+def test_compiled_step_matches_eager(recurrence, device):
     """Catches a forward that torch.compile cannot trace or traces differently (the scan is
     a custom operator)."""
     policy = make_policy(recurrence=recurrence)
     obs = make_obs((2,), 4, fields=3)
     carry = torch.randn(policy.initial_carry(2, 4, "cpu").shape)
+    policy, obs, carry = policy.to(device), to_device(obs, device), carry.to(device)
     compiled = torch.compile(policy.step)
     with torch.no_grad():
         eager_logits, _, eager_carry = policy.step(obs, carry)
@@ -1694,13 +1702,15 @@ def test_body_frame_bf16_step_stays_close_to_float32():
     assert (new_carry - half_carry).abs().max() < 0.05
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_body_frame_compiled_step_matches_eager():
+def test_body_frame_compiled_step_matches_eager(device):
     """Catches a pose torch.compile cannot trace or traces differently (the ring's gather
     with a per-token index)."""
     policy = make_policy(body_frame=True)
     obs = make_obs((2,), 4, fields=3)
     carry = torch.randn(policy.initial_carry(2, 4, "cpu").shape)
+    policy, obs, carry = policy.to(device), to_device(obs, device), carry.to(device)
     compiled = torch.compile(policy.step)
     with torch.no_grad():
         eager_logits, _, eager_carry = policy.step(obs, carry)
@@ -1711,8 +1721,8 @@ def test_body_frame_compiled_step_matches_eager():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("compiled", [False, True])
-def test_body_frame_runs_under_vmap_over_stacked_weights(compiled):
+@pytest.mark.parametrize("compiled", [False, pytest.param(True, marks=pytest.mark.gpu)])
+def test_body_frame_runs_under_vmap_over_stacked_weights(compiled, device):
     """Catches a pose that does not batch over networks: three networks' weights stacked and
     one vmapped step (as the league's, bnb.learn.rollout.league_networks: each network on
     its own rows, eagerly with the math attention kernel, or compiled) equal each network's
@@ -1726,17 +1736,17 @@ def test_body_frame_runs_under_vmap_over_stacked_weights(compiled):
         with torch.no_grad():
             for parameter in policy.parameters():
                 parameter.add_(torch.randn_like(parameter) * 0.05)
-        policies.append(policy)
+        policies.append(policy.to(device))
     template = Stepper(policies[0])
     weights = [split_weights(template, stepper_weights(policy)) for policy in policies]
     parameters, buffers = (
         {name: torch.stack([weight[part][name] for weight in weights]) for name in weights[0][part]}
         for part in (0, 1)
     )
-    obs = make_obs((3, 4), 6)
+    obs = to_device(make_obs((3, 4), 6), device)
     view = dict(vars(obs))
-    carry = torch.randn(3, *policies[0].initial_carry(4, 6, "cpu").shape)
-    offset = torch.randn(3, 4, 2) * 1000.0
+    carry = torch.randn(3, *policies[0].initial_carry(4, 6, "cpu").shape).to(device)
+    offset = torch.randn(3, 4, 2).to(device) * 1000.0
 
     def one(slot_parameters, slot_buffers, slot_view, slot_carry, slot_offset):
         return torch.func.functional_call(
@@ -1749,7 +1759,7 @@ def test_body_frame_runs_under_vmap_over_stacked_weights(compiled):
         return torch.func.vmap(one)(parameters, buffers, view, carry, offset)
 
     def half(parameters, buffers, view, carry, offset):
-        with torch.autocast("cpu", dtype=torch.bfloat16):
+        with torch.autocast(device.type, dtype=torch.bfloat16):
             return torch.func.vmap(one)(parameters, buffers, view, carry, offset)
 
     if compiled:

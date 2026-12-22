@@ -231,6 +231,7 @@ def test_every_stored_float16_field_is_within_range():
 
 
 @pytest.mark.slow
+@pytest.mark.gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available(), reason="pinned memory and the copy stream need a GPU"
 )

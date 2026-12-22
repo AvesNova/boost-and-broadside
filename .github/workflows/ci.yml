@@ -2,12 +2,14 @@
 #
 # lint:  ruff check and ruff format --check, at the versions in uv.lock.
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
-# slow:  pytest -m slow: training runs, full games, compiled code (an hour: a compile takes
-#        about 10 minutes on a CPU).
-# tool:  the tests of the web tool's server and of the solver process, alone and in one
+# slow:  pytest -m "slow and not gpu": training runs and full games. Not on a push: started by
+#        hand (Actions, CI, Run workflow, or `gh workflow run ci.yml --ref BRANCH`), before a
+#        review and before a merge into main. The tests that compile a network are marked gpu
+#        and run on a GPU machine, at the same times (docs/guides/tests.md).
+# tool:  the slow tests of the web tool's server and of the solver process, alone and in one
 #        process. A solve gives up after BNB_SOLVE_TIME_LIMIT seconds (4 by default, a
-#        laptop's pace) and several tests time one, so beside the compiles on a shared
-#        runner they fail on speed alone.
+#        laptop's pace) and several tests time one, so beside other work on a shared runner
+#        they fail on speed alone.
 #
 # render: the live window's full UI drawn without a GPU or a display (Mesa's software OpenGL
 #        through EGL), 30 frames; the last one is uploaded to look at.
@@ -18,8 +20,8 @@
 #        with the rest of the suite, without the history (the staleness check skips there).
 #
 # pytest runs in parallel by default (pyproject.toml's addopts, src/bnb/conftest.py); tests that
-# need a GPU skip. Each test job uploads a JUnit report and lists its slowest tests in the
-# run's summary.
+# need a GPU skip in the fast job. Each test job uploads a JUnit report and lists its slowest
+# tests in the run's summary.
 name: CI
 
 on:
@@ -29,7 +31,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}  # a push leaves a run by hand alone
   cancel-in-progress: true
 
 permissions:
@@ -78,16 +80,17 @@ jobs:
           path: reports/fast.xml
 
   slow:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest -m slow (the web tool's and the solver process's tests run in the tool job)
+      - name: pytest -m "slow and not gpu" (the web tool's and the solver process's tests run in the tool job)
         run: >
-          uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
+          uv run --no-sync pytest -m "slow and not gpu" -q --durations=40 --junitxml=reports/slow.xml
           --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py
           --ignore=src/bnb/tool/tests/test_worker.py
       - name: Slowest tests

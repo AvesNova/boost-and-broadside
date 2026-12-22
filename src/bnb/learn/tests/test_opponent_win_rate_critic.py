@@ -24,14 +24,14 @@ ENVS = 4
 SELF_PLAY = 2  # small's self_play_share 0.5 of ENVS
 
 
-def setting(on: bool = True, rate: float = 0.8):
+def setting(on: bool = True, rate: float = 0.8, device="cpu"):
     """bnb.learn.tests.setting.small with a league (the BC stage's: the scripted agent only,
     its tallies set to the win rate `rate`) and the policy's opponent-win-rate critic on (its
     encoder away from its zero start, so its term shows in the values) or off."""
     torch.manual_seed(0)
     model_config = model.ModelConfig(opponent_win_rate_critic=on)
     config, game_config, policy, opponent, state, carry, generator = small(
-        ENVS, league=True, model_config=model_config
+        ENVS, league=True, model_config=model_config, device=device
     )
     if on:
         with torch.no_grad():
@@ -242,12 +242,13 @@ def test_a_fresh_option_collects_what_the_plain_critic_does():
     torch.testing.assert_close(rollouts[0].value, rollouts[1].value, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_compiled_collect_and_update_run_with_the_option():
+def test_compiled_collect_and_update_run_with_the_option(device):
     """The compiled path (bnb.learn.compiled) with the option on: the tick and the loss trace
     with the rates, and the compiled collection stores them. Dynamic shapes: other tests
     compile the same functions at other sizes."""
-    config, game_config, policy, opponent, state, carry, generator = setting()
+    config, game_config, policy, opponent, state, carry, generator = setting(device=device)
     config = dataclasses.replace(config, compile_shapes="dynamic", targets_every_epoch=True)
     for _ in range(2):  # the second rollout reuses the graphs
         rate = float(opponent.league.win_rates()[SCRIPTED])
@@ -255,7 +256,7 @@ def test_compiled_collect_and_update_run_with_the_option():
             config, game_config, policy, opponent, state, carry, 6, generator, compiled=True
         )
         torch.testing.assert_close(
-            rollout.opponent_win_rate, expected_rates(rate).expand(6, -1).contiguous()
+            rollout.opponent_win_rate, expected_rates(rate).to(device).expand(6, -1).contiguous()
         )
         state, carry = rollout.state, rollout.carry
         metrics = update(

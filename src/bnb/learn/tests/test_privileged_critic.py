@@ -19,10 +19,10 @@ from bnb.model.value import decode_value
 TICKS = 8
 
 
-def setting(privileged: bool = True, envs: int = 4, **model_fields):
+def setting(privileged: bool = True, envs: int = 4, device="cpu", **model_fields):
     """bnb.learn.tests.setting.small with the policy's privileged critic on (its encoder's
     last layer away from its zero start, so its term shows in the values) or off."""
-    config, game_config, _, opponent, state, carry, generator = small(envs)
+    config, game_config, _, opponent, state, carry, generator = small(envs, device=device)
     torch.manual_seed(0)
     policy = model.Policy(
         model.ModelConfig.for_arena(
@@ -33,6 +33,7 @@ def setting(privileged: bool = True, envs: int = 4, **model_fields):
         with torch.no_grad():
             policy.privileged_encoder.output.weight.normal_(std=0.3)
             policy.privileged_encoder.output.bias.normal_(std=0.3)
+    policy.to(device)
     return config, game_config, policy, opponent, state, carry, generator
 
 
@@ -254,12 +255,13 @@ def test_a_fresh_privileged_critic_collects_what_the_fogged_one_does():
     assert rollouts[0].privileged is None and rollouts[1].privileged is not None
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_compiled_collect_and_update_run_with_the_privileged_critic():
+def test_compiled_collect_and_update_run_with_the_privileged_critic(device):
     """The compiled path (bnb.learn.compiled) with the option on: the tick and the loss trace
     with the record, and the compiled collection stores it. Dynamic shapes: other tests
     compile the same functions at other sizes."""
-    config, game_config, policy, opponent, state, carry, generator = setting(envs=8)
+    config, game_config, policy, opponent, state, carry, generator = setting(envs=8, device=device)
     config = dataclasses.replace(config, compile_shapes="dynamic", targets_every_epoch=True)
     for _ in range(2):  # the second rollout reuses the graphs
         rollout = collect(

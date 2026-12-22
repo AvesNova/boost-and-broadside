@@ -26,7 +26,7 @@ from bnb.model.state_critic import (
     lineup_scales,
     state_critic_record,
 )
-from bnb.model.tests.test_model import make_obs, make_policy
+from bnb.model.tests.test_model import make_obs, make_policy, to_device
 
 COLUMNS = len(STATE_COLUMNS)
 
@@ -446,17 +446,18 @@ def test_a_fresh_critic_learns_a_state_dependent_value_quickly_under_bf16():
     assert explained > 0.3
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_the_critic_compiles_fullgraph_with_static_shapes_under_bf16():
+def test_the_critic_compiles_fullgraph_with_static_shapes_under_bf16(device):
     """torch.compile(fullgraph=True, dynamic=False) of the critic's forward and backward under
     bf16 autocast (no graph break, so no host read) gives the eager values and gradients."""
-    critic = make_critic(trunk_width=16)
-    record = make_state_record((4, 3), 8)
-    obs = make_obs((4, 3), 8, fields=6)
-    trunk = torch.randn(4, 3, 8, 16)
+    critic = make_critic(trunk_width=16).to(device)
+    record = make_state_record((4, 3), 8).to(device)
+    obs = to_device(make_obs((4, 3), 8, fields=6), device)
+    trunk = torch.randn(4, 3, 8, 16).to(device)
 
     def loss(module):
-        with torch.autocast("cpu", dtype=torch.bfloat16):
+        with torch.autocast(device.type, dtype=torch.bfloat16):
             logits = module(record, obs.globals, obs.field, obs.field_pos, obs.field_mask, trunk)
         return logits.float().square().mean()
 

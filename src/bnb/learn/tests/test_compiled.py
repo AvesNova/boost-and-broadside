@@ -1,5 +1,5 @@
-"""The compiled training path (bnb.learn.compiled) on the CPU: it traces, and the compiled
-loss equals the eager one. Slow: every graph compiles."""
+"""The compiled training path (bnb.learn.compiled): it traces, and the compiled loss equals the
+eager one. Every graph compiles, so the file runs on a GPU machine (conftest's `gpu`)."""
 
 import copy
 import dataclasses
@@ -32,7 +32,7 @@ from bnb.learn.rollout import (
 )
 from bnb.learn.tests.setting import add_snapshots, place
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.gpu]
 
 # The model kinds the compiled path is checked with: the attention trunk (the default) and
 # the feed-forward baselines (bnb.model.feedforward).
@@ -44,12 +44,12 @@ MODEL_SETTINGS = pytest.mark.parametrize(
 
 
 @MODEL_SETTINGS
-def test_compiled_collect_and_update_run_with_the_real_packages(model_settings):
+def test_compiled_collect_and_update_run_with_the_real_packages(model_settings, device):
     # Each model kind is its own run: fresh static graphs (a run compiles once for its sizes).
     graphs.cache_clear()
     torch._dynamo.reset()
     torch.manual_seed(0)
-    generator = torch.Generator().manual_seed(0)
+    generator = torch.Generator(device).manual_seed(0)
     config = LearnConfig(
         team_size_minimum=2,
         team_size_maximum=2,
@@ -58,11 +58,11 @@ def test_compiled_collect_and_update_run_with_the_real_packages(model_settings):
         league_capacity_factor=18.0,  # C = L (S = 18 slots): members placed by hand below
     )
     game_config = game.GameConfig()
-    policy = model.Policy(model.ModelConfig(**model_settings))
-    league = League(config)
+    policy = model.Policy(model.ModelConfig(**model_settings)).to(device)
+    league = League(config, device)
     opponent = Opponent(scripted.ScriptedConfig(), league)
     state, carry = start(config, game_config, policy, opponent, 8, generator)
-    snapshot = model.Policy(model.ModelConfig(**model_settings))
+    snapshot = model.Policy(model.ModelConfig(**model_settings)).to(device)
     add_snapshots(league, [policy, snapshot], carry.member, carry.slot)
     # A persona and networks (the EMA, snapshots): the routing and the per-row scripted call.
     carry = place(league, carry, [EMA, FIRST_SNAPSHOT, league.first_persona, FIRST_SNAPSHOT])
@@ -96,16 +96,17 @@ def test_a_static_graph_refuses_to_compile_again():
         graph(torch.ones(4))
 
 
-def test_compiled_loss_matches_eager():
+def test_compiled_loss_matches_eager(device):
     from bnb.learn import RolloutStore
     from bnb.learn.compiled import graphs
     from bnb.learn.training import LOSS_NAMES, minibatch_loss, target_pass
 
     torch.manual_seed(0)
-    generator = torch.Generator().manual_seed(0)
-    config = LearnConfig(team_size_minimum=2, team_size_maximum=2)
+    generator = torch.Generator(device).manual_seed(0)
+    # float32 on a GPU too: the two losses are then equal to float32's rounding, not bf16's.
+    config = LearnConfig(team_size_minimum=2, team_size_maximum=2, bf16=False)
     game_config = game.GameConfig()
-    policy = model.Policy(model.ModelConfig())
+    policy = model.Policy(model.ModelConfig()).to(device)
     opponent = Opponent(scripted.ScriptedConfig())
     state, carry = start(config, game_config, policy, opponent, 4, generator)
     rollout = collect(config, game_config, policy, opponent, state, carry, 6, generator)
@@ -129,7 +130,7 @@ def test_compiled_loss_matches_eager():
         batch["next_valid"],
         batch["hit_label"],
         None,
-        torch.tensor([1.0, 0.003, 0.5]),
+        torch.tensor([1.0, 0.003, 0.5], device=device),
         store.counts().index_select(0, views).sum(0),
     )
     twin = copy.deepcopy(policy)
@@ -153,7 +154,7 @@ def test_compiled_loss_matches_eager():
 
 
 @MODEL_SETTINGS
-def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host(model_settings):
+def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host(model_settings, device):
     """The routing (league_networks, every network slot in one batched call) and the tick's
     halves (act with the per-row scripted parameters; advance with the tallies and level 2's
     slot draws at re-deal) trace as single graphs: no graph break, so no host read in the
@@ -167,17 +168,17 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host(model_set
         compile_shapes="dynamic",  # compiled with dynamic=True below
     )
     game_config = game.GameConfig(training_spawn=True, clock_ticks=3)
-    policy = model.Policy(model.ModelConfig(**model_settings))
-    league = League(config)
+    policy = model.Policy(model.ModelConfig(**model_settings)).to(device)
+    league = League(config, device)
     opponent = Opponent(scripted.ScriptedConfig(), league)
-    state, carry = start(config, game_config, policy, opponent, 8, None)
-    snapshot = model.Policy(model.ModelConfig(**model_settings))
+    state, carry = start(config, game_config, policy, opponent, 8, torch.Generator(device))
+    snapshot = model.Policy(model.ModelConfig(**model_settings)).to(device)
     add_snapshots(league, [policy, snapshot], carry.member, carry.slot)
     carry = place(league, carry, [league.first_persona, EMA, FIRST_SNAPSHOT, FIRST_SNAPSHOT + 1])
     league.prepare(4, carry.slot)
     assert league.width == 3  # ceil(11.25 * 4 / 18)
     slots = state.exists.shape[1]
-    deals = draw_next_episodes(config, game_config, policy, opponent, 8, slots, None, "cpu")
+    deals = draw_next_episodes(config, game_config, policy, opponent, 8, slots, None, device)
     carry = dataclasses.replace(carry, next_episodes=deals)
     graphs("dynamic")  # duck sizing off, as in a dynamic compile
     first_half = torch.compile(act, fullgraph=True, dynamic=True)
@@ -199,7 +200,7 @@ def test_the_league_tick_compiles_fullgraph_so_it_never_reads_the_host(model_set
     assert (rows[: league.slot_count] <= league.capacity).all()
 
 
-def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
+def test_the_league_tick_is_static_through_loads_unloads_and_duplicates(device):
     """Under the static compile (training's: a recompile raises), the tick's graphs (act,
     advance, the routing) compile once at RL's start, where the league opens with
     the EMA and the personas, and serve every later table unchanged: snapshots joining (loads
@@ -217,12 +218,12 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
         recent_snapshots=2,
     )
     game_config = game.GameConfig(training_spawn=True, clock_ticks=6)
-    policy = model.Policy(model.ModelConfig())
+    policy = model.Policy(model.ModelConfig()).to(device)
     averages = WeightAverages(policy, config)
-    league = League(config)
+    league = League(config, device)
     league.open(policy, averages)
     opponent = Opponent(scripted.ScriptedConfig(), league)
-    state, carry = start(config, game_config, policy, opponent, 16, None)
+    state, carry = start(config, game_config, policy, opponent, 16, torch.Generator(device))
     from bnb.contract import compile_graph
 
     # Its own graphs: graphs() is per process.
@@ -236,7 +237,7 @@ def test_the_league_tick_is_static_through_loads_unloads_and_duplicates():
     def ticks(state, carry, count, teacher=True):
         league.prepare(8, carry.slot)
         calls.append(0 if league.table is None else len(league.table.slots))
-        deals = draw_next_episodes(config, game_config, policy, opponent, 16, slots, None, "cpu")
+        deals = draw_next_episodes(config, game_config, policy, opponent, 16, slots, None, device)
         carry = dataclasses.replace(carry, next_episodes=deals)
         for _ in range(count):
             decision = first_half(config, game_config, policy, opponent, state, carry, None)

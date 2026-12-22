@@ -9,7 +9,7 @@ from bnb.contract import Obs
 from bnb.model import ModelConfig, Policy, parameter_counts
 from bnb.model.agent import split_weights, stepper_weights, template
 from bnb.model.gru import gru
-from bnb.model.tests.test_model import make_obs, make_policy, step_all
+from bnb.model.tests.test_model import make_obs, make_policy, step_all, to_device
 
 
 def reference_gru(projection, weight, bias, initial, fresh, keep):
@@ -57,17 +57,19 @@ def test_gru_equals_the_cell_loop_with_its_gradients(ticks):
         assert torch.allclose(grad.double(), reference, rtol=1e-4, atol=1e-4), name
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_gru_compiles_as_one_node_forward_and_backward():
+def test_gru_compiles_as_one_node_forward_and_backward(device):
     """The sequence operator in a fullgraph compile (static and dynamic) equals eager, forward
     and gradients."""
     generator = torch.Generator().manual_seed(1)
     ticks, rows, width = 7, 4, 8
-    weight = (torch.randn(3 * width, width, generator=generator) * 0.5).requires_grad_()
-    bias = torch.zeros(3 * width, requires_grad=True)
-    projection = torch.randn(ticks, rows, 3 * width, generator=generator)
-    initial = torch.randn(rows, width, generator=generator)
-    fresh, keep = torch.ones(ticks, rows, 1), torch.ones(ticks, rows, 1)
+    weight = torch.randn(3 * width, width, generator=generator).to(device)
+    weight = (weight * 0.5).requires_grad_()
+    bias = torch.zeros(3 * width, requires_grad=True, device=device)
+    projection = torch.randn(ticks, rows, 3 * width, generator=generator).to(device)
+    initial = torch.randn(rows, width, generator=generator).to(device)
+    fresh, keep = torch.ones(2, ticks, rows, 1, device=device)
     fresh[3, 0] = 0.0
 
     def run(function):
@@ -104,27 +106,28 @@ def test_sequence_equals_repeated_steps_with_a_narrower_state():
     assert torch.allclose(stepped, final, atol=1e-5)
 
 
+@pytest.mark.gpu
 @pytest.mark.slow
-def test_vmap_over_stacked_weights_equals_each_network():
+def test_vmap_over_stacked_weights_equals_each_network(device):
     """The league runs S networks' steps in one torch.func.vmap over their stacked weights
     (bnb.learn.rollout.league_networks): with the GRU each slot's output and carry equal
     that network's own step, eager and compiled."""
     torch.manual_seed(0)
     config = ModelConfig(recurrence="gru")
-    policies = [Policy(config).eval() for _ in range(3)]
+    policies = [Policy(config).eval().to(device) for _ in range(3)]
     envs, slots = 2, 4
     shell = template(policies[0])
     weights = [split_weights(shell, stepper_weights(policy)) for policy in policies]
     parameters = {name: torch.stack([w[0][name] for w in weights]) for name in weights[0][0]}
     buffers = {name: torch.stack([w[1][name] for w in weights]) for name in weights[0][1]}
-    observations = [make_obs((envs,), slots, seed=seed) for seed in range(3)]
+    observations = [to_device(make_obs((envs,), slots, seed=seed), device) for seed in range(3)]
     stacked_view = {
         name: torch.stack([getattr(obs, name) for obs in observations])
         for name in vars(observations[0])
     }
-    carries = torch.randn(3, *policies[0].initial_carry(envs, slots, "cpu").shape)
-    offsets = torch.randn(3, envs, 2) * 100.0
-    resets = torch.tensor([[True, False], [False, False], [False, True]])
+    carries = torch.randn(3, *policies[0].initial_carry(envs, slots, "cpu").shape).to(device)
+    offsets = torch.randn(3, envs, 2).to(device) * 100.0
+    resets = torch.tensor([[True, False], [False, False], [False, True]], device=device)
 
     def one_slot(slot_parameters, slot_buffers, view, carry, offset, reset):
         return functional_call(
