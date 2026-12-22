@@ -1,77 +1,44 @@
-"""The sandbox world, without any drawing: the player (slot 0, team 0) and an optional opponent
-(slot 1, team 1), stepped by bnb.game.core.tick at batch size 1 on the CPU. The opponent is
-the scripted opponent (the yardstick) or the chaser.
+"""The web tool's Hit range tab: a shooter and a pinned target on the real game step
+(`HitRange`), and its process (`run`). The card is process-global (`tuning.flying`), so a range
+that flies a tuned design at its own time scale cannot share a process with the envelope
+computations: `run` is the child's loop, which ticks the range at 30 Hz and sends a frame per
+tick; the parent (bnb.tool.app) forwards the page's messages."""
 
-The player never dies: a lethal tick restores its shield and counts a death. A killed opponent
-comes back two seconds later 1500 m from the player.
-"""
-
-import dataclasses
 import math
+import time
 from collections import deque
 
 import torch
 
-from bnb import scripted
-from bnb.contract import CONTACTED
-from bnb.game import card, core
-
-TRAIL_SECONDS = 5.0
-HISTORY_SECONDS = 10.0
-OPPONENT_RESPAWN_SECONDS = 2.0
-OPPONENT_DISTANCE = 1500.0
+from bnb.contract import REAL
+from bnb.game import card, core, tuning
+from bnb.tool import flight_config
 
 
-def stick_index(side: int, level: int) -> int:
-    """side +1 left (counter-clockwise), -1 right, 0 straight; level 1 Sustain, 2 Max,
-    3 Snap. Even indices turn left (card.STICK_LEVELS: positive level = left)."""
-    if side == 0 or level == 0:
-        return 0
-    return 2 * level if side > 0 else 2 * level - 1
+class HitRange:
+    """The game at batch size 1 on the CPU. Slot 1 is a target pinned at the origin (zero
+    velocity, heading set by the page), slot 0 the shooter pinned to a point, facing due east
+    (+x), always firing. Each tick both poses are overwritten (before and after the step, so
+    bullets leave the pinned muzzle and the frame shows the pinned poses); everything else is
+    the real step: the guns, bullet flight, the hit test, the deflector circle, damage. The
+    target is refilled when it dies. Statistics over a rolling window of ticks: damage, real
+    shots fired and hits."""
 
+    WINDOW_SECONDS = 10.0
+    SIGMAS = 2.0  # the spreads are reported as 2 sigma (about 95 %)
 
-class World:
-    def __init__(
-        self,
-        config: core.GameConfig,
-        player_type: int = 0,
-        opponent_type: int = 0,
-        opponent_on: bool = True,
-        seed: int = 0,
-        opponent: str = "scripted",
-    ):
-        if opponent not in ("scripted", "chaser"):
-            raise ValueError(f"opponent {opponent!r}: 'scripted' or 'chaser'")
+    def __init__(self, config: core.GameConfig, seed: int = 0):
         self.config = config
         self.h = config.tick_length
-        self.player_type, self.opponent_type, self.opponent_on = (
-            player_type,
-            opponent_type,
-            opponent_on,
-        )
         self.generator = torch.Generator().manual_seed(seed)
-        self.opponent = opponent
-        self.scripted = scripted.ScriptedConfig()
+        self.hit_model: dict[str, float] = {}  # the inputs `set_hit_model` changed
         self.reset()
-
-    # ------------------------------------------------------------------ setup
-
-    def _types(self) -> torch.Tensor:
-        return torch.tensor([[self.player_type, self.opponent_type]])
-
-    def _constants(self):
-        """Both ships' constants; any type may be flown, so the card is read for every type; the
-        hit model's inputs set by `set_hit_model` on top."""
-        every_type = dataclasses.replace(self.config, lineup=card.TYPE_NAMES)
-        constants = core.ship_constants(every_type, self._types())
-        hit_model = getattr(self, "hit_model", {})
-        return core.with_hit_model(constants, **hit_model) if hit_model else constants
 
     def set_hit_model(self, **inputs: float) -> dict[str, float]:
         """Change hit-model inputs (core.HIT_MODEL names) live, for both ships: the next tick
         uses them (no restart, no recompile); kept across resets. Returns the whole model."""
         constants = core.with_hit_model(self.state.constants, **inputs)  # raises before keeping
-        self.hit_model = {**getattr(self, "hit_model", {}), **inputs}
+        self.hit_model |= inputs
         self.state = self.state.replace(constants=constants)
         return core.hit_model_of(self.state.constants)
 
@@ -80,186 +47,29 @@ class World:
         return float(torch.as_tensor(self.state.constants[name]).expand(1, 2)[0, slot])
 
     def reset(self) -> None:
+        """Both ships spawned by the game's rule (bnb.game.core.spawn: speed, store, shield as
+        at a deal) in an arena without fields, and empty statistics."""
         state = core.reset(self.config, 1, torch.tensor([[1, 1]]), self.generator, "cpu")
-        state = state.replace(
-            type=self._types(), constants=self._constants(), alive=torch.tensor([[False, False]])
+        # no refractive-index fields: a clean range (every slot parked)
+        state.fields[:, core.FIELD_X] = core.PARKED_FIELD
+        state.fields[:, core.FIELD_Y] = core.PARKED_FIELD
+        state.fields[:, core.FIELD_RADIUS] = 0.0
+        state.fields[:, core.FIELD_TARGET] = 0.0
+        if self.hit_model:
+            constants = core.with_hit_model(state.constants, **self.hit_model)
+            state = state.replace(constants=constants)
+        zero = torch.zeros(1, 2)
+        both = torch.ones(1, 2, dtype=torch.bool)
+        self.state = core.spawn(
+            self.config, state, both, zero, zero, zero + 1.0, zero, self.generator
         )
-        # The player at the centre, nose north, by the game's spawn rule.
-        self.state = self._spawned(state, 0, 0.0, 0.0, math.pi / 2)
-        self._place_opponent()
-        self.state = self.state.replace(alive=torch.tensor([[True, self.opponent_on]]))
         self.tick = 0
-        self.deaths = 0
-        self.opponent_kills = 0
-        self.opponent_respawn = -1
-        self.trail = deque(maxlen=int(TRAIL_SECONDS / self.h))
-        self.history = deque(maxlen=int(HISTORY_SECONDS / self.h))  # (speed, store fraction)
-        self.turn_rate = 0.0
-        self._last_track = self._track()
-        self.previous = self.poses()
-
-    def _spawned(self, state, slot: int, x: float, y: float, heading: float):
-        """`state` with ship `slot` spawned at (x, y) heading `heading` (radians) through the
-        game's spawn (bnb.game.core.spawn: speed, store, shield and medium as at a deal)."""
-        chosen = torch.zeros(1, 2, dtype=torch.bool)
-        chosen[0, slot] = True
-        x, y, heading_cos, heading_sin = (
-            torch.full((1, 2), value) for value in (x, y, math.cos(heading), math.sin(heading))
-        )
-        return core.spawn(
-            self.config, state, chosen, x, y, heading_cos, heading_sin, self.generator
-        )
-
-    def _place_opponent(self) -> None:
-        """A new life for the opponent: placed 1500 m from the player, facing it."""
-        s = self.state
-        bearing = 2.0 * math.pi * float(torch.rand((), generator=self.generator))
-        x = float(s.x[0, 0]) + OPPONENT_DISTANCE * math.cos(bearing)
-        y = float(s.y[0, 0]) + OPPONENT_DISTANCE * math.sin(bearing)
-        radius = math.hypot(x, y)
-        if radius > 0.8 * self.config.arena_radius:  # keep it inside the arena
-            x, y = (
-                x * 0.8 * self.config.arena_radius / radius,
-                y * 0.8 * self.config.arena_radius / radius,
-            )
-        toward = math.atan2(float(s.y[0, 0]) - y, float(s.x[0, 0]) - x)
-        self.state = self._spawned(s, 1, x, y, toward)
-
-    def set_player_type(self, ship_type: int) -> None:
-        """Swap the player's ship card in flight; position, speed and store are kept."""
-        self.player_type = ship_type
-        self.state = self.state.replace(type=self._types(), constants=self._constants())
-        s = self.state
-        self.state = s.replace(
-            energy=torch.minimum(s.energy, torch.as_tensor(s.constants["max_energy"])),
-            shield=torch.minimum(s.shield, torch.as_tensor(s.constants["max_shield"])),
-        )
-
-    def toggle_opponent(self) -> None:
-        self.opponent_on = not self.opponent_on
-        if self.opponent_on:
-            self._place_opponent()
-        else:
-            self.state.alive[0, 1] = False
-            self.state.bullet_state[0, 1] = CONTACTED  # its bullets never touch a ship
-        self.opponent_respawn = -1
-
-    # ------------------------------------------------------------------ stepping
-
-    def _track(self) -> float:
-        """The player's flight-path direction: the nose turned back by the angle of attack."""
-        s = self.state
-        return math.atan2(float(s.heading_sin[0, 0]), float(s.heading_cos[0, 0])) - float(
-            s.angle[0, 0]
-        )
-
-    def poses(self) -> list[tuple[float, float, float]]:
-        s = self.state
-        return [
-            (
-                float(s.x[0, i]),
-                float(s.y[0, i]),
-                math.atan2(float(s.heading_sin[0, i]), float(s.heading_cos[0, i])),
-            )
-            for i in range(2)
-        ]
-
-    @torch.no_grad()
-    def advance(self, stick: int, power: int, fire: bool) -> None:
-        """One 30 Hz game tick with the player's action."""
-        self.previous = self.poses()
-        if self.opponent == "scripted":
-            uniforms = scripted.draw_uniforms(1, 2, self.generator, "cpu")
-            action = scripted.act(self.scripted, self.state, 1, None, uniforms)
-        else:
-            action = scripted.chaser_act(self.state, team=1)
-        action[0, 0] = torch.tensor([stick, power, int(fire)])
-        self.state, out = core.tick(self.config, self.state, action, self.generator)
-        s = self.state
-        self.tick += 1
-        if bool(out.died[0, 0]):
-            self.deaths += 1
-            s.alive[0, 0] = True
-            s.shield[0, 0] = self.constant("max_shield", 0)
-        if bool(out.died[0, 1]):
-            self.opponent_kills += 1
-            self.opponent_respawn = self.tick + int(OPPONENT_RESPAWN_SECONDS / self.h)
-        if self.opponent_on and self.tick == self.opponent_respawn:
-            self._place_opponent()
-        track = self._track()
-        turned = (track - self._last_track + math.pi) % (2.0 * math.pi) - math.pi
-        self._last_track = track
-        self.turn_rate = turned / self.h
-        self.trail.append((float(s.x[0, 0]), float(s.y[0, 0])))
-        self.history.append((self.ground_speed(), self.store_fraction()))
-
-    # ------------------------------------------------------------------ readouts
-
-    def ground_speed(self) -> float:
-        """Metres per second over the map: the proper speed over the refractive index."""
-        s = self.state
-        return float(s.speed[0, 0] * torch.exp(-s.log_index[0, 0]))
-
-    def store_fraction(self) -> float:
-        return float(self.state.energy[0, 0]) / self.constant("max_energy", 0)
-
-    def readout(self) -> dict[str, float]:
-        speed = self.ground_speed()
-        rate = self.turn_rate
-        lateral = speed * abs(rate)
-        s = self.state
-        return {
-            "speed": speed,
-            "turn_rate_degrees": math.degrees(rate),
-            "turn_radius": speed / abs(rate) if abs(rate) > 1e-4 else math.inf,
-            "lateral_g": lateral / card.GRAVITY,
-            "store": self.store_fraction(),
-            "angle_of_attack_degrees": math.degrees(float(s.angle[0, 0])),
-            "stall_degrees": math.degrees(self.constant("stall", 0)),
-            "shield": float(s.shield[0, 0]) / self.constant("max_shield", 0),
-        }
-
-
-def field_list(state) -> list[tuple[float, float, float, float, float]]:
-    """The first environment's fields in use as (x, y, radius, band, level in half-octaves)."""
-    columns = state.fields[0]  # rows x, y, radius, band, target ln n
-    return [
-        (float(x), float(y), float(r), float(b), float(t) / card.LN_SQRT2)
-        for x, y, r, b, t in zip(*columns)
-        if float(r) > 0.0
-    ]
-
-
-class HitRange(World):
-    """The hit-range mode: slot 1 is a target pinned at the origin (zero velocity, heading set by
-    the page), slot 0 the shooter pinned to a point, facing due east (+x), always firing. Each
-    tick both poses are
-    overwritten (before and after the step, so bullets leave the pinned muzzle and the frame
-    shows the pinned poses); everything else is the real step: the guns, bullet flight, the hit
-    test, the deflector circle, damage. The target is refilled when it dies. Statistics over a
-    rolling window of ticks: damage, real shots fired and hits."""
-
-    WINDOW_SECONDS = 10.0
-    SIGMAS = 2.0  # the spreads are reported as 2 sigma (about 95 %)
-
-    def __init__(
-        self, config: core.GameConfig, player_type: int = 0, opponent_type: int = 0, seed: int = 0
-    ):
-        super().__init__(config, player_type, opponent_type, opponent_on=True, seed=seed)
-
-    def reset(self) -> None:
-        super().reset()
         self.window = deque(maxlen=max(1, round(self.WINDOW_SECONDS / self.h)))
         self.paths: dict = {}  # live real bullets by ring slot: dict(points, contact, a, b, range)
         self.finished: list = []  # this tick's ended flights: [points, contact index or None]
         self.finished_hits: list = []
         self.spreads = deque()  # (end tick, straight miss a, turned miss b, range at fire)
         self.kill_log = deque()  # (tick, time to kill)
-        # no refractive-index fields: a clean range (every slot parked)
-        self.state.fields[:, core.FIELD_X] = core.PARKED_FIELD
-        self.state.fields[:, core.FIELD_Y] = core.PARKED_FIELD
-        self.state.fields[:, core.FIELD_RADIUS] = 0.0
-        self.state.fields[:, core.FIELD_TARGET] = 0.0
         self.shooter_speed = float(self.state.speed[0, 0])
         self.shooter_ground = math.hypot(
             float(self.state.velocity_x[0, 0]), float(self.state.velocity_y[0, 0])
@@ -269,6 +79,18 @@ class HitRange(World):
         self.target_kills = 0
         self.alive_ticks = 0
         self.kill_times: list[float] = []
+
+    def poses(self) -> list[tuple[float, float, float]]:
+        """Each ship's x, y (m) and heading (rad)."""
+        s = self.state
+        return [
+            (
+                float(s.x[0, i]),
+                float(s.y[0, i]),
+                math.atan2(float(s.heading_sin[0, i]), float(s.heading_cos[0, i])),
+            )
+            for i in range(2)
+        ]
 
     def _pin(self) -> None:
         s = self.state
@@ -293,16 +115,14 @@ class HitRange(World):
         s.alive[0, 0] = s.alive[0, 1] = True
 
     @torch.no_grad()
-    def advance_range(
-        self, shooter_xy: tuple[float, float], target_heading: float, fire: bool
-    ) -> None:
+    def advance(self, shooter_xy: tuple[float, float], target_heading: float) -> None:
+        """One 30 Hz game tick with the shooter firing from `shooter_xy` (m) at the target
+        turned to `target_heading` (rad)."""
         self.shooter_xy, self.target_heading = shooter_xy, target_heading
         self._pin()
         slot = int(self.state.tick[0]) % self.state.bullet_x.shape[2]  # this tick's ring slot
-        self.previous = self.poses()
-        fire = True  # always firing in this mode
         action = torch.zeros(1, 2, 3, dtype=torch.long)
-        action[0, 0, 2] = int(fire)
+        action[0, 0, 2] = 1  # fire
         self.state, out = core.tick(self.config, self.state, action, self.generator)
         self.tick += 1
         s = self.state
@@ -448,3 +268,121 @@ class HitRange(World):
         names)."""
         names = ("deflector_radius", "hit_radius", "core_radius")
         return {n: self.constant(n, 1) for n in names}
+
+
+def frame(hit_range: HitRange) -> dict:
+    """What the page draws after a tick: poses, bullets and the range's readouts; per ship its
+    sight (the egg's reaches ahead, to the side and behind: core.sight_pairs) and whether the
+    other ship knows it this tick: in its sight (or held by its tracking circle), or revealed by
+    a shot or a hit (fog off: always)."""
+    s = hit_range.state
+    seen = [True, True] if s.ticks_since_seen is None else (s.ticks_since_seen[0] == 0).tolist()
+    ships = [
+        dict(
+            x=x,
+            y=y,
+            heading=heading,
+            alive=bool(s.alive[0, i]),
+            angle=float(s.angle[0, i]),
+            speed=float(s.speed[0, i]),
+            vision_ahead=hit_range.constant("vision_ahead", i),
+            vision_side=hit_range.constant("vision_side", i),
+            vision_behind=hit_range.constant("vision_behind", i),
+            tracking_radius=_tracking_radius(hit_range, i),
+            seen=bool(seen[i]),
+        )
+        for i, (x, y, heading) in enumerate(hit_range.poses())
+    ]
+    bullets = []
+    slots = s.bullet_x.shape[2]
+    # The tick each slot's bullet left the gun (the newest was written on the tick before).
+    fired_tick = (s.tick - 1)[:, None] - core.bullet_ages(s.tick - 1, slots)
+    for ship in range(2):
+        for k in range(slots):
+            # Real bullets in flight (a contacted one is no longer drawn).
+            if int(s.bullet_state[0, ship, k]) == REAL:
+                step = float(s.bullet_speed[0, ship, k]) * hit_range.h
+                bx, by = float(s.bullet_x[0, ship, k]), float(s.bullet_y[0, ship, k])
+                bullets.append(
+                    [
+                        bx,
+                        by,
+                        float(s.bullet_dir_x[0, ship, k]) * step,
+                        float(s.bullet_dir_y[0, ship, k]) * step,
+                        ship,
+                        # the bullet's identity: its slot and firing tick (the page joins a
+                        # bullet's positions tick to tick, so a deflector's bend shows as a kink)
+                        f"{ship * slots + k}:{int(fired_tick[0, k])}",
+                    ]
+                )
+    return dict(
+        type="frame",
+        tick=hit_range.tick,
+        ships=ships,
+        bullets=bullets,
+        range=hit_range.range_readout(),
+        deflector=hit_range.deflector(),
+        finished=hit_range.finished,
+    )
+
+
+def _tracking_radius(hit_range: HitRange, slot: int) -> float | None:
+    """The tracking circle's radius (core.sight_pairs: a ship seen on the tick before is held
+    within the observer's longest sight reach all round, the constants' tracking_range); None
+    when the game has tracking off (GameConfig.fog_tracking) or fog off."""
+    if not (hit_range.config.fog and hit_range.config.fog_tracking):
+        return None
+    return hit_range.constant("tracking_range", slot)
+
+
+def hit_model_message(hit_range: HitRange) -> dict:
+    """The hit model's inputs for the sliders (core.HIT_MODEL: name, label, unit, range, the
+    range's value) and the deflector presets (card.DEFLECTOR_PRESETS): the page has no list of
+    its own."""
+    values = core.hit_model_of(hit_range.state.constants)
+    return dict(
+        hit_model=[dict(entry._asdict(), value=values[entry.name]) for entry in core.HIT_MODEL],
+        deflector_presets=card.DEFLECTOR_PRESETS,
+    )
+
+
+def run(connection, row: dict, factor: float, max_ticks: int | None = None) -> None:
+    """The child's loop: apply the messages the parent sent, tick, send a frame; stop on
+    {"stop": true}, or after `max_ticks` (tests: these run as fast as they go, not at 30 Hz).
+    Messages: {"shooter": [x, y], "target_heading": radians} places the shooter and turns the
+    target; {"reset": true}; {"hit_model": {name: value}} changes hit-model inputs live
+    (HitRange.set_hit_model; answered with the whole model)."""
+    torch.set_num_threads(1)
+    with tuning.flying(row, factor):
+        hit_range = HitRange(flight_config())
+
+        def send_setup() -> None:
+            connection.send(dict(type="setup", tick=hit_range.h, **hit_model_message(hit_range)))
+
+        aim = dict(shooter=[-200.0, 0.0], target_heading=0.0)
+        send_setup()
+        due = time.perf_counter()
+        while max_ticks is None or hit_range.tick < max_ticks:
+            while connection.poll():
+                message = connection.recv()
+                if message.get("stop"):
+                    return
+                if message.get("reset"):
+                    hit_range.reset()
+                    send_setup()
+                if "hit_model" in message:
+                    try:
+                        hit_range.set_hit_model(**message["hit_model"])
+                    except (KeyError, ValueError) as error:
+                        connection.send(dict(type="error", message=str(error)))
+                    connection.send(dict(type="hit_model", **hit_model_message(hit_range)))
+                aim.update({k: message[k] for k in aim if k in message})
+            hit_range.advance(tuple(aim["shooter"]), float(aim["target_heading"]))
+            connection.send(frame(hit_range))
+            if max_ticks is None:
+                due += hit_range.h
+                delay = due - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
+                elif delay < -0.25:  # fell behind (a slow machine): do not run to catch up
+                    due = time.perf_counter()

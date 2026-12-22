@@ -1,8 +1,8 @@
 """The web tool: the envelope function matches the game's quasi-steady maths, the server answers
 the envelope and ship endpoints and a design change, the sliders are the design inputs, saved
-presets keep their row, and the sandbox socket advances a World. The tests of the solve (a moved
-top speed or climb, warm starts, progress, failing fast, cancelling) use the documents profile:
-under the card's (airframe and engine) nothing is solved."""
+presets keep their row, and the hit range's socket streams its frames. The tests of the solve
+(a moved top speed or climb, warm starts, progress, failing fast, cancelling) use the documents
+profile: under the card's (airframe and engine) nothing is solved."""
 
 import math
 import threading
@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from bnb.game import card, core, tuning
-from bnb.tool import design, session, units
+from bnb.tool import design, hit_range, units
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
@@ -93,28 +93,19 @@ def test_server_answers_the_envelope_endpoint():
     )
 
 
-@pytest.mark.slow
-def test_sandbox_socket_advances_a_world():
-    client = TestClient(app)
-    with client.websocket_connect("/api/sandbox") as socket:
-        socket.send_json({"preset": "p51d", "time_scale": 2.0, "opponent": True, "ticks": 5})
-        setup = socket.receive_json()
-        assert setup["type"] == "setup" and setup["arena_radius"] > 0
-        frames = [socket.receive_json() for _ in range(5)]
-    assert [f["tick"] for f in frames] == [1, 2, 3, 4, 5]
-    assert frames[-1]["readout"]["speed"] > 0
-    ship = frames[-1]["ships"][0]
-    assert ship["vision_ahead"] > 0 and ship["vision_side"] > 0 and ship["vision_behind"] > 0
-    assert isinstance(ship["seen"], bool)
-
-
-def test_session_applies_controls():
-    """session.run in-process: a held full left stick for some ticks turns the player, and
-    the process-global card the session flew its row on is the one from before again."""
+def test_the_range_flies_a_tuned_row_and_leaves_the_card():
+    """hit_range.run in-process: it sends the setup with the hit model's sliders
+    (core.HIT_MODEL) and the deflector presets, answers a change of the hit model with the new
+    values and flies on, places what the page asks, and the process-global card it flew its row
+    on is the one from before again."""
 
     class Pipe:
         def __init__(self):
-            self.sent, self.queue = [], [dict(side=1, level=3, power=0, fire=False)]
+            self.sent = []
+            self.queue = [
+                {"shooter": [-120.0, 5.0], "target_heading": 0.5},
+                {"hit_model": {"deflector_radius": 30.0, "hit_radius": 15.0}},
+            ]
 
         def send(self, message):
             self.sent.append(message)
@@ -125,70 +116,37 @@ def test_session_applies_controls():
         def recv(self):
             return self.queue.pop(0)
 
-    pipe = Pipe()
-    saved = card.CARD
-    session.run(
-        pipe,
-        tuning.row_of("p51d"),
-        tuning.TIME_FACTOR,
-        opponent=False,
-        realtime=False,
-        max_ticks=30,
-    )
-    frames = [m for m in pipe.sent if m["type"] == "frame"]
-    assert len(frames) == 30
-    assert abs(frames[-1]["ships"][0]["heading"] - math.pi / 2) > 0.05  # left of its start heading
-    assert card.CARD is saved
+    pipe, kept = Pipe(), card.CARD
+    hit_range.run(pipe, tuning.row_of("p51d"), tuning.TIME_FACTOR, max_ticks=5)
+    setup, changed, *frames = pipe.sent
+    assert setup["type"] == "setup" and setup["tick"] > 0
+    assert [entry["name"] for entry in setup["hit_model"]] == [e.name for e in core.HIT_MODEL]
+    assert setup["deflector_presets"] == card.DEFLECTOR_PRESETS
+    values = {entry["name"]: entry["value"] for entry in changed["hit_model"]}
+    assert values["deflector_radius"] == 30.0 and values["hit_radius"] == 15.0
+    assert [message["tick"] for message in frames] == [1, 2, 3, 4, 5]
+    shooter, target = frames[-1]["ships"]
+    assert (shooter["x"], shooter["y"]) == (-120.0, 5.0)
+    assert target["heading"] == pytest.approx(0.5) and isinstance(target["seen"], bool)
+    assert card.CARD is kept
 
 
-@pytest.mark.slow
-def test_the_sandbox_changes_the_hit_model_live():
-    """{"hit_model": {...}} reaches the running sandbox (no restart): the setup message carries
-    the sliders (core.HIT_MODEL) and the preset list card.DEFLECTOR_PRESETS, and the answer to
-    a change carries the sliders with the new values."""
-    client = TestClient(app)
-    with client.websocket_connect("/api/sandbox") as socket:
-        socket.send_json({"preset": "p51d", "time_scale": 2.0, "opponent": True})
-        setup = socket.receive_json()
-        assert [e["name"] for e in setup["hit_model"]] == [e.name for e in core.HIT_MODEL]
-        assert setup["deflector_presets"] == card.DEFLECTOR_PRESETS
-        socket.send_json({"hit_model": {"deflector_radius": 30.0, "hit_radius": 15.0}})
-        while (message := socket.receive_json())["type"] != "hit_model":
-            pass
-        values = {e["name"]: e["value"] for e in message["hit_model"]}
-        assert values["deflector_radius"] == 30.0 and values["hit_radius"] == 15.0
-        socket.send_json({"stop": True})
-
-
-def test_the_world_keeps_its_hit_model_across_a_reset():
-    from bnb.sandbox.world import World
-
-    world = World(core.GameConfig(), opponent_on=False)
-    world.set_hit_model(deflector_turn=0.5)
-    world.advance(0, 0, False)
-    world.reset()
-    assert core.hit_model_of(world.state.constants)["deflector_turn"] == 0.5
+def test_the_range_keeps_its_hit_model_across_a_reset():
+    ranged = hit_range.HitRange(core.GameConfig())
+    ranged.set_hit_model(deflector_turn=0.5)
+    ranged.advance((-200.0, 0.0), 0.0)
+    ranged.reset()
+    assert core.hit_model_of(ranged.state.constants)["deflector_turn"] == 0.5
     with pytest.raises(KeyError):
-        world.set_hit_model(gun_range=1.0)
+        ranged.set_hit_model(gun_range=1.0)
 
 
-def test_the_sandbox_opponent_spawns_by_the_games_rule():
-    """Review B7: the sandbox places its ships through the game's spawn (core.spawn), so a
-    respawned opponent has the standard speed over the map wherever it is (it had the
-    proper speed of empty space, too slow or fast inside a field)."""
-    from bnb.sandbox.world import World
-
-    for seed in range(20):
-        world = World(core.GameConfig(), seed=seed)
-        log_index = float(world.state.log_index[0, 1])
-        if abs(log_index) > 1e-3:  # the opponent inside a field
-            break
-    else:
-        pytest.fail("no seed placed the opponent in a field")
-    s = world.state
-    assert float(s.speed[0, 1]) == pytest.approx(card.SPAWN_SPEED * math.exp(log_index), rel=1e-6)
-    assert float(s.energy[0, 1]) == pytest.approx(world.constant("spawn_energy", 1))
-    assert bool(s.alive[0, 0]) and bool(s.alive[0, 1])
+def test_the_shooter_has_the_games_spawn_speed():
+    """The range has no fields, so the shooter flies at the standard spawn speed whatever the
+    deal's fields were (one over the centre used to change it)."""
+    for seed in range(5):
+        ranged = hit_range.HitRange(core.GameConfig(), seed=seed)
+        assert ranged.shooter_speed == pytest.approx(card.SPAWN_SPEED, rel=1e-6)
 
 
 @pytest.mark.slow
@@ -606,10 +564,10 @@ def test_a_new_message_on_the_solve_socket_cancels_the_solve(monkeypatch):
 
 @pytest.mark.slow
 def test_hit_range_mode_streams_range_readouts_and_damage():
-    """Hit range: the target pinned at the origin, the shooter 200 m astern of it, Space held."""
+    """Hit range: the target pinned at the origin, the shooter 200 m astern of it."""
     client = TestClient(app)
-    with client.websocket_connect("/api/sandbox") as socket:
-        socket.send_json({"preset": "p51d", "mode": "hit_range", "ticks": 150})
+    with client.websocket_connect("/api/hit-range") as socket:
+        socket.send_json({"preset": "p51d", "ticks": 150})
         socket.receive_json()  # setup
         socket.send_json({"shooter": [-200.0, 0.0], "target_heading": 0.0})
         frames = [socket.receive_json() for _ in range(150)]
@@ -636,8 +594,8 @@ def test_hit_range_paths_run_the_whole_life_and_colour_from_the_contact():
     from bnb.contract import BULLET_SLOTS
 
     client = TestClient(app)
-    with client.websocket_connect("/api/sandbox") as socket:
-        socket.send_json({"preset": "p51d", "mode": "hit_range", "ticks": 120})
+    with client.websocket_connect("/api/hit-range") as socket:
+        socket.send_json({"preset": "p51d", "ticks": 120})
         socket.receive_json()
         socket.send_json({"shooter": [-150.0, 0.0], "target_heading": 0.0})
         frames = [f for f in (socket.receive_json() for _ in range(120)) if f["type"] == "frame"]

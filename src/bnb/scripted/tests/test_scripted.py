@@ -13,7 +13,6 @@ import torch
 from bnb import game
 from bnb.contract import JOINT, POWERS, STICKS, join_action, map_fields
 from bnb.game import card, core
-from bnb.sandbox.world import World
 from bnb.scripted import ScriptedConfig, act, chaser_act, draw_uniforms, explain, personas
 from bnb.scripted.opponent import (
     ENEMIES,
@@ -617,14 +616,6 @@ def test_opponent_beats_chaser():
         wins += int((result["result"] == 1 - chaser_team).sum())
         losses += int((result["result"] == chaser_team).sum())
     assert wins > 2 * losses
-
-
-def test_sandbox_flies_the_scripted_opponent():
-    world = World(game.GameConfig(), seed=3)
-    assert world.opponent == "scripted"
-    for _ in range(5):
-        world.advance(0, 0, False)
-    World(game.GameConfig(), seed=3, opponent="chaser").advance(0, 0, False)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the kernel runs on CUDA")

@@ -1,5 +1,5 @@
 """The tool's units, in one place: the server (chart axes, labels, notes) and the page (sliders,
-readouts, the sandbox's HUD; it gets `descriptors()` from /api/presets) both convert through this.
+readouts; it gets `descriptors()` from /api/presets) both convert through this.
 
 Three systems: "game" (metric at the game's time scale), "real_metric" (real time: the game's
 speeds, rates and Ps divided by the time factor k, seconds times k) and "real_imperial" (real

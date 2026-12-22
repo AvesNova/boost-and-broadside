@@ -35,8 +35,8 @@
   td { padding: 2px 12px 2px 0; font-variant-numeric: tabular-nums; }
   td.name { color: #52514e; }
   #error { color: #c0392b; min-height: 1.2em; }
-  #sandbox { display: none; position: relative; }
-  #sandbox.on { display: block; }
+  #hitrange { display: none; position: relative; }
+  #hitrange.on { display: block; }
   canvas { display: block; width: 100vw; height: calc(100vh - 50px); background: #0d1117; }
   #hud { position: absolute; left: 10px; top: 10px; color: #d8dee9; font: 12px ui-monospace, monospace;
          background: #161b22cc; padding: 8px 10px; white-space: pre; pointer-events: none; }
@@ -53,7 +53,7 @@
 </style>
 </head>
 <body>
-<nav><button id="tab-ships" class="on">Ships</button><button id="tab-sandbox">Sandbox</button><button id="tab-hitrange">Hit range</button></nav>
+<nav><button id="tab-ships" class="on">Ships</button><button id="tab-hitrange">Hit range</button></nav>
 
 <div id="ships" class="on">
   <div id="controls">
@@ -79,7 +79,7 @@
   <div id="charts"><div id="previous">previous design</div><img id="doghouse" alt="doghouse (drawing...)"><img id="sustained" alt="sustained turn (drawing...)"></div>
 </div>
 
-<div id="sandbox">
+<div id="hitrange">
   <canvas id="view"></canvas>
   <div id="hud"></div>
   <details id="hitpanel" open><summary>Hit model (live)</summary>
@@ -87,7 +87,7 @@
     <div id="hit-sliders"></div></details>
   <label id="visionbox" style="position:absolute;left:10px;bottom:50px;color:#d8dee9;font:12px system-ui,sans-serif"><input type="checkbox" id="showVision" checked> vision (sight ellipse, tracking circle)</label>
   <label id="truesize"><input type="checkbox" id="trueSize" checked> true size (hit + core circles)</label>
-  <div id="status">arrows/WASD turn (Max; shift Snap, left alt Sustain) / up dive / down climb / space fire / C opponent / R reset / +- zoom (hit range: WASD move shooter, Q/E turn target)</div>
+  <div id="status">WASD / arrows move the shooter (shift fast) or click-drag / Q E turn the target / R reset / +- or wheel zoom</div>
 </div>
 
 <script>
@@ -97,14 +97,10 @@ let unitInfo = null, saved = {}, controlsByName = {}, presets = null, values = {
 
 // ---- tabs
 function show(tab) {
-  const panel = tab === "hitrange" ? "sandbox" : tab;
-  for (const t of ["ships", "sandbox", "hitrange"]) { if (t !== "hitrange") $(t).classList.toggle("on", t === panel); $("tab-" + t).classList.toggle("on", t === tab); }
-  hitRange = tab === "hitrange";
-  if (hitRange) { zoom = 1.5; aimAngle = 0; shooter = [-200, 0]; lastAim = ""; }
-  if (tab === "sandbox" || hitRange) startSandbox(); else stopSandbox();
+  for (const t of ["ships", "hitrange"]) { $(t).classList.toggle("on", t === tab); $("tab-" + t).classList.toggle("on", t === tab); }
+  if (tab === "hitrange") { zoom = 1.5; aimAngle = 0; shooter = [-200, 0]; startRange(); } else stopRange();
 }
 $("tab-ships").onclick = () => show("ships");
-$("tab-sandbox").onclick = () => show("sandbox");
 $("tab-hitrange").onclick = () => show("hitrange");
 
 // ---- ships tab: the inputs come from the server (bnb.tool.design.inputs: the chosen profile's
@@ -349,25 +345,25 @@ function panels(ship) {                                   // warnings, implied p
   $("coefficients").innerHTML = Object.entries(ship.row).map(([k, x]) => `<tr><td class="name">${k}</td><td>${fmt(x)}</td></tr>`).join("");
 }
 
-// ---- sandbox tab
+// ---- hit range tab
 const canvas = $("view"), g = canvas.getContext("2d");
-let finished = [], hitRange = false, aimAngle = 0, shooter = [-200, 0], lastAim = "", trueSize = true, lastFrameAt = 0;
-let socket = null, setup = null, prev = null, cur = null, curAt = 0, zoom = 0.6, trail = [], bulletTrails = new Map();
+let finished = [], aimAngle = 0, shooter = [-200, 0], lastAim = "", trueSize = true, lastFrameAt = 0;
+let socket = null, setup = null, prev = null, cur = null, curAt = 0, zoom = 1.5, bulletTrails = new Map();
 const keys = new Set();
-function stopSandbox() { if (socket) { socket.close(); socket = null; } }
-function startSandbox() {
-  stopSandbox(); prev = cur = null; trail = [];
-  const ws = new WebSocket(`ws://${location.host}/api/sandbox`);
+function stopRange() { if (socket) { socket.close(); socket = null; } }
+function startRange() {
+  stopRange(); prev = cur = null; lastAim = "";
+  const ws = new WebSocket(`ws://${location.host}/api/hit-range`);
   socket = ws;
-  ws.onopen = () => ws.send(JSON.stringify({ preset: base(), profile: $("profile").value, values, fixed: fixedRow, time_scale: +$("factor").value, opponent: true, mode: hitRange ? "hit_range" : "sandbox" }));
+  ws.onopen = () => ws.send(JSON.stringify({ preset: base(), profile: $("profile").value, values, fixed: fixedRow, time_scale: +$("factor").value }));
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.type === "setup") { setup = m; trail = []; bulletTrails = new Map(); hitSliders(m); }
+    if (m.type === "setup") { setup = m; bulletTrails = new Map(); hitSliders(m); }
     else if (m.type === "hit_model") hitSliders(m);
     else if (m.type === "error") $("status").textContent = "no solution for these inputs: " + m.message;
     else if (m.type === "frame") {
-      if (m.finished) for (const [points, contact] of m.finished) finished.push({ points, contact, at: performance.now() });
-      prev = cur; cur = m; curAt = performance.now(); trail.push([m.ships[0].x, m.ships[0].y]); if (trail.length > 150) trail.shift();
+      for (const [points, contact] of m.finished) finished.push({ points, contact, at: performance.now() });
+      prev = cur; cur = m; curAt = performance.now();
       // each bullet's last few tick-end positions, joined by its identity: a bend is a kink
       const next = new Map();
       for (const b of m.bullets) { const t = bulletTrails.get(b[5]) || []; t.push([b[0], b[1], b[2], b[3]]); if (t.length > 4) t.shift(); next.set(b[5], t); }
@@ -379,7 +375,7 @@ function startSandbox() {
 function send(o) { if (socket && socket.readyState === 1) socket.send(JSON.stringify(o)); }
 // The hit model's sliders (bnb.game.core.HIT_MODEL, sent by the server with the values the
 // world flies; angles shown in degrees) and the deflector presets (card.DEFLECTOR_PRESETS):
-// each change goes to the World at once (World.set_hit_model: no restart, no recompile).
+// each change goes to the range at once (HitRange.set_hit_model: no restart, no recompile).
 let hitPresets = {};
 function hitShown(e, x) { return e.unit === "rad" ? (x * DEG).toFixed(1) + " deg" : x.toFixed(e.unit === "" ? 2 : 1) + (e.unit ? " " + e.unit : ""); }
 function hitSliders(m) {
@@ -404,42 +400,26 @@ function dragTo(e) {
   const r = canvas.getBoundingClientRect();
   shooter = [(e.clientX - r.left - r.width / 2) / zoom, -(e.clientY - r.top - r.height / 2) / zoom];
 }
-canvas.addEventListener("mousedown", e => { if (hitRange) { dragging = true; dragTo(e); } });
-addEventListener("mousemove", e => { if (hitRange && dragging) dragTo(e); });
+canvas.addEventListener("mousedown", e => { dragging = true; dragTo(e); });
+addEventListener("mousemove", e => { if (dragging) dragTo(e); });
 addEventListener("mouseup", () => { dragging = false; });
-function controls() {
-  if (hitRange) return {};
-  const left = keys.has("ArrowLeft") || keys.has("a"), right = keys.has("ArrowRight") || keys.has("d");
-  const dive = keys.has("ArrowUp") || keys.has("w"), climb = keys.has("ArrowDown") || keys.has("s");
-  // the turn's level: alone Max, with Shift Snap, with left Alt Sustain (Shift wins)
-  return { side: +left - +right, level: keys.has("Shift") ? 3 : keys.has("AltLeft") ? 1 : 2,
-           power: dive && !climb ? 1 : climb && !dive ? 2 : 0, fire: keys.has(" ") };
-}
-let sent = "";
+// The shooter's place and the target's heading go to the server when they change.
 function sync() {
-  if (hitRange) { const a = JSON.stringify([shooter.map(v => +v.toFixed(2)), +aimAngle.toFixed(4)]); if (a !== lastAim) { lastAim = a; send({ shooter: shooter.map(v => +v.toFixed(2)), target_heading: aimAngle }); } }
-  const c = JSON.stringify(controls()); if (c !== sent) { sent = c; send(JSON.parse(c)); } }
+  const place = shooter.map(v => +v.toFixed(2)), a = JSON.stringify([place, +aimAngle.toFixed(4)]);
+  if (a !== lastAim) { lastAim = a; send({ shooter: place, target_heading: aimAngle }); }
+}
 addEventListener("keydown", e => {
-  if ($("sandbox").classList.contains("on")) {
-    const k = keyName(e);
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Tab", "AltLeft"].includes(k) || e.altKey) e.preventDefault();  // no menu bar
-    if (!keys.has(k)) {
-      keys.add(k);
-      if (k === "c" && !hitRange) send({ opponent: !(cur && cur.opponent_on) });
-      if (k === "r") { send({ reset: true }); trail = []; lastAim = ""; }
-    }
-    if (k === "+" || k === "=") zoom = Math.min(8, zoom * 1.1);
-    if (k === "-") zoom = Math.max(0.02, zoom / 1.1);
-    sync();
-  }
+  if (!$("hitrange").classList.contains("on")) return;
+  const k = keyName(e);
+  if (k.startsWith("Arrow")) e.preventDefault();
+  if (k === "r" && !keys.has(k)) { send({ reset: true }); lastAim = ""; }
+  keys.add(k);
+  if (k === "+" || k === "=") zoom = Math.min(8, zoom * 1.1);
+  if (k === "-") zoom = Math.max(0.02, zoom / 1.1);
 });
-// left Alt by its position (right Alt is AltGr on some layouts); other keys by what they type
-function keyName(e) { return e.code === "AltLeft" ? "AltLeft" : e.key.length === 1 ? e.key.toLowerCase() : e.key; }
-addEventListener("keyup", e => {
-  if (e.code === "AltLeft") e.preventDefault();  // Alt released alone would focus the menu bar
-  keys.delete(keyName(e)); sync();
-});
-addEventListener("blur", () => { keys.clear(); sync(); });
+function keyName(e) { return e.key.length === 1 ? e.key.toLowerCase() : e.key; }
+addEventListener("keyup", e => keys.delete(keyName(e)));
+addEventListener("blur", () => keys.clear());
 canvas.addEventListener("wheel", e => { zoom = Math.min(8, Math.max(0.02, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); });
 
 function pose(i, alpha) {
@@ -450,7 +430,7 @@ function pose(i, alpha) {
 // True-size ship: the hit circle (hit radius) and the core circle, both from the game's rows
 // (the server sends them), and a heading triangle inscribed in the hit circle.
 function drawTrueShip(p, rows, color, sx, sy) {
-  const R = rows.hit_radius !== undefined ? rows.hit_radius : rows.hit, C = rows.core_radius !== undefined ? rows.core_radius : rows.core;
+  const R = rows.hit_radius, C = rows.core_radius;
   g.lineWidth = 1; g.strokeStyle = color; g.beginPath(); g.arc(sx(p.x), sy(p.y), R * zoom, 0, 7); g.stroke();
   g.setLineDash([4, 3]); g.beginPath(); g.arc(sx(p.x), sy(p.y), C * zoom, 0, 7); g.stroke(); g.setLineDash([]);
   g.fillStyle = color + "aa"; g.beginPath();
@@ -498,31 +478,26 @@ WASD / arrows move the shooter (shift fast) or click-drag, Q / E turn the target
 }
 function frame() {
   requestAnimationFrame(frame);
-  if (!$("sandbox").classList.contains("on")) return;
+  if (!$("hitrange").classList.contains("on")) return;
   const w = canvas.width = canvas.clientWidth, h = canvas.height = canvas.clientHeight;
   g.clearRect(0, 0, w, h);
   if (!cur || !setup) return;
   const alpha = Math.min(1, (performance.now() - curAt) / (1000 * setup.tick));
   const now = performance.now(), dt = Math.min(0.1, (now - lastFrameAt) / 1000); lastFrameAt = now;
-  if (hitRange) {
-    aimAngle += 2.0 * dt * ((keys.has("q") ? 1 : 0) - (keys.has("e") ? 1 : 0));   // Q / E turn the target
-    const speed = 150 * (keys.has("Shift") ? 3 : 1);                               // WASD / arrows move the shooter
-    shooter = [shooter[0] + speed * dt * ((keys.has("d") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("a") || keys.has("ArrowLeft") ? 1 : 0)),
-               shooter[1] + speed * dt * ((keys.has("w") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("s") || keys.has("ArrowDown") ? 1 : 0))];
-    sync();
-  }
-  const me = pose(hitRange ? 1 : 0, alpha), foe = pose(hitRange ? 0 : 1, alpha);
-  const sx = x => w / 2 + (x - me.x) * zoom, sy = y => h / 2 - (y - me.y) * zoom;
+  aimAngle += 2.0 * dt * ((keys.has("q") ? 1 : 0) - (keys.has("e") ? 1 : 0));   // Q / E turn the target
+  const speed = 150 * (keys.has("Shift") ? 3 : 1);                               // WASD / arrows move the shooter
+  shooter = [shooter[0] + speed * dt * ((keys.has("d") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("a") || keys.has("ArrowLeft") ? 1 : 0)),
+             shooter[1] + speed * dt * ((keys.has("w") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("s") || keys.has("ArrowDown") ? 1 : 0))];
+  sync();
+  const target = pose(1, alpha), firing = pose(0, alpha);  // the target at the centre
+  const sx = x => w / 2 + (x - target.x) * zoom, sy = y => h / 2 - (y - target.y) * zoom;
   // grid
   const spacing = [25, 50, 100, 250, 500, 1000, 2500].find(s => s * zoom >= 40) || 2500;
   g.lineWidth = 1;
-  for (let i = Math.floor((me.x - w / 2 / zoom) / spacing); i <= Math.ceil((me.x + w / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(sx(i * spacing), 0); g.lineTo(sx(i * spacing), h); g.stroke(); }
-  for (let i = Math.floor((me.y - h / 2 / zoom) / spacing); i <= Math.ceil((me.y + h / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(0, sy(i * spacing)); g.lineTo(w, sy(i * spacing)); g.stroke(); }
-  if (!hitRange) for (const [r, c] of [[setup.arena_radius, "#d29922"], [setup.arena_radius + setup.ramp, "#8b3a3a"]]) { g.strokeStyle = c; g.beginPath(); g.arc(sx(0), sy(0), r * zoom, 0, 7); g.stroke(); }
-  g.strokeStyle = "#4d7cfe55";
-  if (!hitRange) for (const [fx, fy, r, band] of setup.fields) { for (const rr of [r - band / 2, r + band / 2]) if (rr > 0) { g.beginPath(); g.arc(sx(fx), sy(fy), rr * zoom, 0, 7); g.stroke(); } }
-  if (hitRange) drawRings(me, w, h, sx, sy);
-  g.strokeStyle = "#3b6ea8"; g.lineWidth = 2; g.beginPath(); if (!hitRange) trail.forEach(([x, y], i) => (i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y)))); g.stroke();
+  for (let i = Math.floor((target.x - w / 2 / zoom) / spacing); i <= Math.ceil((target.x + w / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(sx(i * spacing), 0); g.lineTo(sx(i * spacing), h); g.stroke(); }
+  for (let i = Math.floor((target.y - h / 2 / zoom) / spacing); i <= Math.ceil((target.y + h / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(0, sy(i * spacing)); g.lineTo(w, sy(i * spacing)); g.stroke(); }
+  drawRings(target, w, h, sx, sy);
+  g.lineWidth = 2;
   g.strokeStyle = "#ffd166";
   for (const t of bulletTrails.values()) {
     const [x, y, dx, dy] = t[0]; g.beginPath();
@@ -539,7 +514,7 @@ function frame() {
   }
   // Sight outlines (bnb.game.core.sight_pairs): the egg, front half an ellipse of semi-axes
   // (ahead, side) along the nose, rear half one of (behind, side).
-  for (const [p, color] of [[foe, "#ff6b6b70"], [me, "#58a6ff70"]]) {
+  for (const [p, color] of [[firing, "#ff6b6b70"], [target, "#58a6ff70"]]) {
     if (!p.alive || !$("showVision").checked) continue;
     g.strokeStyle = color; g.lineWidth = 1; g.beginPath();
     for (let k = 0; k <= 96; k++) { const a = 2 * Math.PI * k / 96, u = (Math.cos(a) >= 0 ? p.vision_ahead : p.vision_behind) * Math.cos(a), v = p.vision_side * Math.sin(a); const X = sx(p.x + u * Math.cos(p.heading) - v * Math.sin(p.heading)), Y = sy(p.y + u * Math.sin(p.heading) + v * Math.cos(p.heading)); k ? g.lineTo(X, Y) : g.moveTo(X, Y); }
@@ -549,48 +524,37 @@ function frame() {
     }
     g.fillStyle = color.slice(0, 7) + "aa"; g.font = "11px ui-monospace, monospace";
     g.fillText(`sight: ahead ${p.vision_ahead.toFixed(0)} m, side ${p.vision_side.toFixed(0)} m, behind ${p.vision_behind.toFixed(0)} m` + (p.tracking_radius ? `; tracking circle ${p.tracking_radius.toFixed(0)} m (dashed)` : ""),
-              sx(p.x) + 8, sy(p.y) + (p === me ? -12 : 14));
+              sx(p.x) + 8, sy(p.y) + (p === target ? -12 : 14));
   }
-  if (hitRange) {
-    // every real bullet's whole flight, drawn when its life ends (a contact does not stop it):
-    // orange before its contact (all of it for a miss), red from the contact on
-    const nowMs = performance.now(); finished = finished.filter(f => nowMs - f.at < 2500);
-    g.lineWidth = 1;
-    for (const f of finished) {
-      const fade = (1 - (nowMs - f.at) / 2500).toFixed(2), cut = f.contact === null ? f.points.length : f.contact;
-      const line = (from, to, color) => {
-        if (to - from < 1) return;
-        g.strokeStyle = color + fade + ")"; g.beginPath();
-        for (let i = from; i <= to; i++) { const [x, y] = f.points[i]; i === from ? g.moveTo(sx(x), sy(y)) : g.lineTo(sx(x), sy(y)); }
-        g.stroke();
-      };
-      line(0, Math.min(cut, f.points.length - 1), "rgba(255,165,40,");
-      if (f.contact !== null) line(f.contact, f.points.length - 1, "rgba(255,70,70,");
-    }
+  // every real bullet's whole flight, drawn when its life ends (a contact does not stop it):
+  // orange before its contact (all of it for a miss), red from the contact on
+  const nowMs = performance.now(); finished = finished.filter(f => nowMs - f.at < 2500);
+  g.lineWidth = 1;
+  for (const f of finished) {
+    const fade = (1 - (nowMs - f.at) / 2500).toFixed(2), cut = f.contact === null ? f.points.length : f.contact;
+    const line = (from, to, color) => {
+      if (to - from < 1) return;
+      g.strokeStyle = color + fade + ")"; g.beginPath();
+      for (let i = from; i <= to; i++) { const [x, y] = f.points[i]; i === from ? g.moveTo(sx(x), sy(y)) : g.lineTo(sx(x), sy(y)); }
+      g.stroke();
+    };
+    line(0, Math.min(cut, f.points.length - 1), "rgba(255,165,40,");
+    if (f.contact !== null) line(f.contact, f.points.length - 1, "rgba(255,70,70,");
   }
-  if (hitRange) drawDeflector(me, cur.deflector, sx, sy);
-  for (const [p, color] of [[foe, "#ff6b6b"], [me, "#58a6ff"]]) {
+  drawDeflector(target, cur.deflector, sx, sy);
+  for (const [p, color] of [[firing, "#ff6b6b"], [target, "#58a6ff"]]) {
     if (!p.alive) continue;
-    if (trueSize && cur.radii) { drawTrueShip(p, cur.deflector || cur.radii, color, sx, sy); continue; }
+    if (trueSize) { drawTrueShip(p, cur.deflector, color, sx, sy); continue; }
     const size = Math.max(12, 10 / zoom), c = Math.cos(p.heading), s = Math.sin(p.heading);
     g.fillStyle = color; g.strokeStyle = "#fff"; g.lineWidth = 1; g.beginPath();
     [[1.6, 0], [-1, 0.8], [-0.5, 0], [-1, -0.8]].forEach(([u, v], i) => { const X = sx(p.x + size * (u * c - v * s)), Y = sy(p.y + size * (u * s + v * c)); i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
     g.closePath(); if (p.seen) g.fill(); g.stroke();
     const track = p.heading - p.angle; g.strokeStyle = "#7ee787"; g.beginPath(); g.moveTo(sx(p.x), sy(p.y)); g.lineTo(sx(p.x + 0.5 * p.speed * Math.cos(track)), sy(p.y + 0.5 * p.speed * Math.sin(track))); g.stroke();
   }
-  if (hitRange) { hitRangeHud(); return; }
-  const r = cur.readout, p = $("preset").value.replace(/^saved:/, "");
-  $("hud").textContent = `ship    ${p} (as tuned in Ships), ${$("factor").value}x real time
-speed   ${shown("speed", r.speed, 1)}
-turn    ${(r.turn_rate_degrees * scaleOf("angular_rate") / DEG).toFixed(1)} deg/s   radius ${r.turn_radius === null ? "-" : shown("length", r.turn_radius)}
-g       ${r.lateral_g.toFixed(2)} lateral
-AoA     ${r.angle_of_attack_degrees.toFixed(2)} deg (stall ${r.stall_degrees.toFixed(1)})
-store   ${(100 * r.store).toFixed(1)} %   shield ${(100 * r.shield).toFixed(0)} %
-deaths ${cur.deaths}   opponent kills ${cur.kills}   opponent ${cur.opponent_on ? "on" : "off"}
-sight   you ${me.seen ? "seen" : "hidden"}, opponent ${foe.seen ? "seen" : "hidden"} (hollow: hidden)`;
+  hitRangeHud();
 }
 requestAnimationFrame(frame);
-init().then(() => { if (location.hash === "#sandbox") show("sandbox"); });
+init();
 </script>
 </body>
 </html>

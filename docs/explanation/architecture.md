@@ -22,7 +22,7 @@ passes between them. The shared types are in `src/bnb/contract.py`; start there.
 | `bnb.exploit` | training a fresh learner against one frozen target |
 | `bnb.eval` | evaluation: the runner, the store of games, the ratings |
 | `bnb.runcodes` | the codes that name a run |
-| `bnb.sandbox`, `bnb.tool` | the flight sandbox on the real game step, and the local web tool that flies it and charts ship tuning |
+| `bnb.tool` | the local web tool (ship tuning charts, a hit range on the real game step) and the commands around training |
 | `bnb.view` | the viewer: the live window and the videos |
 | `bnb.wandb_log`, `bnb.wandb_views` | logging a training run to W&B |
 
@@ -73,8 +73,8 @@ the second, `bnb.game.tick` draws the tick's noise and calls `bnb.game.step`, wh
 returns the next state and a `StepOut`.
 
 The game half is the same call everywhere: the trainer's rollout
-(`bnb.learn.rollout.advance`), the evaluation runner (`bnb.eval.runner`), the flight
-sandbox (`bnb.sandbox.world.World`) and the viewer's match (`bnb.view.match.Match`) all
+(`bnb.learn.rollout.advance`), the evaluation runner (`bnb.eval.runner`), the web tool's
+hit range (`bnb.tool.hit_range.HitRange`) and the viewer's match (`bnb.view.match.Match`) all
 call `bnb.game.tick`. A change to a rule therefore reaches training, rating and the
 viewer at once.
 

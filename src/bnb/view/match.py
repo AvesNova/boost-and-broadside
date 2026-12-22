@@ -644,8 +644,7 @@ class Match:
 
     def retune(self, tuned: dict) -> None:
         """From this tick on the ships fly this card: it goes in place and the state's ship
-        constants are built again from it, as the sandbox swaps a ship's card in flight
-        (bnb.sandbox.world.World.set_player_type). Positions, speeds and all else are kept;
+        constants are built again from it. Positions, speeds and all else are kept;
         a store or a shield above its new maximum comes down to it. Fails with nothing
         changed when the game cannot build the card."""
         before = self.settings.card

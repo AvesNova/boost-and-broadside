@@ -1,6 +1,6 @@
 """The web tool's server: the page, the design's key numbers and charts (bnb.game.tuning through
 bnb.tool.design; the charts are PNGs drawn by the committed charts' matplotlib code), the flown
-checks on demand (bnb.tool.flown) and the sandbox WebSocket (bnb.sandbox.world.World in a child
+checks on demand (bnb.tool.flown) and the hit range's WebSocket (bnb.tool.hit_range in a child
 process)."""
 
 import asyncio
@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from bnb.game import tuning
 
-from . import design, saved, session, units
+from . import design, hit_range, saved, units
 
 PAGE = Path(__file__).with_name("index.html")
 # What an unsolvable design raises in the tuning's solve (no solution, no top speed on the grid,
@@ -304,12 +304,11 @@ def _receive(connection, process):
     return None
 
 
-@app.websocket("/api/sandbox")
-async def sandbox(websocket: WebSocket):
-    """The first message {preset, profile?, values, fixed?, time_scale, opponent, ticks?} starts
-    a session; then {side, level, power, fire} (the held controls), {reset: true} and
-    {opponent: bool} go to the World, and every tick comes back as a frame
-    (bnb.tool.session.frame)."""
+@app.websocket("/api/hit-range")
+async def range_socket(websocket: WebSocket):
+    """The first message {preset, profile?, values, fixed?, time_scale, ticks?} starts a range
+    that flies that design; then the messages bnb.tool.hit_range.run takes go to it, and every
+    tick comes back as a frame (bnb.tool.hit_range.frame)."""
     await websocket.accept()
     process = None
     try:
@@ -328,16 +327,13 @@ async def sandbox(websocket: WebSocket):
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
         process = context.Process(
-            target=session.run,
+            target=hit_range.run,
             daemon=True,
             args=(
                 child,
                 row,
                 float(start.get("time_scale", tuning.TIME_FACTOR)),
-                bool(start.get("opponent", True)),
-                start.get("ticks") is None,
                 start.get("ticks"),
-                start.get("mode", "sandbox"),
             ),
         )
         process.start()

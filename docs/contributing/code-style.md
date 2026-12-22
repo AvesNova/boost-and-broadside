@@ -46,7 +46,7 @@ From the brief (Standards, Code):
 - Full-word names everywhere; only universal abbreviations (`cos`, `exp`, `max`).
 - No legacy code, shims or dead options. A temporary compatibility layer is removed once
   native tests replace it.
-- One source of truth: every tool (training, evaluation, play, sandbox, charts) calls the
+- One source of truth: every tool (training, evaluation, play, the hit range, charts) calls the
   same game code through shared entry points.
 - Correctness is within rounding, not bitwise.
 - Throughput first: steady speed, then compile time, which is a budget.

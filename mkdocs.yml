@@ -129,7 +129,6 @@ nav:
       - eval: reference/eval.md
       - exploit: reference/exploit.md
       - runcodes: reference/runcodes.md
-      - sandbox: reference/sandbox.md
       - tool: reference/tool.md
       - view: reference/view.md
       - wandb_log: reference/wandb_log.md

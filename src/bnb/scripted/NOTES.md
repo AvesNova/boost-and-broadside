@@ -14,8 +14,7 @@ replaced): `docs/rewrite/core-worklog.md`.
 `Choice`: the joint 42-way distribution, the flight distribution, the fire probability, the
 scores, the scored enemies), `decide` (actions and the `Choice`), `act`, `sample`, `chaser_act`.
 No memory: the stickiness reads the state's pending action, which the observation carries, so a
-label is a function of the observation. The sandbox flies against it (`World(opponent="scripted"
-| "chaser")`).
+label is a function of the observation.
 
 - `parameters.py`: every parameter is a named row of `PARAMETERS` (default, reference, sampling
   law, half-width at spread 1). The common unit is the **score second**: one second of a full
