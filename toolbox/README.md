@@ -36,7 +36,7 @@ script's docstring has the details.
 
 | Script | What it does | Run | Needs |
 |---|---|---|---|
-| `rename/lean_to_bnb.py` | Moves what was written before the package was renamed: `checkpoints` rewrites the class names in old checkpoint files (every other byte the same), `ratings` gives the rating stores the ids the new files have. Goes when nothing old is left. Tested by `tests/test_lean_to_bnb.py`. | `python toolbox/rename/lean_to_bnb.py checkpoints PATH... --map MAP.tsv [--apply --backup DIR]`, then `ratings POOL_DIRECTORY --map MAP.tsv [--apply --backup DIR]` | CPU. Without `--apply` it only prints. The backup holds every old file, so the disk needs their size again. |
+| `rename/lean_to_bnb.py` | Moves what was written before the package was renamed: `checkpoints` rewrites old checkpoint files in today's format (every tensor bit for bit the same), `ratings` gives the rating stores the ids the new files have. Goes when nothing old is left. Tested by `tests/test_lean_to_bnb.py`. | `python toolbox/rename/lean_to_bnb.py checkpoints PATH... --map MAP.tsv [--apply --backup DIR]`, then `ratings POOL_DIRECTORY --map MAP.tsv [--apply --backup DIR]` | CPU. Without `--apply` it only prints. The backup holds every old file, so the disk needs their size again. |
 
 ## training
 

@@ -18,10 +18,6 @@ from . import staleness
 NEED_HISTORY = "BNB_DOCS_NEED_HISTORY"
 
 
-class CoveredCodeHasUncommittedChanges(UserWarning):
-    """A page's covered code has uncommitted changes and the page has none."""
-
-
 def test_no_page_is_older_than_the_code_it_covers():
     pytest.importorskip("mkdocs", reason="the docs checks need the docs dependency group: uv sync")
     reason = staleness.unavailable()
@@ -30,7 +26,7 @@ def test_no_page_is_older_than_the_code_it_covers():
     if reason:
         pytest.skip(f"no git history to compare: {reason}")
     for found in staleness.pending():
-        warnings.warn(staleness.describe(found), CoveredCodeHasUncommittedChanges, stacklevel=1)
+        warnings.warn(staleness.describe(found), stacklevel=1)
     stale = staleness.stale()
     assert not stale, (
         "reread each page against the code, fix it or set `reviewed:`, and commit it:\n"

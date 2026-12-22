@@ -15,6 +15,7 @@ import torch
 from bnb import model, train
 from bnb.learn import load_checkpoint, policy_weights
 from bnb.learn.pool import SnapshotSchedule
+from bnb.learn.weights import write_checkpoint
 
 # The smoke run's sizes, from bnb.train's own settings: 4 environments (bnb.train's --smoke)
 # x its segments x its ticks an update, and RL runs of UPDATES updates below.
@@ -208,7 +209,7 @@ def test_checkpoints_every_period_and_a_resume_gives_the_same_next_updates(
     assert middle["carry"].next_episodes is None  # redrawn at each segment's start
 
     (resumed / "checkpoints").mkdir(parents=True)
-    torch.save(middle, resumed / "checkpoints" / names[0])
+    write_checkpoint(resumed / "checkpoints" / names[0], middle)
     shutil.copytree(
         straight / "snapshots", resumed / "snapshots"
     )  # the checkpoint names its snapshots

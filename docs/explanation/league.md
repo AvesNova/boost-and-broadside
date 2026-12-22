@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/learn/pool.py, src/bnb/learn/rollout.py, src/bnb/learn/weights.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # The league

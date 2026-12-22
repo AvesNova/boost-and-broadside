@@ -1,27 +1,32 @@
-"""Moves old checkpoints, and the rating stores that know them, to the package's new name.
+"""Moves what was written before December 2026 to today's package name and checkpoint format.
 
     PYTHONPATH=src python toolbox/rename/lean_to_bnb.py checkpoints PATH... --map MAP.tsv
         [--apply --backup DIR]
     PYTHONPATH=src python toolbox/rename/lean_to_bnb.py ratings POOL_DIRECTORY --map MAP.tsv
         [--apply --backup DIR]
 
-The package was called `lean` until December 2026. Two things written before then hold on to
-the old name, and each command fixes one. Both only print what they would do without --apply.
+The package was called `lean` and a checkpoint pickled its objects (the ModelConfig, and in a
+resumable one the game's state and the carry) under their modules' names, so an old file does
+not load. Both commands only print what they would do without --apply.
 
-checkpoints: a checkpoint pickles objects of the package (the ModelConfig, and a resumable one
-the game's state and the carry), and a pickle names each class by its module, so an old file
-does not load ("No module named 'lean'"). Each `.pt` file (a directory is searched) that names
-the old package is written again with the new name in its pickle and every other record
-byte for byte the same (the weights are never decoded), checked, and put in the old file's
-place; the old file moves to --backup, under its own path. Files with tensors only (the
-league's snapshots) name no class and are left alone. --map gets a line per file: the old file
-hash, the new one, the path. A stopped run is run again: files already converted are left alone.
+checkpoints: each `.pt` file (a directory is searched) that names a class of the package is read,
+written again in today's format (bnb.learn.weights: tensors and plain values), read back and
+compared bit for bit, and put in the old file's place; the old file moves to --backup, under its
+own path. A link is not followed: the file it points to is converted where it is found. A file that
+cannot be read is named and left alone, and the command exits with an error at the end. A setting
+that a file predates gets the value its run was played with. A file whose game state predates a
+field of today's cannot be resumed by today's code: it is written without the state and the carry,
+and a line says so. Files with tensors only (the league's snapshots) are left alone. --map gets a
+line per file: the old file hash, the new one, the path. A stopped run is run again: files already
+converted are left alone.
 
 ratings: a network's id in a rating store is made from its checkpoint file's hash, which the
 first command changes, so without this step every game a converted checkpoint played would
 belong to an agent nobody can name. With the map, each store (`*.sqlite`) of the directory gets
 the ids the new files have, in its agents and its games, and so do the arm tests' reports
-(`*/report.json`). No game is added, changed or dropped. Stop the queue first.
+(`*/report.json`). No game is added, changed or dropped. The old and new ids are written to
+MAP.tsv.ids before the first store changes, so a stopped run is run again too. Stop the queue
+first.
 
 Do both together, checkpoints first, on the tree that has the new name; then regenerate the
 leaderboards (`python -m bnb.eval leaderboard`), which print ids.
@@ -29,118 +34,150 @@ leaderboards (`python -m bnb.eval leaderboard`), which print ids.
 
 import argparse
 import json
+import pickle
 import pickletools
 import shutil
 import sqlite3
 import sys
+import types
 from pathlib import Path
 
 import torch
+from torch import Tensor
 
 from bnb.eval.store import file_hash, short_hash
+from bnb.learn.weights import load_checkpoint, packed, write_checkpoint
+from bnb.train import CHECKPOINT_LEARN_ABSENT
 
-OLD, NEW = "lean", "bnb"
-PICKLE = "data.pkl"
-# Written by the archive writer itself when it closes.
-WRITER_RECORDS = ("version", ".data/serialization_id")
-
-
-def renamed_pickle(content: bytes, old: str = OLD, new: str = NEW) -> tuple[bytes, list[str]]:
-    """The pickle with every class of package `old` named in package `new`, and those classes'
-    old names. torch.save writes protocol 2: a class is one GLOBAL opcode, `c`, the module and
-    the name each up to a newline, so the text can change length. Strings are left as they are."""
-    pieces, names, copied = [], [], 0
-    for operation, argument, position in pickletools.genops(content):
-        if operation.name == "STACK_GLOBAL":
-            raise ValueError("a pickle of protocol 4 or later: not written by torch.save")
-        if operation.name != "GLOBAL":
-            continue
-        module, name = argument.split(" ", 1)
-        if module != old and not module.startswith(old + "."):
-            continue
-        written = f"c{module}\n{name}\n".encode()
-        if content[position : position + len(written)] != written:
-            raise ValueError(f"unexpected bytes for the class {argument!r}")
-        pieces += [content[copied:position], f"c{new}{module[len(old) :]}\n{name}\n".encode()]
-        copied = position + len(written)
-        names.append(f"{module}.{name}")
-    return b"".join([*pieces, content[copied:]]), sorted(set(names))
+PACKAGES = ("lean", "bnb")  # the package's names in old checkpoints, the last today's
 
 
-def _records(path) -> tuple[torch._C.PyTorchFileReader, list[str]]:
-    reader = torch._C.PyTorchFileReader(str(path))
-    return reader, [name for name in reader.get_all_records() if name not in WRITER_RECORDS]
+def classes(path) -> list[str]:
+    """The classes of the package a checkpoint file names; [] for one in today's format."""
+    content = torch._C.PyTorchFileReader(str(path)).get_record("data.pkl")
+    names = {
+        argument.replace(" ", ".")
+        for operation, argument, _ in pickletools.genops(content)
+        if operation.name == "GLOBAL"
+    }
+    return sorted(name for name in names if name.split(".")[0] in PACKAGES)
 
 
-def classes(path, package: str = OLD) -> list[str]:
-    """The classes of `package` a checkpoint file names; [] for one that names none."""
-    reader, _ = _records(path)
-    return renamed_pickle(reader.get_record(PICKLE), package, package)[1]
+class _Unpickler(pickle.Unpickler):
+    """Reads a class of the package under either name as today's."""
+
+    def find_class(self, module, name):
+        package, *rest = module.split(".")
+        if package in PACKAGES:
+            module = ".".join([PACKAGES[-1], *rest])
+        return super().find_class(module, name)
 
 
-def write_renamed(source, target, old: str = OLD, new: str = NEW) -> None:
-    """`source` written to `target` with package `old`'s classes named in `new`, then read back:
-    every other record must be equal and no class of `old` left."""
-    reader, names = _records(source)
-    content = renamed_pickle(reader.get_record(PICKLE), old, new)[0]
-    with open(target, "wb") as file:
-        writer = torch._C.PyTorchFileWriter(file)
-        for name in names:
-            data = content if name == PICKLE else reader.get_record(name)
-            writer.write_record(name, data, len(data))
-        writer.write_end_of_file()
-    copy, copied = _records(target)
-    if copied != names:
-        raise RuntimeError(f"{target}: the records differ from {source}'s")
-    for name in names:
-        expected = content if name == PICKLE else reader.get_record(name)
-        if copy.get_record(name) != expected:
-            raise RuntimeError(f"{target}: record {name} differs from {source}'s")
+def read_old(path) -> dict:
+    """An old checkpoint's content (this project's own files: full unpickling)."""
+    reader = types.ModuleType("reader")  # what torch.load asks of a pickle module
+    reader.Unpickler, reader.load = _Unpickler, pickle.load
+    return torch.load(path, map_location="cpu", weights_only=False, pickle_module=reader)
+
+
+def modern(content: dict, path) -> dict:
+    """An old checkpoint's content with every setting today's code reads, and without a game
+    that today's code cannot go on with."""
+    if "learn_config" in content:
+        learn = dict(content["learn_config"])
+        for name, value in CHECKPOINT_LEARN_ABSENT.items():
+            learn.setdefault(name, value)
+        content = {**content, "learn_config": learn}
+    try:
+        packed({name: content.get(name) for name in ("game_state", "carry")})
+    except AttributeError as error:
+        print(f"{path}: cannot be resumed, its game is left out ({error})")
+        content = {name: content[name] for name in content if name not in ("game_state", "carry")}
+    return content
+
+
+def same(a, b) -> bool:
+    """Whether two packed values are equal, tensors bit for bit."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, Tensor):
+        flat = [value.contiguous().reshape(-1).view(torch.uint8) for value in (a, b)]
+        return a.dtype == b.dtype and a.shape == b.shape and torch.equal(*flat)
+    if isinstance(a, dict):
+        return list(a) == list(b) and all(same(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(map(same, a, b))
+    return a == b or (a != a and b != b)  # or both not a number
+
+
+def write_converted(source, target) -> None:
+    """The old checkpoint `source` in today's format at `target`, read back and compared."""
+    content = modern(read_old(source), source)
+    write_checkpoint(target, content)
+    if not same(packed(content), packed(load_checkpoint(target, "cpu"))):
+        raise RuntimeError(f"{target} does not hold what {source} does")
 
 
 def checkpoint_files(paths) -> list[Path]:
-    """The `.pt` files named, and those under the directories named."""
+    """The `.pt` files named (a link's target), and those under the directories named (links to
+    files left out: a line names each)."""
     files = []
     for path in map(Path, paths):
         if not path.exists():
             raise SystemExit(f"{path} does not exist")
-        files += sorted(path.rglob("*.pt")) if path.is_dir() else [path]
+        for file in sorted(path.rglob("*.pt")) if path.is_dir() else [path.resolve()]:
+            if file.is_symlink():
+                print(f"a link, left alone: {file} -> {file.resolve()}")
+            else:
+                files.append(file)
     return files
 
 
-def moved(path: Path, backup: Path) -> Path:
-    """Where `path` goes under `backup`: its absolute path without the leading slash."""
+def back_up(path: Path, backup: Path) -> Path:
+    """`path` copied under `backup`, at its absolute path without the leading slash, unless a
+    copy is there. The copy takes its name once it is whole."""
     absolute = path.resolve()
-    return backup / absolute.relative_to(absolute.anchor)
+    kept = backup / absolute.relative_to(absolute.anchor)
+    if not kept.exists():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        temporary = kept.with_name(kept.name + ".tmp")
+        shutil.copy2(path, temporary)
+        temporary.replace(kept)
+    return kept
+
+
+def convert_file(path: Path, map_path: Path, backup: Path) -> None:
+    kept = back_up(path, backup)
+    if file_hash(str(kept)) != file_hash(str(path)):
+        raise RuntimeError(f"{kept} exists already and differs")
+    temporary = path.with_name(path.name + ".tmp")
+    write_converted(path, temporary)
+    shutil.copymode(path, temporary)
+    # The map line comes before the swap: a stop between the two leaves a line for a file that
+    # is still the old one, and the next run converts it to the same bytes.
+    with map_path.open("a") as file:
+        file.write(f"{file_hash(str(path))}\t{file_hash(str(temporary))}\t{path.resolve()}\n")
+    temporary.replace(path)
+    file_hash.cache_clear()
 
 
 def convert(paths, map_path: Path, backup: Path | None = None, apply: bool = False) -> dict:
-    """The checkpoints command. Returns {"converted": files, "left": files that name no old
-    class}; without `apply` nothing is written and "converted" is what would be."""
-    result = {"converted": [], "left": []}
+    """The checkpoints command. Returns {"converted": files, "left": files that name no
+    class, "failed": files that could not be converted, unchanged}; without `apply` nothing is
+    written and "converted" is what would be."""
+    result = {"converted": [], "left": [], "failed": []}
     for path in checkpoint_files(paths):
-        names = classes(path)
-        if not names:
-            result["left"].append(path)
+        try:
+            names = classes(path)
+            if names and apply:
+                convert_file(path, map_path, backup)
+        except Exception as error:  # whatever is wrong with one file, the others go on
+            print(f"NOT converted: {path}: {type(error).__name__}: {error}")
+            result["failed"].append(path)
             continue
-        result["converted"].append(path)
-        if not apply:
-            print(f"would convert {path}: {len(names)} classes")
-            continue
-        kept = moved(path, backup)
-        if kept.exists() and file_hash(str(kept)) != file_hash(str(path)):
-            raise SystemExit(f"{kept} exists already and differs: {path} was not converted")
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        write_renamed(path, temporary)
-        # The map line comes before the swap: a stop between the two leaves a line for a file
-        # that is still the old one, and the next run converts it to the same bytes.
-        with map_path.open("a") as file:
-            file.write(f"{file_hash(str(path))}\t{file_hash(str(temporary))}\t{path.resolve()}\n")
-        shutil.copy2(path, kept)
-        temporary.replace(path)
-        file_hash.cache_clear()
-        print(f"converted {path}")
+        result["converted" if names else "left"].append(path)
+        if names:
+            print(f"{'converted' if apply else 'would convert'} {path}")
     return result
 
 
@@ -223,24 +260,26 @@ def rewrite_store(path: Path, hashes: dict[str, str], apply: bool = False) -> di
 
 
 def rewrite_ratings(
-    directory: Path, hashes: dict[str, str], backup: Path | None = None, apply: bool = False
+    directory: Path, map_path: Path, backup: Path | None = None, apply: bool = False
 ) -> dict[str, dict]:
     """The ratings command: {store's name: rewrite_store's counts}."""
     stores = sorted(directory.glob("*.sqlite"))
     if not stores:
         raise SystemExit(f"no *.sqlite in {directory}")
-    results, ids = {}, {}
-    for store in stores:
-        if apply:
-            backup.mkdir(parents=True, exist_ok=True)
-            if (backup / store.name).exists():
-                raise SystemExit(f"{backup / store.name} exists already: {store} was not changed")
-            source, copy = sqlite3.connect(str(store)), sqlite3.connect(str(backup / store.name))
-            source.backup(copy)
-            source.close()
-            copy.close()
-        results[store.name] = counts = rewrite_store(store, hashes, apply)
-        ids |= counts["ids"]
+    hashes = read_map(map_path)
+    found = {store: rewrite_store(store, hashes) for store in stores}
+    ids = {old: new for counts in found.values() for old, new in counts["ids"].items()}
+    # An earlier run may have stopped between the stores, which then name no old id any more,
+    # and the reports.
+    ids_path = map_path.with_name(map_path.name + ".ids")
+    if ids_path.exists():
+        ids |= json.loads(ids_path.read_text())
+    if apply:
+        write_whole(ids_path, json.dumps(ids, indent=1))
+    for store, counts in found.items():
+        if apply and counts["agents"]:
+            back_up_store(store, backup)
+            rewrite_store(store, hashes, apply=True)
         print(
             f"{store.name}: {counts['agents']} agents and {counts['games']} of "
             f"{counts['games_in_store']} games"
@@ -254,11 +293,31 @@ def rewrite_ratings(
             continue
         print(f"{report.relative_to(directory)}: its agents' ids")
         if apply:
-            kept = backup / report.relative_to(directory)
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(report, kept)
-            report.write_text(renamed)
-    return results
+            back_up(report, backup)
+            write_whole(report, renamed)
+    return {store.name: counts for store, counts in found.items()}
+
+
+def write_whole(path: Path, text: str) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    temporary.replace(path)
+
+
+def back_up_store(path: Path, backup: Path) -> Path:
+    """back_up for a store: SQLite's own copy, so a write-ahead log is in it."""
+    absolute = path.resolve()
+    kept = backup / absolute.relative_to(absolute.anchor)
+    if not kept.exists():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        temporary = kept.with_name(kept.name + ".tmp")
+        temporary.unlink(missing_ok=True)
+        source, copy = sqlite3.connect(str(path)), sqlite3.connect(str(temporary))
+        source.backup(copy)
+        source.close()
+        copy.close()
+        temporary.replace(kept)
+    return kept
 
 
 def main(argv=None) -> None:
@@ -280,10 +339,15 @@ def main(argv=None) -> None:
     if arguments.command == "checkpoints":
         result = convert(arguments.paths, arguments.map, arguments.backup, arguments.apply)
         converted = "converted" if arguments.apply else "to convert"
-        print(f"{len(result['converted'])} {converted}, {len(result['left'])} left alone")
+        failed = result["failed"]
+        print(
+            f"{len(result['converted'])} {converted}, {len(result['left'])} left alone, "
+            f"{len(failed)} not readable"
+        )
+        if failed:
+            raise SystemExit(f"look at the {len(failed)} files named above, then run this again")
     else:
-        hashes = read_map(arguments.map)
-        rewrite_ratings(arguments.directory, hashes, arguments.backup, arguments.apply)
+        rewrite_ratings(arguments.directory, arguments.map, arguments.backup, arguments.apply)
     if not arguments.apply:
         print("dry run: nothing written (--apply --backup DIR writes)")
 

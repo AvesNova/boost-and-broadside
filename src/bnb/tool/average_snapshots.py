@@ -37,7 +37,12 @@ from torch import Tensor
 
 from bnb import model
 from bnb.learn.pool import SNAPSHOTS
-from bnb.learn.weights import LIVE_SNAPSHOT_PREFIX, load_checkpoint, policy_weights
+from bnb.learn.weights import (
+    LIVE_SNAPSHOT_PREFIX,
+    load_checkpoint,
+    policy_weights,
+    write_checkpoint,
+)
 
 DECAYS = (0.8, 0.9, 0.95, 0.98)
 WINDOWS = (10, 25, 50)
@@ -131,12 +136,6 @@ def averaged_checkpoint(
     }
 
 
-def save(path: Path, checkpoint: dict) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    torch.save(checkpoint, temporary)
-    temporary.replace(path)
-
-
 def build(
     run,
     out,
@@ -175,7 +174,7 @@ def build(
 
     def write(name: str, parameters: dict[str, Tensor], **entry) -> None:
         averaged = {**common, **entry}
-        save(
+        write_checkpoint(
             out / name, averaged_checkpoint(template_checkpoint, last["live"], parameters, averaged)
         )
         written[name] = averaged

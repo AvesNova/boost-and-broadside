@@ -46,7 +46,8 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   representation health, the update sizes, the training games' statistics.
 - `autosize.py`: `choose`, the memory probe behind `--auto-size` (below "Team sizes and the
   memory probe").
-- `weights.py`: `WeightAverages` (EMA and uniform), checkpoints.
+- `weights.py`: `WeightAverages` (EMA and uniform), checkpoints: tensors and plain values only,
+  an object of the code as its class's name and fields (`CLASSES`).
 - `pool.py`: `League` (the pool of members and tallies, every member resident: level 1
   `allocate` of the network slots, level 2 `draw` / `member_draws` / `member_routes`, closing
   and draining slots, the persona parameter table), `SnapshotSchedule`, `retained`.

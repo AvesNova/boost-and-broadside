@@ -19,15 +19,46 @@ averages are the same on every rank; a checkpoint holds them and the count, so a
 continues them.
 
 Buffers are not averaged; a policy loaded with averaged weights keeps its own buffers.
+
+A checkpoint file holds tensors and plain values only, so it loads without running any code
+from the file (torch's weights_only) and names no module: an object of the code, a config or
+the game's state, is written as its class's name and fields (`packed`), and load_checkpoint
+builds it again (`unpacked`). A field added to a class later takes its default.
 """
 
 import dataclasses
+import pickle
 from pathlib import Path
 
 import torch
 from torch import Tensor, nn
 
+from bnb.contract import Constants, State
 from bnb.learn.config import LearnConfig, stage_warmup_steps
+from bnb.learn.packing import PackedCarry, PackedGames, PackLayout, Part
+from bnb.learn.rewards import Ledger
+from bnb.learn.rollout import CollectCarry
+from bnb.model.geometry import GeometryColumn
+from bnb.model.policy import ModelConfig, NextStateColumn
+
+# The classes a checkpoint may hold, by the name it writes for each.
+CLASSES = {
+    kind.__name__: kind
+    for kind in (
+        ModelConfig,
+        NextStateColumn,
+        GeometryColumn,
+        State,
+        Constants,
+        CollectCarry,
+        Ledger,
+        PackedGames,
+        PackedCarry,
+        PackLayout,
+        Part,
+    )
+}
+CLASS_KEY = "__class__"
 
 
 class WeightAverages:
@@ -78,25 +109,58 @@ class WeightAverages:
         self.count = state["count"]
 
 
+def packed(value):
+    """`value` as a checkpoint file holds it: tensors and plain values as they are, containers
+    entry by entry, an object of CLASSES as {CLASS_KEY: its class's name, field: value}.
+    TypeError for anything else, so a run fails as it saves and not as it loads."""
+    kind = type(value)
+    if value is None or kind in (bool, int, float, str) or isinstance(value, Tensor):
+        return value
+    if isinstance(value, dict):
+        return {key: packed(item) for key, item in value.items()}
+    if kind in (list, tuple):
+        return kind(packed(item) for item in value)
+    if CLASSES.get(kind.__name__) is kind:
+        fields = {
+            field.name: packed(getattr(value, field.name)) for field in dataclasses.fields(kind)
+        }
+        return {CLASS_KEY: kind.__name__, **fields}
+    raise TypeError(f"a checkpoint cannot hold a {kind.__module__}.{kind.__qualname__}")
+
+
+def unpacked(value):
+    """`packed`'s value back."""
+    if isinstance(value, dict):
+        fields = {key: unpacked(item) for key, item in value.items() if key != CLASS_KEY}
+        return CLASSES[value[CLASS_KEY]](**fields) if CLASS_KEY in value else fields
+    if type(value) in (list, tuple):
+        return type(value)(unpacked(item) for item in value)
+    return value
+
+
+def write_checkpoint(path, content: dict) -> None:
+    """`content` packed into one file, written to a temporary file that then replaces `path`
+    (a write that fails part way leaves the previous file whole)."""
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("wb") as file:  # given a name, torch writes that name into the file
+        torch.save(packed(content), file)
+    temporary.replace(path)
+
+
 def save_checkpoint(
     path, policy: nn.Module, averages: WeightAverages, config: LearnConfig, **extra
 ) -> None:
     """The live weights, both averages, the model's and the learner's configs, and `extra`
-    (stage, updates, steps, the teacher term, ...) in one file, written to a temporary file
-    that then replaces `path` (a write that fails part way leaves the previous file whole)."""
-    path = Path(path)
-    temporary = path.with_name(path.name + ".tmp")
-    torch.save(
-        {
-            "model_config": policy.config,
-            "learn_config": dataclasses.asdict(config),
-            "live": policy.state_dict(),
-            "averages": averages.state(),
-            **extra,
-        },
-        temporary,
-    )
-    temporary.replace(path)
+    (stage, updates, steps, the teacher term, ...) in one file (write_checkpoint)."""
+    content = {
+        "model_config": policy.config,
+        "learn_config": dataclasses.asdict(config),
+        "live": policy.state_dict(),
+        "averages": averages.state(),
+        **extra,
+    }
+    write_checkpoint(path, content)
 
 
 LIVE_SNAPSHOT_PREFIX = "live_"
@@ -123,8 +187,14 @@ def save_live_snapshot(directory, policy: nn.Module, steps: int, update: int) ->
 
 
 def load_checkpoint(path, device=None) -> dict:
-    """A checkpoint written by save_checkpoint (this project's own files: full unpickling)."""
-    return torch.load(path, map_location=device, weights_only=False)
+    """A checkpoint written by write_checkpoint or save_checkpoint."""
+    try:
+        return unpacked(torch.load(path, map_location=device, weights_only=True))
+    except pickle.UnpicklingError:  # torch's text advises full unpickling: not shown
+        raise ValueError(
+            f"{path} is not in today's checkpoint format; toolbox/rename/lean_to_bnb.py converts "
+            "files from before 2026-12-22"
+        ) from None
 
 
 def policy_weights(checkpoint: dict, which: str) -> dict[str, Tensor]:

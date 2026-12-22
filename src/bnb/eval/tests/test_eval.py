@@ -713,21 +713,22 @@ def test_a_checkpoint_with_the_three_level_critic_still_plays(tmp_path):
     """Checkpoints from before the five reward levels (a critic of damage, kill_death and
     outcome; the learner's per-level settings with five entries) load and play for evaluation:
     the evaluator builds the policy from the checkpoint's own model config."""
-    from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
+    from bnb.learn import LearnConfig, WeightAverages, load_checkpoint, save_checkpoint
+    from bnb.learn.weights import write_checkpoint
 
     torch.manual_seed(0)
     old_config = model.ModelConfig(value_level_names=("damage", "kill_death", "outcome"))
     policy = model.Policy(old_config)
     path = tmp_path / "old.pt"
     save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
-    checkpoint = torch.load(path, weights_only=False)
+    checkpoint = load_checkpoint(path)
     checkpoint["learn_config"].update(
         reward_weights=(2.74, 2.67, 20.0, 20.0, 10.0),
         value_low=(-5.1, -10.0, -1.0, -1.0, -10.0),
         value_high=(5.1, 10.0, 1.0, 1.0, 10.0),
         value_knee=(0.067, 0.82, 0.0, 0.0, 0.0),
     )
-    torch.save(checkpoint, path)
+    write_checkpoint(path, checkpoint)
     store = Store(tmp_path / "s.sqlite")
     evaluator = Evaluator(store, GAME, device="cpu", envs=4, segment=8)
     old = NetworkAgent(str(path), "live")

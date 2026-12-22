@@ -1,20 +1,20 @@
-"""The rename's converter, on throwaway checkpoints: a file of today's code, its classes put
-back under the old package name."""
+"""The converter of old checkpoints, on throwaway ones: today's content pickled the old way,
+its classes under the old package name."""
 
 import dataclasses
 import importlib.util
 import json
-import shutil
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
 import torch
 
-from bnb import game, model
+from bnb import contract, game, model
 from bnb.eval import NetworkAgent, ScriptedAgent, Store
 from bnb.eval.store import file_hash
-from bnb.learn import LearnConfig, WeightAverages, load_checkpoint, save_checkpoint
+from bnb.learn import LearnConfig, WeightAverages, load_checkpoint, save_checkpoint, weights
 
 SPEC = importlib.util.spec_from_file_location(
     "lean_to_bnb", Path(__file__).resolve().parents[1] / "rename" / "lean_to_bnb.py"
@@ -22,6 +22,20 @@ SPEC = importlib.util.spec_from_file_location(
 lean_to_bnb = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(lean_to_bnb)
 SMALL = model.ModelConfig(blocks=1)
+
+
+def write_old(path, content: dict) -> None:
+    """`content` as the old code saved it: a pickle of its objects, every class of the package
+    under `lean`."""
+    with pytest.MonkeyPatch.context() as patch:
+        for kind in weights.CLASSES.values():
+            old = "lean" + kind.__module__.removeprefix("bnb")
+            parts = old.split(".")
+            for count in range(1, len(parts) + 1):
+                today = sys.modules[".".join(["bnb", *parts[1:count]])]
+                patch.setitem(sys.modules, ".".join(parts[:count]), today)
+            patch.setattr(kind, "__module__", old)
+        torch.save(content, path)
 
 
 @pytest.fixture
@@ -35,7 +49,7 @@ def files(tmp_path):
     save_checkpoint(today, policy, WeightAverages(policy, LearnConfig()), LearnConfig(), **extra)
     run = tmp_path / "run"
     (run / "snapshots").mkdir(parents=True)
-    lean_to_bnb.write_renamed(today, run / "rl.pt", old="bnb", new="lean")
+    write_old(run / "rl.pt", load_checkpoint(today))
     torch.save({"live": policy.state_dict()}, run / "snapshots" / "000000000007.pt")
     return run, today
 
@@ -50,7 +64,7 @@ def test_an_old_checkpoint_loads_again_with_every_value(files, tmp_path):
     run, today = files
     old = run / "rl.pt"
     assert "lean.model.policy.ModelConfig" in lean_to_bnb.classes(old)
-    with pytest.raises(ModuleNotFoundError, match="lean"):
+    with pytest.raises(ValueError, match="lean_to_bnb.py"):
         load_checkpoint(old, "cpu")
     before = old.read_bytes()
     snapshot = (run / "snapshots" / "000000000007.pt").read_bytes()
@@ -65,7 +79,7 @@ def test_an_old_checkpoint_loads_again_with_every_value(files, tmp_path):
         b = expected[part] if part == "live" else expected["averages"][part]
         assert all(torch.equal(a[name], b[name]) for name in b)
     # The old file is kept, the tensors-only one is untouched, and a second run finds nothing.
-    kept = lean_to_bnb.moved(old, tmp_path / "backup")
+    kept = lean_to_bnb.back_up(old, tmp_path / "backup")
     assert kept.read_bytes() == before
     assert (run / "snapshots" / "000000000007.pt").read_bytes() == snapshot
     assert list(lean_to_bnb.read_map(map_path)) == [file_hash(str(kept))]
@@ -90,6 +104,29 @@ def test_a_run_stopped_before_the_swap_finishes(files, tmp_path):
     converted(run, tmp_path)
     assert len(map_path.read_text().splitlines()) == 2 and len(lean_to_bnb.read_map(map_path)) == 1
     assert lean_to_bnb.classes(run / "rl.pt") == []
+
+
+def test_links_modes_copies_and_unreadable_files(files, tmp_path, capsys):
+    """A link stays a link and a file keeps its mode; two copies of a file give one new hash
+    (the map holds one per old hash); a broken file is named and the others are converted; a
+    half-written backup copy is no backup."""
+    run, _ = files
+    (run / "copy.pt").write_bytes((run / "rl.pt").read_bytes())
+    (run / "link.pt").symlink_to("rl.pt")
+    (run / "broken.pt").write_bytes(b"not a checkpoint")
+    (run / "rl.pt").chmod(0o600)
+    kept = tmp_path / "backup" / (run / "rl.pt").relative_to("/")
+    kept.parent.mkdir(parents=True)
+    kept.with_name("rl.pt.tmp").write_bytes(b"half")
+    result = lean_to_bnb.convert([run], tmp_path / "map.tsv", tmp_path / "backup", apply=True)
+    assert [path.name for path in result["converted"]] == ["copy.pt", "rl.pt"]
+    assert [path.name for path in result["failed"]] == ["broken.pt"]
+    assert "NOT converted" in (printed := capsys.readouterr().out) and "broken.pt" in printed
+    assert (run / "link.pt").is_symlink() and (run / "rl.pt").stat().st_mode & 0o777 == 0o600
+    assert len(lean_to_bnb.read_map(tmp_path / "map.tsv")) == 1
+    assert load_checkpoint(run / "link.pt")["steps"] == 7
+    with pytest.raises(SystemExit):
+        lean_to_bnb.main(["checkpoints", str(run), "--map", str(tmp_path / "map.tsv")])
 
 
 def test_the_stored_games_follow_the_converted_file(files, tmp_path):
@@ -125,12 +162,17 @@ def test_the_stored_games_follow_the_converted_file(files, tmp_path):
     report = pool / "rate-a" / "report.json"
     report.write_text(json.dumps({"decision": {"arm": old[0], "control": stranger.id}}))
 
-    hashes = lean_to_bnb.read_map(converted(run, tmp_path))
-    dry = lean_to_bnb.rewrite_ratings(pool, hashes)["store-1v1.sqlite"]
+    map_path = converted(run, tmp_path)
+    dry = lean_to_bnb.rewrite_ratings(pool, map_path)["store-1v1.sqlite"]
     assert (dry["agents"], dry["games"], dry["unknown"]) == (len(old), 3 * len(old), [])
     assert old[0] in report.read_text()
     kept = tmp_path / "backup-ratings"
-    assert lean_to_bnb.rewrite_ratings(pool, hashes, kept, apply=True)["store-1v1.sqlite"] == dry
+    # A run that stops after the stores, before the reports: the next one finishes the reports.
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(OSError):
+        patch.setattr(lean_to_bnb, "back_up", lambda *_: (_ for _ in ()).throw(OSError("stopped")))
+        lean_to_bnb.rewrite_ratings(pool, map_path, kept, apply=True)
+    assert old[0] in report.read_text()
+    lean_to_bnb.rewrite_ratings(pool, map_path, kept, apply=True)
 
     file_hash.cache_clear()
     new = [dataclasses.replace(agent).id for agent in agents]
@@ -148,11 +190,10 @@ def test_the_stored_games_follow_the_converted_file(files, tmp_path):
     ]
     decision = json.loads(report.read_text())["decision"]
     assert decision == {"arm": new[0], "control": stranger.id}
-    backed_up = sqlite3.connect(kept / "store-1v1.sqlite")
+    backed_up = sqlite3.connect(lean_to_bnb.back_up_store(pool / "store-1v1.sqlite", kept))
     assert set(old) <= {row[0] for row in backed_up.execute("SELECT id FROM agents")}
     # Again: nothing left to rewrite.
-    shutil.rmtree(kept)
-    again = lean_to_bnb.rewrite_ratings(pool, hashes, kept, apply=True)["store-1v1.sqlite"]
+    again = lean_to_bnb.rewrite_ratings(pool, map_path, kept, apply=True)["store-1v1.sqlite"]
     assert again["agents"] == again["games"] == 0
 
 
@@ -168,3 +209,21 @@ def test_an_agent_whose_id_its_description_does_not_give_is_left_alone(files, tm
     store.connection.close()
     counts = lean_to_bnb.rewrite_store(path, {file_hash(agent.checkpoint): "f" * 16}, apply=True)
     assert counts["unknown"] == ["odd"] and counts["agents"] == 0
+
+
+def test_an_old_file_gets_the_settings_and_loses_the_game_it_predates(tmp_path, capsys):
+    """A setting the file lacks takes its run's value (ModelConfig's and the learner's), and a
+    game state without a field of today's is left out: the weights still load."""
+    config = dataclasses.replace(SMALL)
+    del config.__dict__["game_token"]
+    learn = dataclasses.asdict(LearnConfig())
+    del learn["lopsided_spread"]
+    state = contract.State.__new__(contract.State)  # no field at all
+    old = tmp_path / "old.pt"
+    write_old(old, {"model_config": config, "learn_config": learn, "steps": 7, "game_state": state})
+    lean_to_bnb.write_converted(old, tmp_path / "new.pt")
+    loaded = load_checkpoint(tmp_path / "new.pt")
+    assert loaded["model_config"].game_token == "full" != model.ModelConfig().game_token
+    assert loaded["learn_config"]["lopsided_spread"] == 0.0 != LearnConfig().lopsided_spread
+    assert loaded["steps"] == 7 and "game_state" not in loaded
+    assert "cannot be resumed" in capsys.readouterr().out

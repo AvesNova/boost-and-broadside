@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/train.py, src/bnb/learn/rollout.py, src/bnb/learn/rewards.py, src/bnb/learn/returns.py, src/bnb/learn/training.py, src/bnb/learn/store.py, src/bnb/learn/weights.py, src/bnb/learn/config.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22
 ---
 
 # Learning
@@ -134,6 +134,10 @@ leaves the previous file whole. It holds:
 - from the trainer (`bnb.train.save_run`): the stage and its counters, the optimiser's
   state, the teacher term, the league, the games in progress with their carry, the random
   generators' states and the run's plan.
+
+The file holds tensors and plain values only: a config or a game state is written as its
+class's name and fields, and `bnb.learn.load_checkpoint` builds the object again. Loading runs
+no code from the file, and a class can move to another module without breaking old files.
 
 That is everything a resume needs to continue the run as if it had not stopped.
 

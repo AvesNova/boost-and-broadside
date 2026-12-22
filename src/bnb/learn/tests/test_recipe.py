@@ -22,6 +22,7 @@ from bnb.learn import (
     policy_weights,
     save_checkpoint,
     update,
+    weights,
 )
 from bnb.learn.returns import advantage_shares, advantage_sums
 from bnb.learn.rollout import (
@@ -357,8 +358,8 @@ def test_the_ema_and_the_uniform_average_follow_their_formulas():
         averages.update(policy, adam_steps=5 * (update_index + 1))  # warm-up ends after update 1
     for index, name in enumerate(dict(policy.named_parameters())):
         ema = history[1][index]  # the live weights at the warm-up's end
-        for weights in history[2:]:
-            ema = 0.8 * ema + 0.2 * weights[index]
+        for live in history[2:]:
+            ema = 0.8 * ema + 0.2 * live[index]
         assert torch.allclose(averages.ema[name], ema, atol=1e-6)
         uniform = torch.stack([weights[index] for weights in history[1:]]).mean(0)  # updates 1..4
         assert torch.allclose(averages.uniform[name], uniform, atol=1e-6)
@@ -423,6 +424,32 @@ def test_averages_are_never_fed_back_into_training():
         for parameter in twin.parameters():
             parameter.add_(1.0)
     assert all(torch.equal(snapshot[name], averages.ema[name]) for name in snapshot)
+
+
+def test_a_checkpoint_gives_back_every_kind_of_object_and_refuses_others(tmp_path):
+    """Catches a class, a nesting or a container type that a file does not give back (a packed
+    run's games and carry hold the most), and a value that would only fail as it loads."""
+    game = weights.Constants({"lift": 1.5}, {"drag": (0, 1)}, torch.ones(1, 3))
+    ledger = weights.Ledger(torch.ones(2, 4, 4), torch.zeros(2, 4))
+    tensors = [torch.full((2,), float(index)) for index in range(7)]
+    part = weights.CollectCarry(*tensors[:5], None, *tensors[5:], ledger, torch.arange(2))
+    layout = weights.PackLayout((weights.Part(1, 2, 4, 1), weights.Part(4, 2, 1, 1)), 8, 4, "rows")
+    content = {
+        "config": model.ModelConfig(next_state_horizons=(1, 5)),
+        "game_state": weights.PackedGames([game, game]),
+        "carry": weights.PackedCarry(torch.zeros(1), [part, part], layout),
+        "plain": {"a": [1, (2.5, None)], 3: "text", "yes": True},
+    }
+    weights.write_checkpoint(tmp_path / "x.pt", content)
+    loaded = load_checkpoint(tmp_path / "x.pt")
+    assert loaded["config"] == content["config"] and loaded["plain"] == content["plain"]
+    assert loaded["carry"].layout == layout and len(loaded["carry"].parts) == 2
+    assert torch.equal(loaded["carry"].parts[1].ledger.ships, ledger.ships)
+    constants = loaded["game_state"].states[1]
+    assert constants.uniform == game.uniform and constants.columns == game.columns
+    assert torch.equal(constants.table, game.table) and constants.ship_type is None
+    with pytest.raises(TypeError, match="Path"):
+        weights.write_checkpoint(tmp_path / "y.pt", {"out": tmp_path})
 
 
 def test_a_checkpoint_holds_the_live_weights_and_both_averages(tmp_path):

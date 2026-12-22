@@ -219,7 +219,7 @@ from bnb.learn.parallel import RANK_SEED_STRIDE, DataParallel
 from bnb.learn.pool import SNAPSHOTS, SnapshotSchedule
 from bnb.learn.schedule_free import ScheduleFreeAdamW
 from bnb.learn.training import OPTIMISERS, OPTIONAL_MEASURES
-from bnb.learn.weights import save_live_snapshot
+from bnb.learn.weights import save_live_snapshot, write_checkpoint
 from bnb.model.temporal import RECURRENCES
 
 # Shown on each update's line, in this order (the rest of the metrics are not printed).
@@ -495,17 +495,15 @@ def save_run(
     if parallel is not None and not parallel.main:
         share = rank_path(path, parallel.rank)
         share.parent.mkdir(parents=True, exist_ok=True)
-        temporary = share.with_name(share.name + ".tmp")
-        torch.save(
+        write_checkpoint(
+            share,
             {
                 "league": stage.league.state(),
                 "game_state": stage.state,
                 "carry": stage.carry.without_deals(),
                 "random": random_states(generator, device, deals),
             },
-            temporary,
         )
-        temporary.replace(share)
     if parallel is not None:
         parallel.barrier()
         if not parallel.main:
