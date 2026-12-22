@@ -136,14 +136,19 @@ jobs:
         run: >
           uv run --no-sync python -m bnb.view.live --ships-per-team 4 --seed 0
           --offscreen frames --frames 30
-      - name: Every frame was written and the last is not blank
+      - name: Every frame was written and the last shows the battlefield
         run: |
           test "$(ls frames/*.png | wc -l)" -eq 30
           uv run --no-sync python - <<'PY'
           from PIL import Image
 
-          colours = Image.open("frames/frame_0029.png").convert("RGB").getcolors(maxcolors=1 << 24)
-          assert len(colours) > 50, f"the frame holds {len(colours)} colours: a blank render?"
+          # The middle of the frame: the interface's cards are at its edges, so a battlefield
+          # that draws nothing leaves the middle one flat colour.
+          frame = Image.open("frames/frame_0029.png").convert("RGB")
+          width, height = frame.size
+          middle = frame.crop((width // 4, height // 4, 3 * width // 4, 3 * height // 4))
+          colours = len(middle.getcolors(maxcolors=1 << 24))
+          assert colours > 50, f"the middle of the frame holds {colours} colours: a blank render?"
           PY
       - uses: actions/upload-artifact@v5
         if: always()
