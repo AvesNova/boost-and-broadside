@@ -2,7 +2,7 @@
 
 One row per run, between the markers below. The Name and Full words columns are written
 from the code and the state registry (`python -m bnb.runcodes render`); never edit them by
-hand. How the codes work and how to add a run: [run-codes.md](run-codes.md). Directories are
+hand. How the codes work and how to add a run: [run-codes.md](../explanation/run-codes.md). Directories are
 relative to `~/avesnova/boost-and-broadside`; a full run (BC then RL in one directory) has a BC
 row and an RL row that share the directory and the resolved config. Elo columns are
 1v1/4v4/16v16/64v64 on the rung set of the named rating output (different outputs are different
@@ -236,8 +236,8 @@ Names are the directories under `data/runs`.
 |---|---|---|
 | `dry-2026-11-28` (bc, rl) | BC and RL dry runs of the core | RL win rate vs the scripted teacher 0.89-0.90 at update 75 |
 | `arm1-tol10-2026-11-29` (bc, rl) | BC with the tolerance-10 teacher; RL is arm 1b | arm 1b ~1,560 Elo on the new teacher's scale |
-| `arm2-wide-2026-11-29` (rl) | arm 2 RL (worktree v2-run22 at a5355b37) | see queue.md 2026-11-29 |
-| `arm3-2026-11-29` (bc, rl) | one 512-tick segment instead of 4 x 128 | see queue.md 2026-11-29 |
+| `arm2-wide-2026-11-29` (rl) | arm 2 RL (worktree v2-run22 at a5355b37) | see records:queue.md 2026-11-29 |
+| `arm3-2026-11-29` (bc, rl) | one 512-tick segment instead of 4 x 128 | see records:queue.md 2026-11-29 |
 | `arm4-2026-11-30` (bc, rl) | new teacher, BC and RL | ~1,650 Elo, the best pre-bump arm |
 | `arm5-nextstate-2026-11-30` (rl) | RL from arm 4's BC, next-state 0.1 -> 0.02 | level with arm 4 against scripted; 0.572 vs arm 4 at 4v4 |
 | `arm6-entropy-2026-11-30` (rl) | RL from arm 4's BC, entropy 0.01, league spare slots 8, capacity factor 2.0 | 4v4 0.963 (EMA) vs the yardstick |
