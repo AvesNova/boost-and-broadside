@@ -11,7 +11,6 @@ converts. A value shows as game_value * scale * k**-time_power.
 import math
 
 SYSTEMS = ("game", "real_metric", "real_imperial")
-LEGACY = {"real": "real_metric"}  # the old two-way switch
 NAMES = {
     "game": "Game (metric, game time)",
     "real_metric": "Real, metric",
@@ -43,8 +42,8 @@ RADIUS_GUIDES = {
 
 
 def system_of(name: str | None) -> str:
-    """A system's name (the old "real" is real_metric; None is game; unknown names raise)."""
-    name = LEGACY.get(name, name) or "game"
+    """A system's name (None is game; unknown names raise)."""
+    name = name or "game"
     if name not in SYSTEMS:
         raise ValueError(f"unknown units {name!r}; one of {SYSTEMS}")
     return name

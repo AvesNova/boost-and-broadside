@@ -153,7 +153,8 @@ def test_the_shooter_has_the_games_spawn_speed():
 def test_the_sustained_endpoint_returns_a_png_and_an_unsolvable_design_an_error():
     client = TestClient(app)
     response = client.post(
-        "/api/sustained.png", json={"preset": "p51d", "values": {"g_limit": 9.0}, "units": "real"}
+        "/api/sustained.png",
+        json={"preset": "p51d", "values": {"g_limit": 9.0}, "units": "real_metric"},
     )
     assert response.status_code == 200
     assert response.content[:8] == b"\x89PNG\r\n\x1a\n"

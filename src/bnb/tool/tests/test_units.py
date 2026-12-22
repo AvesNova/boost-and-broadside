@@ -30,7 +30,7 @@ def test_the_known_factors():
     for system in units.SYSTEMS:  # deg/s in all three
         assert units.label("angular_rate", system) == "deg/s"
     assert units.factor("angular_rate", "game", 2.0) == pytest.approx(180 / math.pi)
-    assert units.system_of("real") == "real_metric" and units.system_of(None) == "game"
+    assert units.system_of(None) == "game"
     with pytest.raises(ValueError):
         units.system_of("furlongs")
 
@@ -71,7 +71,7 @@ def test_presets_carry_the_units():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("system", [*units.SYSTEMS, "real"])
+@pytest.mark.parametrize("system", units.SYSTEMS)
 def test_the_chart_endpoints_accept_every_system(system):
     client = TestClient(app)
     for url in ("/api/doghouse.png", "/api/sustained.png"):

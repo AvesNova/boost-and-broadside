@@ -48,7 +48,7 @@ class DesignRequest(BaseModel):
     values: dict[str, float] | None = None
     time_scale: float = tuning.TIME_FACTOR
     units: str = "game"
-    fixed: dict[str, float] | None = None  # bnb.tool.units.SYSTEMS (the old "real" is real_metric)
+    fixed: dict[str, float] | None = None  # bnb.tool.units.SYSTEMS
 
 
 @app.exception_handler(tuning.SolveCancelled)

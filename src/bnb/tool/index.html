@@ -205,7 +205,7 @@ function choosePreset(keepProfile = false) {
     $("factor").value = String(state.time_scale);
   } else if (state) {                                      // restore a saved state (game units)
     $("factor").value = String(state.time_scale);
-    $("units").value = state.units === "real" ? "real_metric" : (state.units || "game");
+    $("units").value = state.units || "game";
     for (const [n, x] of Object.entries(state.values || {})) {
       const c = controlsByName[n]; if (!c) continue;
       c.game = +x; values[n] = +x;
