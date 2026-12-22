@@ -24,3 +24,4 @@ and record the new source hash.
 | game | 1 | eefff2b8 | no behaviour change: Five reward levels: contract level names split (damage -> damage_dealt/damage_taken, kill_death -> kill/death); policy docstring. No game or inference behaviour change. |
 | inference | 1 | f23315a0 | no behaviour change: Aggression dial input (ModelConfig.aggression_input, off by default; aggression=A agent spec): with it off the outputs are bitwise those of before; contract adds the gain and payment level names |
 | game | 1 | f23315a0 | no behaviour change: Aggression dial input (ModelConfig.aggression_input, off by default; aggression=A agent spec): with it off the outputs are bitwise those of before; contract adds the gain and payment level names |
+| game | 1 | 4633ea8b | no behaviour change: the package renamed lean to bnb (names, comments and paths only; equal rollouts) |
