@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/view/live.py, src/bnb/view/play/app.py, src/bnb/view/maps.py, src/bnb/view/replays.py]
-reviewed: 2026-12-22 18:16
+reviewed: 2026-12-22 20:16
 ---
 
 # Watch and fly a match in the viewer

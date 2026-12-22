@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/README.md, src/bnb/conftest.py, src/bnb/view/live.py, src/bnb/train.py]
-reviewed: 2026-12-22 18:06
+reviewed: 2026-12-22 20:16
 ---
 
 # A first run
@@ -58,5 +58,5 @@ tiny updates each, without compiling. The settings are `bnb.train.smoke_config`.
 prints its progress update by update. Without `--out` it saves no checkpoint and logs
 nothing to W&B.
 
-`src/bnb/README.md` lists the other commands: full training runs, evaluation, experiments and
-the web tool.
+`src/bnb/README.md` lists the other commands: full training runs, evaluation and the
+web tool.
