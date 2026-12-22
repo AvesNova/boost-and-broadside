@@ -25,6 +25,7 @@ Run as a script it writes doghouse-<type>-core[-real][-dark].png and
 doghouse-comparison-core[-dark].png into docs/rewrite/, where the committed ones are.
 """
 
+import argparse
 import math
 import os
 from pathlib import Path
@@ -610,6 +611,9 @@ def comparison(curves):
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    ).parse_args()  # no arguments: --help explains, anything else is refused
     curves = []
     for ship_type, name in enumerate(card.TYPE_NAMES):
         with tuning.flying(tuning.row_of(name)):

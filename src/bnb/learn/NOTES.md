@@ -102,9 +102,9 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
 
 ## The recipe
 
-- **Update:** 2,048 environments x 4 segments x 128 ticks (1,048,576 environment ticks), returns
-  chained over the 512 ticks of each seat and bootstrapped only at the end, 4 epochs, 32
-  minibatches, micro-batches of 8 views with gradient accumulation (speed only, per GPU), targets once per update.
+- **Update:** 2,048 environments x 1 segment x 512 ticks (1,048,576 environment ticks), returns
+  bootstrapped only at the end of a seat's ticks, 4 epochs, 32 minibatches, micro-batches of 2
+  views with gradient accumulation (speed only, per GPU), targets once per update.
 - **Levels** (author 2026-12-19; damage, kill_death and outcome from 2026-11-28 ~13:30):
   damage_dealt, damage_taken, kill, death and outcome train (section "Five reward levels and
   the aggression dial"); objective_progress and objective (no mode pays them yet) only with
@@ -171,7 +171,7 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
   advantages summed over levels and divided by their standard deviation, mean kept.
-- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29, queue item 28; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.1, hit 0.05, entropy
+- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29, queue item 28; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.02 (0.1 before 2026-11-30), hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the incoming-hit and damage heads
   (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL,
   queue item 27, as hit) 0.05. The pair, field-edge and map-edge terms are gone (queue item

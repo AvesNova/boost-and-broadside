@@ -37,8 +37,8 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 ## Shape
 
 Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 64, MLPs 4 x
-width, heads hidden 256, map memory width 64. Trunk tokens `[game, ship 0 .. N-1]`; fields are
-keys and values only. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
+width, heads hidden 256, map memory width 64. Trunk tokens `[ship 0 .. N-1]`; the fields
+and the game token (`game_token` "cross") are keys and values only, rows of the map memory. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
 recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
 default `width`). **2,248,967 parameters** with the five value levels (2,216,585 with three;
 2,215,305 at queue item 27, before the game
