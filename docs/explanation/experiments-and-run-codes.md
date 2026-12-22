@@ -1,6 +1,6 @@
 ---
-covers: [lean/runcodes/codes.py, lean/runcodes/settings.py, lean/runcodes/registry.py, lean/runcodes/names.py, lean/runcodes/manifest.py, lean/runcodes/resolve.py, lean/experiment/spec.py, lean/experiment/runner.py, lean/experiment/analysis.py]
-reviewed: 2026-12-21
+covers: [src/bnb/runcodes/codes.py, src/bnb/runcodes/settings.py, src/bnb/runcodes/registry.py, src/bnb/runcodes/names.py, src/bnb/runcodes/manifest.py, src/bnb/runcodes/resolve.py, src/bnb/experiment/spec.py, src/bnb/experiment/runner.py, src/bnb/experiment/analysis.py]
+reviewed: 2026-12-22
 ---
 
 # Experiments and run codes
@@ -8,26 +8,28 @@ reviewed: 2026-12-21
 Two tools answer the question "what exactly was this run?". A run code names a training
 run by its settings and its seed. An experiment
 is a committed plan of arms and seeds that is run, rated and analysed as a whole. They are
-separate packages, `lean/runcodes/` and `lean/experiment/`, and neither imports the other.
+separate packages, `src/bnb/runcodes/` and `src/bnb/experiment/`, and neither imports the other.
 
 ## Run codes
 
-A run code (`lean.runcodes.codes.RunCode`) has one part per stage.
+A run code (`bnb.runcodes.codes.RunCode`) has one part per stage.
 
 - A behaviour-cloning run is `B`{.plain}, a number and a seed letter.
 - A reinforcement-learning run adds `R`{.plain}, a number and a seed letter after the code
   of the BC run it started from.
+- A reinforcement-learning run that started from freshly initialised weights has no BC run:
+  its BC number is `SCRATCH_BC_NUMBER`, 0, and it has no BC row in the manifest.
 - A repeat of a run with the same state and seed takes a numbered suffix.
 
 The seed letter is the seed. The number is a configuration state.
-`lean.runcodes.codes.parse` accepts loose input, and `lean.runcodes.names.names` derives
+`bnb.runcodes.codes.parse` accepts loose input, and `bnb.runcodes.names.names` derives
 every other name from the code, so no name is typed by hand.
 
 <!-- runnable -->
 ```python
-from lean.runcodes.codes import parse
-from lean.runcodes.names import names
-from lean.runcodes.registry import Registry
+from bnb.runcodes.codes import parse
+from bnb.runcodes.names import names
+from bnb.runcodes.registry import Registry
 
 code = parse("b 1 a, r 1 b")
 found = names(code, Registry.load())
@@ -38,9 +40,9 @@ print(found.directory, found.unit, found.rating)
 
 ### What a number means
 
-A state is the flat list of a run's settings (`lean.runcodes.settings.flatten`). It starts
+A state is the flat list of a run's settings (`bnb.runcodes.settings.flatten`). It starts
 from a resolved config: the learner's, the model's and the game's configs with every field
-present, read from what the run left behind (`lean/runcodes/resolve.py`).
+present, read from what the run left behind (`src/bnb/runcodes/resolve.py`).
 
 Each setting has a class in `settings_map.json`.
 
@@ -53,10 +55,10 @@ Each setting has a class in `settings_map.json`.
 
 A `none` setting is left out of the state, so a setting that only changes speed, such as
 `micro_batch_views`, does not change a run's number. A setting the map does not list raises
-`lean.runcodes.settings.UnmappedSettingError`: a new setting gets no number until someone
+`bnb.runcodes.settings.UnmappedSettingError`: a new setting gets no number until someone
 has said which stage it affects.
 
-The registry (`lean.runcodes.registry.Registry`) is one append-only counter of states,
+The registry (`bnb.runcodes.registry.Registry`) is one append-only counter of states,
 shared by both stages. These rules make a number stable.
 
 - **A number, once used, means that state forever.**
@@ -72,13 +74,13 @@ epoch are a new state.
 
 ### Names and the manifest
 
-`lean.runcodes.names.stage_terms` turns a state into tags by comparing it with the
+`bnb.runcodes.names.stage_terms` turns a state into tags by comparing it with the
 baseline: the next-state coefficient always, then only the settings that differ. From the
 tags come a medium form, a
 full-word form, and the run's directory, unit and rating names.
 
 The run manifest is one Markdown table with a row per run
-(`lean.runcodes.manifest.Row`). A row keeps what no code derives, such as the commit, the
+(`bnb.runcodes.manifest.Row`). A row keeps what no code derives, such as the commit, the
 dates and the verdict. Its name columns are rewritten from the code and the registry, so
 a hand edit of them does not survive.
 
@@ -89,7 +91,7 @@ all the runs.
 
 ### The spec
 
-A spec is a TOML file (`lean.experiment.spec.parse`; the module's docstring has the
+A spec is a TOML file (`bnb.experiment.spec.parse`; the module's docstring has the
 format). It names the seeds, the budgets, the base settings, the arms and the rating. An
 arm is a set of changes to the learner's, the game's or the model's config over the base.
 Every field is checked against its config when the spec is read.
@@ -105,20 +107,20 @@ size. The analysis reports it first and labels everything else secondary.
 
 A spec's stage is `screen` or `confirm`. A screen is exploratory. A confirm is what gets
 reported, and it must run on seeds the screen never used: it names its screen specs, and
-`lean.experiment.spec.fresh_seed_conflicts` refuses a seed that those specs or the seed
+`bnb.experiment.spec.fresh_seed_conflicts` refuses a seed that those specs or the seed
 ledger's screen entries hold. The runner adds every spec's seeds to the ledger when it
 starts.
 
 ### The plan and the manifest
 
-`lean.experiment.runner.plan` orders the training jobs seed by seed: the shared BC, then
+`bnb.experiment.runner.plan` orders the training jobs seed by seed: the shared BC, then
 each arm's own BC and its RL. A stopped matrix therefore holds whole seeds. A job whose
 final checkpoint exists is skipped, and one with checkpoints resumes.
 
 The runner keeps a manifest of what ran: per job its folder, a hash of its settings, its
 status, and for every attempt the commit, the command, the times and the exit code. It
 refuses to start when the runs would not trace to one committed spec
-(`lean.experiment.runner.traceability_problems`): a spec outside the repository or not
+(`bnb.experiment.runner.traceability_problems`): a spec outside the repository or not
 committed, or tracked files with uncommitted changes. It also refuses a started experiment
 whose spec has since changed, and a commit other than the one the earlier runs used unless
 told to allow it.
@@ -136,7 +138,7 @@ When the runs are done, every RL run's final weights and the anchor are rated to
 one store, one team size at a time, in the spec's game with the standard spawn
 ([Evaluation](evaluation.md)).
 
-`lean.experiment.analysis.analyse` reads the ratings as a two-way table of arms by seeds.
+`bnb.experiment.analysis.analyse` reads the ratings as a two-way table of arms by seeds.
 Its model is: rating = mean + arm + seed + interaction + measurement, where the
 measurement's variance is the rating's squared standard error. From it come each arm's
 mean and seed spread, the paired differences against the baseline with an interval over

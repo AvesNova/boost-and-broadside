@@ -21,7 +21,7 @@ core-decisions.md, "Sight ellipse", checks (2026-11-25).*
 **Compile the training graphs static and make a second compile an error.** Static here
 means a recipe that never changes during a run, not identical calls: the league's table has
 a fixed capacity and empty slots are skipped. A recompile then fails the run at once in
-place of silently costing minutes (`StaticGraph` in `lean/contract.py`).
+place of silently costing minutes (`StaticGraph` in `src/bnb/contract.py`).
 *Source: core-decisions.md, "Static training graphs and the hot-path fixes" and "The
 training-path fixes" (2026-11-27).*
 
@@ -35,14 +35,14 @@ diagnostic whose compile was the largest of a cold start.
 
 **Write tiny fixed-size linear algebra out entry by entry.** The flight model's 2x2 matrix
 exponential, written as batched matrix products, was four library calls and 43% of the game
-step's GPU time. Written out elementwise (`_matrix_exponential` in `lean/game/core.py`) the
+step's GPU time. Written out elementwise (`_matrix_exponential` in `src/bnb/game/core.py`) the
 step went from 1.76 ms to 1.07 ms.
 *Source: core-decisions.md, "Bullet deflector and the runtime hit model", "Found on the way"
 (2026-11-27).*
 
 **Prefer one linear scan to a doubling scan for the recurrence and the returns.** The
 doubling scan had itself replaced a Python loop over time. A single linear scan as a kernel
-(`linear_scan` in `lean/model/scan.py`) cut the update's micro-batch step by 13.6% and
+(`linear_scan` in `src/bnb/model/scan.py`) cut the update's micro-batch step by 13.6% and
 lowered peak memory, with gradients equal within rounding.
 *Source: core-decisions.md, "The training-path fixes" (2026-11-27).*
 
@@ -65,7 +65,7 @@ joined.
 The estimate had been 1 to 3% of an update; the measurement was 15 to 20%. The slots are now
 run together over stacked weights.
 *Source: queue.md, "Log", entry "arm 3 RL at update 43" (about 2026-11-29);
-`lean/learn/NOTES.md`.*
+`src/bnb/learn/NOTES.md`.*
 
 **Know which part of the step grows with team size.** At equal ship slots per step the hit
 test was 9.7% of a game step at 4v4 and 34% at 64v64, and sight grew likewise, while flight

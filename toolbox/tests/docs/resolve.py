@@ -9,13 +9,11 @@ import importlib.util
 import pathlib
 import re
 import shlex
-import sys
 
 from . import names
-from .pages import PREFIXES, ROOT
+from .pages import HOOK, PREFIXES, ROOT
 
-if str(ROOT) not in sys.path:  # the scripts are a top-level directory, not installed
-    sys.path.insert(0, str(ROOT))
+HOOK.add_paths()  # the checkout's package, and the scripts (a top-level directory, not installed)
 
 
 def _attribute(owner, name: str):
@@ -152,7 +150,7 @@ def _sources(module: str) -> list[pathlib.Path] | None:
     """The files that can define the flags of `python -m module`: the module's file, or for
     a package (run through its `__main__`) every module of the package, where its
     subcommands' parsers live. None if there is no such command."""
-    path = ROOT.joinpath(*module.split("."))
+    path = HOOK.source_path(module)
     if path.with_suffix(".py").is_file():
         return [path.with_suffix(".py")]
     if (path / "__main__.py").is_file():

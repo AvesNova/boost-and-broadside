@@ -1,7 +1,7 @@
 """The docstring report: public modules, classes, functions and methods of the code and the
 scripts whose docstring is missing or one word.
 
-    PYTHONPATH=. uv run --no-sync python -m toolbox.tests.docs.docstrings
+    PYTHONPATH=src uv run --no-sync python -m toolbox.tests.docs.docstrings
 
 Public means no leading underscore in the name or in any enclosing module or class. Methods
 of public classes are listed; dunder methods and test code are not. The reference is
@@ -13,7 +13,7 @@ import ast
 import collections
 
 from . import names
-from .pages import PREFIXES, ROOT
+from .pages import HOOK, PREFIXES
 
 KINDS = ("module", "class", "function", "method")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
@@ -43,7 +43,7 @@ def survey() -> tuple[list[tuple[str, str]], dict[str, int]]:
             missing.append((kind, name))
 
     for prefix in PREFIXES:
-        for path in sorted((ROOT / prefix).rglob("*.py")):
+        for path in sorted(HOOK.source_path(prefix).rglob("*.py")):
             module = names.module_name(path)
             if _test_code(module) or any(not _public(part) for part in module.split(".")):
                 continue

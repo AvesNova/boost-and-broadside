@@ -1,10 +1,10 @@
 """Compile tripwire: a cold compile of every training graph, against a recorded baseline.
 
-    PYTHONPATH=. python toolbox/benchmarks/compile_check.py [--update-baseline]
+    PYTHONPATH=src python toolbox/benchmarks/compile_check.py [--update-baseline]
         [--baseline compile_baseline.json] [--operations-tolerance 0.10] [--time-tolerance 0.25]
 
-Run it at the end of every step that touches lean/ (on the GPU; about 4 minutes on the
-laptop's 4070). It runs the run's two stages in miniature with lean.learn.compiled's graphs
+Run it at the end of every step that touches src/bnb/ (on the GPU; about 4 minutes on the
+laptop's 4070). It runs the run's two stages in miniature with bnb.learn.compiled's graphs
 and a fresh, empty inductor cache (a temporary TORCHINDUCTOR_CACHE_DIR, so the compile is
 cold): 64 environments, one 16-tick segment and one BC update with the scripted agent the
 only league member (no network), then the league opened (RL's start) with two snapshots, one
@@ -79,7 +79,7 @@ def counting_backend(name: str):
 
 
 def instrument() -> None:
-    """torch.compile with the counting backend (lean.learn.compiled calls torch.compile)."""
+    """torch.compile with the counting backend (bnb.learn.compiled calls torch.compile)."""
     original = torch.compile
 
     def compile_counted(model=None, **keywords):
@@ -93,8 +93,8 @@ def instrument() -> None:
 
 def run(game_settings: dict) -> float:
     """The miniature run (module docstring); returns seconds from process start to its end."""
-    from lean import game, model, scripted
-    from lean.learn import (
+    from bnb import game, model, scripted
+    from bnb.learn import (
         League,
         LearnConfig,
         Opponent,
@@ -104,7 +104,7 @@ def run(game_settings: dict) -> float:
         make_optimiser,
         start,
     )
-    from lean.learn import update as learn_update
+    from bnb.learn import update as learn_update
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)

@@ -24,7 +24,7 @@ tools = [
     "uvicorn>=0.30",
     "websockets>=13",
     "matplotlib>=3.10",
-    # Full-store SD-Elo and its calibration report (python -m lean.eval sd-elo).
+    # Full-store SD-Elo and its calibration report (python -m bnb.eval sd-elo).
     "scipy>=1.16",
     "wandb-workspaces>=0.4.13",
     # The scripted agent's screening (docs/rewrite/scripted-screening.md).
@@ -33,12 +33,12 @@ tools = [
     "shap>=0.47",
     # The short CMA-ES search of the yardstick (docs/rewrite/scripted-screening.md).
     "cma>=4.0",
-    # Run and rating backups to the Hugging Face hub (python -m lean.tool.hf_backup).
+    # Run and rating backups to the Hugging Face hub (python -m bnb.tool.hf_backup).
     "huggingface-hub>=1.0",
     "hf-xet>=1.1",
 ]
 
-# The view (lean/view: offscreen replay videos and the live window). Also core dependencies
+# The view (src/bnb/view: offscreen replay videos and the live window). Also core dependencies
 # today (uv.lock records them); listed so the view's needs stay named when the core sheds
 # them. MP4s are encoded with the ffmpeg command line tool.
 view = [
@@ -72,12 +72,6 @@ default-groups = ["dev", "docs"]
 requires = ["uv_build>=0.9,<1"]
 build-backend = "uv_build"
 
-# Temporary until lean/ is renamed to src/bnb: the package is lean/, at the repository root
-# (uv_build's default, src/bnb, no longer exists).
-[tool.uv.build-backend]
-module-name = "lean"
-module-root = ""
-
 [tool.uv.sources]
 torch = { index = "pytorch-cu132" }
 
@@ -99,10 +93,11 @@ select = ["E", "F", "I", "UP"]
 "docs/rewrite/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
-# The suite is lean's, with the tests of the toolbox's scripts. In parallel, a file's tests in
-# one process; the worker count and the fast tests' time limit are in lean/conftest.py (the
-# limit holds under lean/ only).
-testpaths = ["lean", "toolbox/tests"]
+# The suite is the package's, with the tests of the toolbox's scripts. In parallel, a file's tests in
+# one process; the worker count and the fast tests' time limit are in src/bnb/conftest.py (the
+# limit holds under src/bnb/ only).
+testpaths = ["src/bnb", "toolbox/tests"]
+pythonpath = ["src", "."]  # this checkout's package, whatever is installed, and the toolbox
 addopts = ["-n", "auto", "--dist", "loadfile"]
 markers = [
     "slow: trains, plays full games, compiles or vmaps a network, or takes more than a few seconds",

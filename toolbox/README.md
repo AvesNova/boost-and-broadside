@@ -6,7 +6,7 @@ does not import them.
 The rule: a script here runs, or it is deleted (git history is the archive). A change that
 breaks one fixes it or removes it, with its line below.
 
-Run each from the repository root with `PYTHONPATH=.` (and `uv run --no-sync` in front where
+Run each from the repository root with `PYTHONPATH=src` (and `uv run --no-sync` in front where
 uv manages the environment). "The data directory" is `data/` beside the checkout. Each
 script's docstring has the details.
 
@@ -36,8 +36,8 @@ script's docstring has the details.
 
 | Script | What it does | Run | Needs |
 |---|---|---|---|
-| `training/league_simulation.py` | The league (`lean.learn.pool`) on its own, without a game: how far the games dealt are from the PFSP targets, and how often a member is held back by its capacity. Writes nothing. | `python toolbox/training/league_simulation.py [--envs 8192] [--segments 1] [--updates 300] [--spare 4] [--seed 0]` | CPU. |
-| `training/wandb_backfill.py` | Logs a `lean.train` train.log to W&B after the fact, as the trainer would have. | `python toolbox/training/wandb_backfill.py RUN_DIR/train.log [--mode online\|offline] [--wandb-dir DIR] [--no-keep-id] [--no-checkpoint]` | A run directory with its `train.log` (the data directory's runs); a W&B login for `--mode online`. Seconds. |
+| `training/league_simulation.py` | The league (`bnb.learn.pool`) on its own, without a game: how far the games dealt are from the PFSP targets, and how often a member is held back by its capacity. Writes nothing. | `python toolbox/training/league_simulation.py [--envs 8192] [--segments 1] [--updates 300] [--spare 4] [--seed 0]` | CPU. |
+| `training/wandb_backfill.py` | Logs a `bnb.train` train.log to W&B after the fact, as the trainer would have. | `python toolbox/training/wandb_backfill.py RUN_DIR/train.log [--mode online\|offline] [--wandb-dir DIR] [--no-keep-id] [--no-checkpoint]` | A run directory with its `train.log` (the data directory's runs); a W&B login for `--mode online`. Seconds. |
 
 ## tests
 

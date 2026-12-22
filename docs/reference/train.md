@@ -4,6 +4,6 @@ covers: []
 
 # train
 
-Generated at build time from the docstrings and signatures in `lean/train.py`.
+Generated at build time from the docstrings and signatures in `src/bnb/train.py`.
 
-::: lean.train
+::: bnb.train

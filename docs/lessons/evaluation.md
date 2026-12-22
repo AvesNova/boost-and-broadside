@@ -5,7 +5,7 @@ covers: []
 # Evaluation and experiments
 
 Sources and conventions: see the [index](index.md). The results page cited here,
-arms-results.md, is generated from the rating pool by the arms command of `lean/eval`;
+arms-results.md, is generated from the rating pool by the arms command of `src/bnb/eval`;
 row numbers are those of its table "Configurations against their controls" as generated on
 2026-12-19.
 
@@ -20,7 +20,7 @@ agents are compared within one fit, never across fits.
 
 **Make games eligible by version stamp, not by name.** A game counts when its conditions
 carry the current `GAME_VERSION` and each network's id the current `INFERENCE_VERSION`
-(`lean/eval/versions.py`). A change to the game, or to the yardstick that anchors the scale
+(`src/bnb/eval/versions.py`). A change to the game, or to the yardstick that anchors the scale
 at 1000 Elo, starts a new scale; ratings do not carry across it.
 *Source: eval-unification.md, "Rules"; core-decisions.md, "The scripted trigger"
 (2026-11-29).*
@@ -69,7 +69,7 @@ it".*
 records (see the [performance page](performance.md)) were rated before their logs were read,
 and lost every game at 4v4 and above. The results page now marks a run as suspect from its
 log, and those two runs fail every check while no rated run does
-(`lean/eval/arms_metrics.py`).
+(`src/bnb/eval/arms_metrics.py`).
 *Source: core-worklog.md, "arms-metrics" (2026-12-10); queue.md, "Log", 2026-12-10 04:05.*
 
 ## Experiments

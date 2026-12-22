@@ -1,8 +1,8 @@
-"""Option 3's league (lean.learn.pool) on its own, without a game: how far the games dealt
+"""Option 3's league (bnb.learn.pool) on its own, without a game: how far the games dealt
 are from the PFSP targets, and how often a member is held back by its capacity, at a run's
 shape (league item 24, 2026-11-29).
 
-    PYTHONPATH=. python toolbox/training/league_simulation.py [--envs 8192]
+    PYTHONPATH=src python toolbox/training/league_simulation.py [--envs 8192]
         [--segments 1] [--updates 300] [--spare 4] [--seed 0]
 
 The real League with stand-in networks (the weights are copied, never run). L = envs / 2
@@ -25,8 +25,8 @@ import dataclasses
 import torch
 from torch import nn
 
-from lean.learn import League, LearnConfig, WeightAverages
-from lean.learn.pool import CLOSING, DRAINING, RETIRED
+from bnb.learn import League, LearnConfig, WeightAverages
+from bnb.learn.pool import CLOSING, DRAINING, RETIRED
 
 PLACEHOLDER = (("a", ()), ("b", ()), ("c", ()), ("d", ()))
 

@@ -4,6 +4,6 @@ covers: []
 
 # game
 
-Generated at build time from the docstrings and signatures in `lean/game/`.
+Generated at build time from the docstrings and signatures in `src/bnb/game/`.
 
-::: lean.game
+::: bnb.game

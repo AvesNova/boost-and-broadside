@@ -48,7 +48,7 @@ plugins:
       default_handler: python
       handlers:
         python:
-          paths: [.]
+          paths: [src, .]
           options:
             # Keeps bracket pairs in docstrings as text (see the file's docstring).
             extensions:

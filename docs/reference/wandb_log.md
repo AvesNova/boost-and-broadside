@@ -4,6 +4,6 @@ covers: []
 
 # wandb_log
 
-Generated at build time from the docstrings and signatures in `lean/wandb_log.py`.
+Generated at build time from the docstrings and signatures in `src/bnb/wandb_log.py`.
 
-::: lean.wandb_log
+::: bnb.wandb_log

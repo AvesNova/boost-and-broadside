@@ -1,6 +1,6 @@
 """Frame times of the live window's session drawing a match offscreen.
 
-For each team size and view it starts a match as the window does (`lean.view.play.app.Session`
+For each team size and view it starts a match as the window does (`bnb.view.play.app.Session`
 on an EGL context, the game in its own process) and draws it on the display clock with no
 frame cap: each frame waits for the GPU to finish, as a swap without vsync would. It reports
 the frame time's mean, percentiles and worst, the mean time of the frame's three stages
@@ -11,14 +11,14 @@ did not keep up with the screen). The timing starts once the game process has se
 ticks; `setup_s` is the time from starting the session to then.
 
 A second, shorter run times each pass of the renderer with its own timer
-(`lean.view.play.render.renderer.PassTimer`): the GPU time from timer queries and the pass's
+(`bnb.view.play.render.renderer.PassTimer`): the GPU time from timer queries and the pass's
 Python, uploads included. Reading the queries stalls the pipeline, so these frames are not
 in the frame times.
 
 The interface is drawn with a ship selected. `--no-interface` draws the battlefield alone,
 for the interface's cost by difference.
 
-    PYTHONPATH=. uv run --no-sync python toolbox/benchmarks/view_frame_times.py
+    PYTHONPATH=src uv run --no-sync python toolbox/benchmarks/view_frame_times.py
         [--sizes 4 16 64] [--views team0 spectator] [--map NAME] [--seed 0]
         [--seconds 10] [--profile-frames 240] [--warmup-frames 120]
         [--width 1920] [--height 1080] [--threads 2] [--no-interface]
@@ -41,10 +41,10 @@ from typing import Literal
 import numpy as np
 import tyro
 
-from lean.view.maps import DEFAULT
-from lean.view.play.app import ContourShapes, Options, Session, offscreen_context
-from lean.view.play.render.renderer import PassTimer
-from lean.view.play.selection import Selection
+from bnb.view.maps import DEFAULT
+from bnb.view.play.app import ContourShapes, Options, Session, offscreen_context
+from bnb.view.play.render.renderer import PassTimer
+from bnb.view.play.selection import Selection
 
 FRAME_SECONDS = 1.0 / 60.0  # the display step of the warm-up and of the per-pass run
 
@@ -55,7 +55,7 @@ class Benchmark:
 
     sizes: tuple[int, ...] = (4, 16, 64)  # ships per team, a match each
     views: tuple[Literal["spectator", "team0", "team1"], ...] = ("team0", "spectator")
-    map: str = DEFAULT.name  # a map's name (lean.view.maps)
+    map: str = DEFAULT.name  # a map's name (bnb.view.maps)
     seed: int = 0
     seconds: float = 10.0  # timed play per size and view
     profile_frames: int = 240  # frames of the per-pass run

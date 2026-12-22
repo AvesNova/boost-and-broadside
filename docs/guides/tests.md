@@ -1,5 +1,5 @@
 ---
-covers: [.github/workflows/ci.yml, lean/conftest.py, pyproject.toml]
+covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
 reviewed: 2026-12-21
 ---
 
@@ -29,15 +29,15 @@ uv run --no-sync pytest -m "not slow" -q
 ```
 
 This is the suite to run before a push. pytest runs it on several processes
-(`addopts`{.plain} in `pyproject.toml`), and `lean/conftest.py` holds the two rules: how
-many processes, and that a test under `lean/` without the `slow` mark fails when it takes
+(`addopts`{.plain} in `pyproject.toml`), and `src/bnb/conftest.py` holds the two rules: how
+many processes, and that a test under `src/bnb/` without the `slow` mark fails when it takes
 longer than `FAST_LIMIT` seconds. Check the last line: it counts the tests that passed and
 were skipped, and a failure lists the test's id above it. To run one file or one test in
 one process:
 
 <!-- runnable -->
 ```bash
-uv run --no-sync pytest -n 0 -q lean/game/tests/test_rules.py::test_there_is_no_clock_only_a_wipe_ends_the_game
+uv run --no-sync pytest -n 0 -q src/bnb/game/tests/test_rules.py::test_there_is_no_clock_only_a_wipe_ends_the_game
 ```
 
 ## The slow tests and the web tool's
@@ -45,8 +45,8 @@ uv run --no-sync pytest -n 0 -q lean/game/tests/test_rules.py::test_there_is_no_
 <!-- not-runnable: trains, plays full games and compiles; CI allows it hours -->
 ```bash
 uv run --no-sync pytest -m slow -q \
-    --ignore=lean/tool/tests/test_tool.py --ignore=lean/tool/tests/test_units.py
-uv run --no-sync pytest lean/tool/tests/test_tool.py lean/tool/tests/test_units.py -m slow -n 0 -q
+    --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py
+uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_units.py -m slow -n 0 -q
 ```
 
 CI runs the web tool's server tests in a job of their own and in one process, because
@@ -57,7 +57,7 @@ several of them time a solve. Tests that need a GPU skip without one.
 <!-- runnable: needs EGL -->
 ```bash
 frames="$(mktemp -d)"
-uv run --no-sync python -m lean.view.live --ships-per-team 4 --seed 0 --offscreen "$frames" --frames 30
+uv run --no-sync python -m bnb.view.live --ships-per-team 4 --seed 0 --offscreen "$frames" --frames 30
 test "$(ls "$frames"/*.png | wc -l)" -eq 30
 ```
 
@@ -77,5 +77,5 @@ lists what each docs check holds.
 
 ## After a change to the trainer's graphs
 
-The compile tripwire is not a CI job, because it needs the GPU. `lean/README.md` says when
+The compile tripwire is not a CI job, because it needs the GPU. `src/bnb/README.md` says when
 to run `toolbox/benchmarks/compile_check.py` and what it fails on.

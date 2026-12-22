@@ -1,11 +1,11 @@
 """The coverage map: pages whose covered code changed after the page last did.
 
-Each page declares in its front matter the paths it describes (`covers: [lean/game/]`) and
+Each page declares in its front matter the paths it describes (`covers: [src/bnb/game/]`) and
 when it was last checked against them (`reviewed: 2026-12-21`). A page is stale when a
 commit after the page's last commit touched one of its paths. It is pending when one of
 them has uncommitted changes and the page has none, so the notice shows before the commit.
 
-    PYTHONPATH=. uv run --no-sync python -m toolbox.tests.docs.staleness
+    PYTHONPATH=src uv run --no-sync python -m toolbox.tests.docs.staleness
 
 prints both lists. The comparison is between commits, not dates: `reviewed:` is what a
 writer changes to commit a page that is still correct. So the check needs the history.

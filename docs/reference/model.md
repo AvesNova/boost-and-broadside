@@ -4,6 +4,6 @@ covers: []
 
 # model
 
-Generated at build time from the docstrings and signatures in `lean/model/`.
+Generated at build time from the docstrings and signatures in `src/bnb/model/`.
 
-::: lean.model
+::: bnb.model

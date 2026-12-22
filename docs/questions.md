@@ -1,6 +1,6 @@
 # Questions for the author
 
-Open questions from the lean-core work on `core`. Each has the date it was raised and what
+Open questions from the rewrite on branch `core`. Each has the date it was raised and what
 it blocks. Answered questions move to the bottom with the answer and its date.
 
 ## Open
@@ -62,7 +62,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
 
 9. **Boundary ramp (2026-11-23).** The boundary ramp is the distance beyond the arena edge
    over which boundary damage rises from zero to its maximum. v2 scales it with the map
-   (100 m times the map scale: 161.5 m at a 4,200 m arena); lean fixes it at 300 m (a
+   (100 m times the map scale: 161.5 m at a 4,200 m arena); the game fixes it at 300 m (a
    builder's assumption). Proposal: v2's rule. Blocks: nothing urgent.
    **Answered 2026-11-27:** fixed at 300 m regardless of map size (as decision 2.1).
 
@@ -73,7 +73,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
    the engine fully cut costs 6 to 7 m/s per second of firing: enough? (`fire_thrust_fraction`).
    (c) Engine power is the card's full-store power (Vizia 2.04 kW/kg; top speed 325 m/s
    unchanged). (d) Full stick while coasting now settles at 111 m/s and 25 deg/s (v2: 139,
-   38.6) because coast holds 1 g. Fly it in the web tool (`python -m lean.tool`, Sandbox tab).
+   38.6) because coast holds 1 g. Fly it in the web tool (`python -m bnb.tool`, Sandbox tab).
    **Answered 2026-11-27:** signed off as they are ("I like how they fly"); firing keeps the full engine cut.
 
 11. **Scripted tripwire (2026-11-23).** The team-mate line-of-fire check you asked for costs
@@ -89,7 +89,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
    RTX 4070, league full (8 snapshots): v2 game 5,160 (256 envs) and 5,057 (1,024); core game
    4,640 and 4,589, below the floor. Table in docs/rewrite/scoreboard.md, "Training on the
    GPU". Decisions: (a) bf16 autocast is now on by default (GPU only, losses float32); fp32
-   compiled runs at 2,992. v2 trained in bf16; earlier lean runs were fp32. (b) Value targets
+   compiled runs at 2,992. v2 trained in bf16; earlier runs here were fp32. (b) Value targets
    once per update (v2's rule, `targets_every_epoch=False`) gives 6,457 on the v2 game; the
    default is still every epoch. Proposal: v2's rule. (c) Minibatches default 8 (4 runs out of
    memory on 8 GB); v2 used 32; the update size is yours. (d) Compiling costs 199 s cold, 72 s
@@ -98,7 +98,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
    **Answered 2026-11-27:** already in the code per docs/rewrite/literature-ppo-targets-minibatches.md: targets once per update (`targets_every_epoch=False`), 32 minibatches, 1,048,576 ticks per update (2,048 x 4 x 128), streamed store with micro-batches on the laptop. Speed re-measured after the audits.
 
 
-1. **Fields in `lean/game` (2026-11-22).** The author says fields are the default, but
+1. **Fields in `src/bnb/game` (2026-11-22).** The author says fields are the default, but
    `GameConfig.fields` defaults to none and no field map is defined yet. The game also
    supports only one fixed set of fields for the whole run (a constant of the run), where
    v1 drew from 512 generated field maps per episode. Which should stage 1 use: (a) v2's
@@ -109,7 +109,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
    operation count.
 
    **Answered 2026-11-22:** fields are randomised for every new environment, as (b). How
-   to do it efficiently is in `lean/game/NOTES.md`, agreed fix 11.
+   to do it efficiently is in `src/bnb/game/NOTES.md`, agreed fix 11.
 
 2. **Fog: when is a ship visible to the enemy? (author, 2026-11-22)** A ship is visible to
    the other team when it is in an enemy's sight, on every tick it fires, on every tick
@@ -118,7 +118,7 @@ it blocks. Answered questions move to the bottom with the answer and its date.
    replaced later. The scripted opponent reads its team's view, never the full state.
 
 3. **Field tokens (author, 2026-11-22).** Fields must be tokens in the observation; their
-   absence from `lean` is a bug. v2 has them (checked: `src/bnb/models/yemong/network.py`,
+   absence from the rewrite is a bug. v2 has them (checked: `v2-final:src/bnb/models/yemong/network.py`,
    and `inventory.md` rows 2.3 and 3.2) and so did v1. The layout to keep is v2's: ships
    and the game token are query tokens (full self-attention, updated, with recurrent
    state); fields and zones are memory tokens (keys and values only, never queries, not
@@ -145,6 +145,6 @@ it blocks. Answered questions move to the bottom with the answer and its date.
 8. **The league (author, 2026-11-22).** Half the environments are self-play (the current
    policy on both sides, both sides train) and half are league games (the current policy
    against an opponent from the league, the live side trains). The scripted agent is one
-   member of the league, not a fixed half. `lean/learn` today has a fixed half against
+   member of the league, not a fixed half. `src/bnb/learn` today has a fixed half against
    the scripted agent, a half against snapshots, and no self-play: a departure to fix.
 

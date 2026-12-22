@@ -1,20 +1,20 @@
 ---
-covers: [pyproject.toml, lean/README.md, lean/conftest.py, docs/rewrite/core-brief.md, .github/workflows/ci.yml]
+covers: [pyproject.toml, src/bnb/README.md, src/bnb/conftest.py, docs/rewrite/core-brief.md, .github/workflows/ci.yml]
 reviewed: 2026-12-21
 ---
 
 # Code style
 
 The rules the code and its tests follow. Each rule here is either held by a check, which is
-named, or stated in one of two files, which is cited: `lean/README.md` (the code's own
+named, or stated in one of two files, which is cited: `src/bnb/README.md` (the code's own
 notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" below).
 [Writing docs](writing-docs.md) covers the documentation.
 
 ## Tooling
 
 - Python 3.14 (`requires-python`{.plain} in `pyproject.toml`), managed with uv. Run a
-  command from the repository root as `uv run --no-sync ...` with `PYTHONPATH=.`
-  (`lean/README.md`).
+  command from the repository root as `uv run --no-sync ...` with `PYTHONPATH=src`
+  (`src/bnb/README.md`).
 - `ruff check .` and `ruff format --check .` must pass: CI's lint job runs both
   (`.github/workflows/ci.yml`). The rule sets, the line length and what is left out are in
   `[tool.ruff]`{.plain} in `pyproject.toml`.
@@ -26,12 +26,12 @@ notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" be
 - **Where:** a package's tests are in its `tests`{.plain} directory, and the scripts' are in
   `toolbox/tests/`. `testpaths`{.plain} in `pyproject.toml` names what pytest collects.
 - **Parallel by default:** pytest runs on several processes, one file's tests together in
-  one process. `-n 0` runs in one process. `lean/conftest.py` has the details.
+  one process. `-n 0` runs in one process. `src/bnb/conftest.py` has the details.
 - **Fast and slow:** a test that trains, plays full games, compiles or takes more than a
-  few seconds is marked `slow`. Under `lean/`, a test without the mark fails when its
-  set-up or its call takes longer than `FAST_LIMIT` seconds (`lean/conftest.py`;
+  few seconds is marked `slow`. Under `src/bnb/`, a test without the mark fails when its
+  set-up or its call takes longer than `FAST_LIMIT` seconds (`src/bnb/conftest.py`;
   `BNB_FAST_TEST_LIMIT` sets another limit).
-- **Tests read the code's values** (`lean/README.md`). A test never copies a number the
+- **Tests read the code's values** (`src/bnb/README.md`). A test never copies a number the
   code defines: it reads it and derives its thresholds from it. A scenario input the test
   chooses is fine, unless it silently depends on a game value; then it is written as a
   share of that value. An external reference the code must reproduce is fixed and named
@@ -71,19 +71,19 @@ The [reference](../reference/index.md) is generated from the docstrings.
 
 ## The recorded source hashes
 
-`lean/eval/versions.py` records a hash of the source of the game (`game_files`) and of a
+`src/bnb/eval/versions.py` records a hash of the source of the game (`game_files`) and of a
 network's inference (`inference_files`).
-`lean/eval/tests/test_versions.py::test_recorded_hashes_match_the_source` fails when either
+`src/bnb/eval/tests/test_versions.py::test_recorded_hashes_match_the_source` fails when either
 differs from the source. The hash is of the files' bytes, so a comment or a docstring
 counts. After a change to one of those files, record it:
 
-<!-- not-runnable: rewrites lean/eval/versions.py and lean/eval/VERSIONS.md -->
+<!-- not-runnable: rewrites src/bnb/eval/versions.py and src/bnb/eval/VERSIONS.md -->
 ```bash
-uv run --no-sync python -m lean.eval versions --acknowledge --reason TEXT       # no change of behaviour
-uv run --no-sync python -m lean.eval versions --bump KIND --reason TEXT         # behaviour changed
+uv run --no-sync python -m bnb.eval versions --acknowledge --reason TEXT       # no change of behaviour
+uv run --no-sync python -m bnb.eval versions --bump KIND --reason TEXT         # behaviour changed
 ```
 
-`lean/eval/VERSIONS.md` lists every change and its reason.
+`src/bnb/eval/VERSIONS.md` lists every change and its reason.
 
 ## Measurement
 
@@ -96,12 +96,12 @@ From the brief (Standards, Measurement):
 - Speed claims use the general path, not a load-tuned one, and compare like with like.
 
 The compile tripwire is `toolbox/benchmarks/compile_check.py`: a cold compile of every
-training graph, compared with a recorded baseline. `lean/README.md` says when to run it and
+training graph, compared with a recorded baseline. `src/bnb/README.md` says when to run it and
 what it fails on.
 
 ## Notes and commits
 
 - One short `NOTES.md` per package: what is, and what is open (the brief, Standards,
-  Documentation). `lean/README.md` lists them.
+  Documentation). `src/bnb/README.md` lists them.
 - Small commits. A run traces to one committed set of settings (the brief, Standards,
   Process).

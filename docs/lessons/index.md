@@ -45,7 +45,7 @@ each launch cheaper.** v2 answered slow eager code with custom kernels, CUDA-gra
 and ahead-of-time builds, and each brought a twin to keep equal, capture rules or build
 logistics. The kernels were dropped on 2026-11-21 with the rule that one returns only when
 a profile of the simple version shows it pays. Two returned that way: the scan in
-`lean/model/scan.py` and the pair stage in `lean/scripted/kernels.py`.
+`src/bnb/model/scan.py` and the pair stage in `src/bnb/scripted/kernels.py`.
 *Source: simplification.md, "R1" and finding 14; core-decisions.md, "The training-path
 fixes" (2026-11-27).*
 

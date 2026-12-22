@@ -1,11 +1,11 @@
 ---
-covers: [lean/view/video.py]
+covers: [src/bnb/view/video.py]
 reviewed: 2026-12-21
 ---
 
 # Make a video of a match
 
-`python -m lean.view.video` draws a match offscreen with the viewer's renderer, one frame
+`python -m bnb.view.video` draws a match offscreen with the viewer's renderer, one frame
 per tick, and encodes it with ffmpeg. It needs EGL and ffmpeg
 ([Install](../getting-started/install.md)) and no display. It either simulates a match on
 the CPU or draws a saved replay.
@@ -18,9 +18,9 @@ records a few ticks and renders them:
 <!-- runnable: needs EGL -->
 ```bash
 out="$(mktemp -d)"
-uv run --no-sync python -m lean.view.live --ships-per-team 2 --seed 0 --record \
+uv run --no-sync python -m bnb.view.live --ships-per-team 2 --seed 0 --record \
     --replays "$out/replays" --offscreen "$out/frames" --frames 30
-uv run --no-sync python -m lean.view.video --replay "$out"/replays/*.npz \
+uv run --no-sync python -m bnb.view.video --replay "$out"/replays/*.npz \
     --out "$out/video" --name demo
 ls "$out/video"
 ```
@@ -32,8 +32,8 @@ flags that choose a match are not read.
 
 <!-- not-runnable: minutes of software rendering without a GPU; the first command was run here at 1 ship per team -->
 ```bash
-uv run --no-sync python -m lean.view.video --ships-per-team 4 --seeds 0 --out DIR
-uv run --no-sync python -m lean.view.video --ships-per-team 4 --seeds 0 1 2 --out DIR \
+uv run --no-sync python -m bnb.view.video --ships-per-team 4 --seeds 0 --out DIR
+uv run --no-sync python -m bnb.view.video --ships-per-team 4 --seeds 0 1 2 --out DIR \
     --agent0 net:RUN/rl.pt:ema --agent1 net:RUN/rl.pt:ema --name NAME
 ```
 

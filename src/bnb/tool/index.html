@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B&amp;B tool</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #fcfcfb; color: #0b0b0b; }
+  nav { display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid #e7e6e2; }
+  nav button { padding: 6px 14px; border: 1px solid #c3c2b7; background: #fff; cursor: pointer; }
+  nav button.on { background: #2a78d6; color: #fff; border-color: #2a78d6; }
+  #ships { display: none; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; padding: 12px; }
+  #ships.on { display: grid; }
+  @media (max-width: 760px) { #ships { grid-template-columns: 1fr; padding: 8px 16px; } }
+  #controls label { display: block; margin-top: 8px; }
+  #controls input[type=range] { width: 100%; }
+  #controls .value { float: right; font-variant-numeric: tabular-nums; color: #52514e; }
+  #controls details { border-top: 1px solid #e7e6e2; padding: 4px 0; }
+  #controls summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  #controls .source { display: block; font-size: 11px; color: #898781; }
+  #controls .badge { color: #b8860b; font-weight: 600; }
+  #warnings li.limit { color: #c0392b; } #warnings li.range { color: #9a6700; }
+  #warnings { margin: 4px 0; padding-left: 18px; }
+  h3 { margin: 12px 0 4px; font-size: 14px; }
+  #charts img { width: 100%; max-width: 720px; display: block; margin-bottom: 12px; }
+  #drawn { color: #52514e; min-height: 1.2em; }
+  #progress { color: #2a78d6; min-height: 1.2em; font-variant-numeric: tabular-nums; }
+  #charts { position: relative; }
+  #charts.stale img { opacity: 0.4; }
+  #previous { display: none; position: sticky; top: 8px; z-index: 2; width: fit-content; margin-bottom: 6px;
+              padding: 3px 10px; background: #9a6700; color: #fff; font-weight: 600; border-radius: 3px; }
+  #charts.stale #previous { display: block; }
+  #warnings li.failure { color: #c0392b; font-weight: 600; } #warnings li.nearest { color: #52514e; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td { padding: 2px 12px 2px 0; font-variant-numeric: tabular-nums; }
+  td.name { color: #52514e; }
+  #error { color: #c0392b; min-height: 1.2em; }
+  #sandbox { display: none; position: relative; }
+  #sandbox.on { display: block; }
+  canvas { display: block; width: 100vw; height: calc(100vh - 50px); background: #0d1117; }
+  #hud { position: absolute; left: 10px; top: 10px; color: #d8dee9; font: 12px ui-monospace, monospace;
+         background: #161b22cc; padding: 8px 10px; white-space: pre; pointer-events: none; }
+  #hitpanel { position: absolute; right: 10px; top: 10px; width: 280px; max-height: calc(100vh - 80px); overflow-y: auto;
+              color: #d8dee9; font: 12px system-ui, sans-serif; background: #161b22e6; padding: 8px 10px; border-radius: 4px; }
+  #hitpanel summary { cursor: pointer; font-weight: 600; }
+  #hitpanel label { display: block; margin-top: 6px; }
+  #hitpanel input[type=range] { width: 100%; }
+  #hitpanel .value { float: right; font-variant-numeric: tabular-nums; color: #8b949e; }
+  #hitpanel select { width: 100%; margin-top: 4px; }
+  @media (max-width: 760px) { #hitpanel { width: calc(100vw - 52px); right: 16px; top: auto; bottom: 40px; max-height: 40vh; } }
+  #truesize { position: absolute; left: 10px; bottom: 32px; color: #d8dee9; font: 12px system-ui, sans-serif; }
+  #status { position: absolute; left: 10px; bottom: 10px; color: #8b949e; font: 12px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<nav><button id="tab-ships" class="on">Ships</button><button id="tab-sandbox">Sandbox</button><button id="tab-hitrange">Hit range</button></nav>
+
+<div id="ships" class="on">
+  <div id="controls">
+    <label>Preset <select id="preset"></select></label>
+    <label>Design inputs <select id="profile"></select></label>
+    <label>Time scale <select id="factor">
+      <option value="1">1x real time</option><option value="1.5">1.5x</option>
+      <option value="2" selected>2x (the game)</option><option value="3">3x</option></select></label>
+    <label>Units <select id="units"></select></label>
+    <p><input id="savename" placeholder="name" size="14"> <button id="save">Save</button> <button id="delete">Delete</button></p>
+    <p><button id="reset">Reset to preset</button> <button id="fly">Fly checks</button></p>
+    <div id="progress"></div>
+    <div id="drawn"></div>
+    <div id="error"></div>
+    <div id="fixed"></div>
+    <h3>Warnings</h3><ul id="warnings"></ul>
+    <h3>Design</h3>
+    <div id="sliders"></div>
+    <h3>Flown</h3><table id="readouts"></table>
+    <h3>Implied physical (mass, wing area, AR, shaft power, propeller held)</h3><table id="implied"></table>
+    <h3>Solved coefficients (the card row, game units)</h3><div id="solve"></div><table id="coefficients"></table>
+  </div>
+  <div id="charts"><div id="previous">previous design</div><img id="doghouse" alt="doghouse (drawing...)"><img id="sustained" alt="sustained turn (drawing...)"></div>
+</div>
+
+<div id="sandbox">
+  <canvas id="view"></canvas>
+  <div id="hud"></div>
+  <details id="hitpanel" open><summary>Hit model (live)</summary>
+    <select id="deflector-preset" aria-label="deflector preset"></select>
+    <div id="hit-sliders"></div></details>
+  <label id="visionbox" style="position:absolute;left:10px;bottom:50px;color:#d8dee9;font:12px system-ui,sans-serif"><input type="checkbox" id="showVision" checked> vision (sight ellipse, tracking circle)</label>
+  <label id="truesize"><input type="checkbox" id="trueSize" checked> true size (hit + core circles)</label>
+  <div id="status">arrows/WASD turn (Max; shift Snap, left alt Sustain) / up dive / down climb / space fire / C opponent / R reset / +- zoom (hit range: WASD move shooter, Q/E turn target)</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const DEG = 180 / Math.PI;
+let unitInfo = null, saved = {}, controlsByName = {}, presets = null, values = {}, fixedRow = null, last = null, timer = null, sequence = 0;
+
+// ---- tabs
+function show(tab) {
+  const panel = tab === "hitrange" ? "sandbox" : tab;
+  for (const t of ["ships", "sandbox", "hitrange"]) { if (t !== "hitrange") $(t).classList.toggle("on", t === panel); $("tab-" + t).classList.toggle("on", t === tab); }
+  hitRange = tab === "hitrange";
+  if (hitRange) { zoom = 1.5; aimAngle = 0; shooter = [-200, 0]; lastAim = ""; }
+  if (tab === "sandbox" || hitRange) startSandbox(); else stopSandbox();
+}
+$("tab-ships").onclick = () => show("ships");
+$("tab-sandbox").onclick = () => show("sandbox");
+$("tab-hitrange").onclick = () => show("hitrange");
+
+// ---- ships tab: the inputs come from the server (bnb.tool.design.inputs: the chosen profile's
+// table, tuning.PROFILES); the page knows no profile's inputs
+async function init() {
+  const data = await (await fetch("/api/presets")).json();
+  presets = data.presets; unitInfo = data.units;
+  for (const [name, label] of Object.entries(data.profiles)) $("profile").add(new Option(label, name));
+  for (const name of unitInfo.order) $("units").add(new Option(unitInfo.names[name], name));
+  await loadSaved();
+  $("preset").onchange = () => choosePreset();
+  $("profile").onchange = () => choosePreset(true);
+  $("save").onclick = saveState;
+  $("delete").onclick = deleteSaved;
+  $("factor").onchange = $("units").onchange = () => { refreshAll(); request(); };
+  $("reset").onclick = () => choosePreset(true);
+  $("fly").onclick = flyChecks;
+  choosePreset();
+}
+// ---- units (the factors come from the server's bnb.tool.units): the solve and the saved presets
+// stay in game units; sliders, readouts and the HUD convert for display and back
+const scaleOf = kind => { const d = unitInfo.systems[$("units").value][kind]; return d.scale * Math.pow(+$("factor").value, -d.time_power); };
+const unitLabel = kind => unitInfo.systems[$("units").value][kind].label;
+const shown = (kind, game, digits = 0) => `${(game * scaleOf(kind)).toFixed(digits)} ${unitLabel(kind)}`;
+function refreshControl(c) {                             // the slider and its label in the shown units
+  const s = c.spec, k = s.kind ? scaleOf(s.kind) : 1;
+  c.input.min = s.low * k; c.input.max = s.high * k; c.input.step = (s.high - s.low) * k / 400; c.input.value = c.game * k;
+  c.out.textContent = (c.game * k).toPrecision(4);
+  const unit = s.kind ? unitLabel(s.kind) : s.unit;
+  c.name.textContent = s.label + (unit ? ` (${unit})` : "");
+  c.source.textContent = `${s.source}; ${s.method} -> ${s.sets}; reference ${(s.reference * k).toPrecision(4)}`;
+}
+function refreshAll() { for (const c of Object.values(controlsByName)) refreshControl(c); }
+const base = () => { const v = $("preset").value; return v.startsWith("saved:") ? saved[v.slice(6)].state.preset : v; };
+async function loadSaved(select) {
+  saved = {};
+  for (const r of (await (await fetch("/api/saved")).json()).saved) saved[r.name] = r;
+  $("preset").innerHTML = "";
+  for (const name of Object.keys(presets)) $("preset").add(new Option(name, name));
+  for (const name of Object.keys(saved)) $("preset").add(new Option("saved: " + name, "saved:" + name));
+  if (select) $("preset").value = select;
+}
+async function saveState() {
+  const name = $("savename").value.trim();
+  if (!name) { $("error").textContent = "type a name first"; return; }
+  const safe = name.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (saved[safe] && !confirm(`A saved preset "${safe}" exists. Overwrite?`)) return;
+  const state = JSON.parse(body());
+  const response = await post("/api/saved", JSON.stringify({ name, state }));
+  if (!response.ok) { $("error").textContent = "save failed: " + (await response.json()).error; return; }
+  await loadSaved("saved:" + (await response.json()).name);
+  $("error").textContent = "";
+}
+async function deleteSaved() {
+  const v = $("preset").value;
+  if (!v.startsWith("saved:")) { $("error").textContent = "choose a saved preset to delete"; return; }
+  const name = v.slice(6);
+  if (!confirm(`Delete saved preset "${name}"?`)) return;
+  await fetch("/api/saved/" + encodeURIComponent(name), { method: "DELETE" });
+  await loadSaved(); choosePreset();
+}
+function choosePreset(keepProfile = false) {
+  const v = $("preset").value, record = v.startsWith("saved:") ? saved[v.slice(6)] : null, state = record ? record.state : null;
+  if (!keepProfile)                                       // a saved preset's profile, else the preset's own
+    $("profile").value = record ? record.profile : presets[base()].profile;
+  const inputs = presets[base()].profiles[$("profile").value];
+  controlsByName = {};
+  $("sliders").innerHTML = "";
+  values = {};                                            // only moved inputs are sent
+  const groups = {};
+  for (const s of inputs) {                               // one slider per entry of the profile's table
+    if (!groups[s.group]) {
+      const box = document.createElement("details");
+      box.open = Object.keys(groups).length < 1;
+      box.innerHTML = `<summary>${s.group}</summary>`;
+      $("sliders").appendChild(box); groups[s.group] = box;
+    }
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    Object.assign(input, { type: "range", min: s.low, max: s.high, step: (s.high - s.low) / 400, value: s.value });
+    label.innerHTML = `<span class="name"></span> <span class="badge"></span><span class="value"></span>` +
+      `<span class="source"></span>`;
+    const out = label.querySelector(".value");
+    input.disabled = !!s.readout;                         // a read-out (the gun range) cannot be moved
+    const control = { spec: s, input, out, name: label.querySelector(".name"), badge: label.querySelector(".badge"),
+                      source: label.querySelector(".source"), game: s.value };
+    input.oninput = () => {                               // shown units back to the game's
+      control.game = +input.value / (s.kind ? scaleOf(s.kind) : 1);
+      values[s.name] = control.game; out.textContent = (+input.value).toPrecision(4); schedule();
+    };
+    controlsByName[s.name] = control;
+    label.appendChild(input); groups[s.group].appendChild(label);
+  }
+  fixedRow = record && !record.editable ? record.row : null;
+  $("fixed").textContent = fixedRow ? "A fixed ship: saved under another design-input table, so it flies its stored row;" +
+    " the sliders show what that row measures and cannot move." : "";
+  if (fixedRow) {
+    for (const c of Object.values(controlsByName)) {
+      c.input.disabled = true;
+      if (c.spec.name in record.measured) c.game = record.measured[c.spec.name];
+    }
+    $("factor").value = String(state.time_scale);
+  } else if (state) {                                      // restore a saved state (game units)
+    $("factor").value = String(state.time_scale);
+    $("units").value = state.units === "real" ? "real_metric" : (state.units || "game");
+    for (const [n, x] of Object.entries(state.values || {})) {
+      const c = controlsByName[n]; if (!c) continue;
+      c.game = +x; values[n] = +x;
+    }
+  }
+  refreshAll();
+  request();
+}
+function schedule() { clearTimeout(timer); timer = setTimeout(request, 250); }   // debounced
+function body() {
+  return JSON.stringify({ preset: base(), profile: $("profile").value, values: fixedRow ? {} : values, fixed: fixedRow, time_scale: +$("factor").value,
+                          units: $("units").value });
+}
+function post(url, payload) { return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload }); }
+const pngUrls = {};
+async function showPng(id, response) {
+  const url = URL.createObjectURL(await response.blob());
+  if (pngUrls[id]) URL.revokeObjectURL(pngUrls[id]);
+  pngUrls[id] = url; $(id).src = url;
+}
+let solveSocket = null;
+function solveWithProgress(payload, mine) {                // true when solved; false when it failed (shown) or was replaced
+  return new Promise(resolve => {
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/solve`), history = [];
+    solveSocket = ws;
+    const finish = ok => { if (solveSocket === ws) solveSocket = null; resolve(ok); };
+    ws.onopen = () => ws.send(payload);
+    ws.onerror = () => { $("progress").textContent = ""; finish(false); };
+    ws.onclose = () => finish(false);                      // closed by a newer request, or the server went
+    ws.onmessage = event => {
+      const m = JSON.parse(event.data);
+      if (mine !== sequence) { ws.close(); return; }
+      if (m.type === "progress") {
+        if (m.iteration === 0) history.length = 0;
+        history.push([m.elapsed, m.error]);
+        $("progress").textContent = progressLine(history, m);
+      } else if (m.type === "done") {
+        $("progress").textContent = ""; ws.onclose = null; ws.close(); finish(true);
+      } else if (m.type === "failed") {
+        $("progress").textContent = ""; ws.onclose = null; ws.close();
+        showFailure(m); finish(false);
+      }
+    };
+  });
+}
+function progressLine(history, m) {                        // iteration, remaining error, falling or not, time left
+  const w = m.error, best = Math.min(...history.slice(0, -1).map(h => h[1]), Infinity);
+  const falling = history.length < 2 ? "starting" : (w < best ? "falling" : "not falling");
+  let left = "";
+  const recent = history.slice(-4);
+  if (recent.length >= 2 && w > m.tolerance) {
+    const [t0, w0] = recent[0], [t1, w1] = recent[recent.length - 1];
+    const rate = Math.log(w0 / w1) / Math.max(t1 - t0, 1e-6);  // e-folds of error per second
+    if (rate > 0) left = `, about ${Math.max(0.1, Math.log(w / m.tolerance) / rate).toFixed(1)} s left`;
+  }
+  return `solving: iteration ${m.iteration + 1}, error ${(100 * w).toFixed(w < 0.01 ? 2 : 1)}% (${falling})${left}`;
+}
+function showFailure(m) {                                  // the warnings area: why, which inputs, how close
+  const f = m.failure;
+  $("error").textContent = "";
+  $("drawn").textContent = "No solution; the charts below are the previous design.";
+  const items = [`<li class="failure">${m.error}</li>`];
+  if (f) {
+    for (const u of f.unmet)
+      items.push(`<li class="nearest">${u.label}: asked ${fmt(u.target)} ${u.unit}, nearest found ${fmt(u.achieved)} ${u.unit} (${(100 * u.error).toFixed(1)}%)</li>`);
+    if (f.nearest) items.push(`<li class="nearest">The nearest found (least squares) does not meet every input.</li>`);
+  }
+  $("warnings").innerHTML = items.join("");
+  $("charts").classList.add("stale");
+}
+function fmt(x) { return Math.abs(x) >= 100 ? x.toFixed(0) : x.toPrecision(3); }
+async function request() {
+  const mine = ++sequence, payload = body(), began = performance.now();
+  if (solveSocket) { solveSocket.close(); solveSocket = null; }   // the latest request wins; the server cancels
+  $("drawn").textContent = "drawing...";
+  $("charts").classList.add("stale");                      // the charts shown are the previous design until this one is drawn
+  if (!await solveWithProgress(payload, mine)) return;     // a failure is already shown; a replaced request is the newer one's
+  if (mine !== sequence) return;
+  const [numbers, dog, held, shipped] = await Promise.all([post("/api/envelope", payload), post("/api/doghouse.png", payload),
+                                                  post("/api/sustained.png", payload), post("/api/ship", payload)]);
+  if (mine !== sequence) return;                          // a newer request is under way
+  if (!numbers.ok) {
+    $("error").textContent = "No solution for these inputs: " + (await numbers.json()).error;
+    $("drawn").textContent = "";
+    return;
+  }
+  $("error").textContent = "";
+  last = await numbers.json();
+  if (dog.ok) await showPng("doghouse", dog);
+  if (held.ok) await showPng("sustained", held);
+  $("charts").classList.remove("stale");
+  readouts();
+  if (shipped.ok) panels(await shipped.json());
+  $("drawn").textContent = `drawn in ${((performance.now() - began) / 1000).toFixed(2)} s; lowest speeds ` +
+    (last.design.lowest_source === "flown" ? "flown for this design" : "estimated (Fly checks flies this design)");
+}
+async function flyChecks() {
+  $("drawn").textContent = "flying the checks in the game (about 10 s)...";
+  $("fly").disabled = true;
+  const response = await post("/api/flown", body());
+  $("fly").disabled = false;
+  if (!response.ok) { $("error").textContent = "No solution for these inputs: " + (await response.json()).error; return; }
+  await request();
+}
+function readouts() {
+  const key = last.design.key, check = last.design.flown;
+  const speed = v => shown("speed", v), rate = r => `${(r * scaleOf("angular_rate")).toFixed(1)} deg/s`;
+  const pair = (v, r) => `${speed(v)} / ${rate(r)}`;
+  const flownPair = name => (check && check[name] ? ` (flown ${pair(check[name].speed, check[name].rate)})` : "");
+  const tight = check && check.tightest_sustained;
+  const rows = [
+    ["corner speed / rate", pair(key.corner_speed, key.corner_rate) + flownPair("corner")],
+    ["best sustained speed / rate", key.best_sustained_speed === null ? "none"
+      : pair(key.best_sustained_speed, key.best_sustained_rate) + flownPair("best_sustained")],
+    ["tightest sustained radius / at", key.tightest_sustained_radius === null ? "none"
+      : `${shown("length", key.tightest_sustained_radius)} / ${speed(key.tightest_sustained_speed)}` +
+        (tight ? ` (flown ${shown("length", tight.radius)} / ${speed(tight.speed)})` : "")],
+    ["the gap (tightest / best-rate speed)", key.best_sustained_speed === null ? "-"
+      : (key.tightest_sustained_speed / key.best_sustained_speed).toFixed(3)],
+    ["top speed", speed(key.top_speed)],
+    ["best climb (Ps) / at", `${shown("climb", key.best_climb, $("units").value === "real_imperial" ? 0 : 1)} / ${speed(key.best_climb_speed)}`],
+    ["stall speed (1 g)", speed(key.stall_speed)],
+  ];
+  $("readouts").innerHTML = rows.map(r => `<tr><td class="name">${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+}
+
+function panels(ship) {                                   // warnings, implied physics, solved row
+  const fmt = x => x === null ? "-" : Math.abs(x) >= 1e4 || (Math.abs(x) < 1e-3 && x !== 0) ? x.toExponential(4) : x.toPrecision(5);
+  $("warnings").innerHTML = ship.warnings.length ? ship.warnings.map(w => `<li class="${w.severity}">${w.severity}: ${w.message} (input: ${w.input})</li>`).join("") : "<li>none</li>";
+  for (const c of Object.values(controlsByName)) c.badge.textContent = ship.warnings.some(w => w.input === c.spec.name) ? "! " : "";
+  const names = { max_lift_coefficient: "C_Lmax", zero_lift_drag_coefficient: "C_D0", oswald: "Oswald e",
+    propeller_efficiency: "propeller efficiency", figure_of_merit: "static figure of merit", static_thrust_over_weight: "static thrust / weight",
+    structural_load: "g limit / structure's at this mass", wing_loading: "wing loading (kg/m2, held)", power_loading: "shaft power loading (W/kg, held)" };
+  $("implied").innerHTML = Object.entries(ship.implied).map(([k, x]) => `<tr><td class="name">${names[k] || k}</td><td>${fmt(x)}</td></tr>`).join("");
+  const s = ship.solve;
+  $("solve").textContent = s.iterations ? `residual ${s.residual.toExponential(1)}, ${s.iterations} iterations, condition ${s.condition === null ? "-" : s.condition.toFixed(1)}` : "the preset's own row (no solve)";
+  $("coefficients").innerHTML = Object.entries(ship.row).map(([k, x]) => `<tr><td class="name">${k}</td><td>${fmt(x)}</td></tr>`).join("");
+}
+
+// ---- sandbox tab
+const canvas = $("view"), g = canvas.getContext("2d");
+let finished = [], hitRange = false, aimAngle = 0, shooter = [-200, 0], lastAim = "", trueSize = true, lastFrameAt = 0;
+let socket = null, setup = null, prev = null, cur = null, curAt = 0, zoom = 0.6, trail = [], bulletTrails = new Map();
+const keys = new Set();
+function stopSandbox() { if (socket) { socket.close(); socket = null; } }
+function startSandbox() {
+  stopSandbox(); prev = cur = null; trail = [];
+  const ws = new WebSocket(`ws://${location.host}/api/sandbox`);
+  socket = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ preset: base(), profile: $("profile").value, values, fixed: fixedRow, time_scale: +$("factor").value, opponent: true, mode: hitRange ? "hit_range" : "sandbox" }));
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === "setup") { setup = m; trail = []; bulletTrails = new Map(); hitSliders(m); }
+    else if (m.type === "hit_model") hitSliders(m);
+    else if (m.type === "error") $("status").textContent = "no solution for these inputs: " + m.message;
+    else if (m.type === "frame") {
+      if (m.finished) for (const [points, contact] of m.finished) finished.push({ points, contact, at: performance.now() });
+      prev = cur; cur = m; curAt = performance.now(); trail.push([m.ships[0].x, m.ships[0].y]); if (trail.length > 150) trail.shift();
+      // each bullet's last few tick-end positions, joined by its identity: a bend is a kink
+      const next = new Map();
+      for (const b of m.bullets) { const t = bulletTrails.get(b[5]) || []; t.push([b[0], b[1], b[2], b[3]]); if (t.length > 4) t.shift(); next.set(b[5], t); }
+      bulletTrails = next;
+    }
+  };
+  ws.onclose = () => { if (socket === ws) socket = null; };
+}
+function send(o) { if (socket && socket.readyState === 1) socket.send(JSON.stringify(o)); }
+// The hit model's sliders (bnb.game.core.HIT_MODEL, sent by the server with the values the
+// world flies; angles shown in degrees) and the deflector presets (card.DEFLECTOR_PRESETS):
+// each change goes to the World at once (World.set_hit_model: no restart, no recompile).
+let hitPresets = {};
+function hitShown(e, x) { return e.unit === "rad" ? (x * DEG).toFixed(1) + " deg" : x.toFixed(e.unit === "" ? 2 : 1) + (e.unit ? " " + e.unit : ""); }
+function hitSliders(m) {
+  hitPresets = m.deflector_presets;
+  const select = $("deflector-preset");
+  if (!select.options.length) {
+    select.innerHTML = `<option value="">deflector preset...</option>` + Object.keys(hitPresets).map(k => `<option>${k}</option>`).join("");
+    select.onchange = () => { if (select.value) send({ hit_model: hitPresets[select.value] }); };
+  }
+  $("hit-sliders").innerHTML = m.hit_model.map(e => `<label>${e.label} <span class="value" id="hit-${e.name}-v">${hitShown(e, e.value)}</span>
+    <input type="range" id="hit-${e.name}" min="${e.low}" max="${e.high}" step="${(e.high - e.low) / 200}" value="${e.value}"></label>`).join("");
+  for (const e of m.hit_model) {
+    const input = $("hit-" + e.name);
+    input.oninput = () => { $("hit-" + e.name + "-v").textContent = hitShown(e, +input.value); };
+    input.onchange = () => { $("deflector-preset").value = ""; send({ hit_model: { [e.name]: +input.value } }); };
+  }
+}
+$("trueSize").onchange = () => { trueSize = $("trueSize").checked; };
+// Click and drag moves the shooter (it stays where it is released).
+let dragging = false;
+function dragTo(e) {
+  const r = canvas.getBoundingClientRect();
+  shooter = [(e.clientX - r.left - r.width / 2) / zoom, -(e.clientY - r.top - r.height / 2) / zoom];
+}
+canvas.addEventListener("mousedown", e => { if (hitRange) { dragging = true; dragTo(e); } });
+addEventListener("mousemove", e => { if (hitRange && dragging) dragTo(e); });
+addEventListener("mouseup", () => { dragging = false; });
+function controls() {
+  if (hitRange) return {};
+  const left = keys.has("ArrowLeft") || keys.has("a"), right = keys.has("ArrowRight") || keys.has("d");
+  const dive = keys.has("ArrowUp") || keys.has("w"), climb = keys.has("ArrowDown") || keys.has("s");
+  // the turn's level: alone Max, with Shift Snap, with left Alt Sustain (Shift wins)
+  return { side: +left - +right, level: keys.has("Shift") ? 3 : keys.has("AltLeft") ? 1 : 2,
+           power: dive && !climb ? 1 : climb && !dive ? 2 : 0, fire: keys.has(" ") };
+}
+let sent = "";
+function sync() {
+  if (hitRange) { const a = JSON.stringify([shooter.map(v => +v.toFixed(2)), +aimAngle.toFixed(4)]); if (a !== lastAim) { lastAim = a; send({ shooter: shooter.map(v => +v.toFixed(2)), target_heading: aimAngle }); } }
+  const c = JSON.stringify(controls()); if (c !== sent) { sent = c; send(JSON.parse(c)); } }
+addEventListener("keydown", e => {
+  if ($("sandbox").classList.contains("on")) {
+    const k = keyName(e);
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Tab", "AltLeft"].includes(k) || e.altKey) e.preventDefault();  // no menu bar
+    if (!keys.has(k)) {
+      keys.add(k);
+      if (k === "c" && !hitRange) send({ opponent: !(cur && cur.opponent_on) });
+      if (k === "r") { send({ reset: true }); trail = []; lastAim = ""; }
+    }
+    if (k === "+" || k === "=") zoom = Math.min(8, zoom * 1.1);
+    if (k === "-") zoom = Math.max(0.02, zoom / 1.1);
+    sync();
+  }
+});
+// left Alt by its position (right Alt is AltGr on some layouts); other keys by what they type
+function keyName(e) { return e.code === "AltLeft" ? "AltLeft" : e.key.length === 1 ? e.key.toLowerCase() : e.key; }
+addEventListener("keyup", e => {
+  if (e.code === "AltLeft") e.preventDefault();  // Alt released alone would focus the menu bar
+  keys.delete(keyName(e)); sync();
+});
+addEventListener("blur", () => { keys.clear(); sync(); });
+canvas.addEventListener("wheel", e => { zoom = Math.min(8, Math.max(0.02, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); });
+
+function pose(i, alpha) {
+  const b = cur.ships[i], a = prev ? prev.ships[i] : b;
+  let turn = b.heading - a.heading; turn = (turn + Math.PI) % (2 * Math.PI) - Math.PI;
+  return { x: a.x + alpha * (b.x - a.x), y: a.y + alpha * (b.y - a.y), heading: a.heading + alpha * turn, alive: b.alive, angle: b.angle, speed: b.speed, vision_ahead: b.vision_ahead, vision_side: b.vision_side, vision_behind: b.vision_behind, tracking_radius: b.tracking_radius, seen: b.seen };
+}
+// True-size ship: the hit circle (hit radius) and the core circle, both from the game's rows
+// (the server sends them), and a heading triangle inscribed in the hit circle.
+function drawTrueShip(p, rows, color, sx, sy) {
+  const R = rows.hit_radius !== undefined ? rows.hit_radius : rows.hit, C = rows.core_radius !== undefined ? rows.core_radius : rows.core;
+  g.lineWidth = 1; g.strokeStyle = color; g.beginPath(); g.arc(sx(p.x), sy(p.y), R * zoom, 0, 7); g.stroke();
+  g.setLineDash([4, 3]); g.beginPath(); g.arc(sx(p.x), sy(p.y), C * zoom, 0, 7); g.stroke(); g.setLineDash([]);
+  g.fillStyle = color + "aa"; g.beginPath();
+  [0, 2.4, -2.4].forEach((a, i) => { const t = p.heading + a; const X = sx(p.x + R * Math.cos(t)), Y = sy(p.y + R * Math.sin(t)); i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+  g.closePath(); g.fill(); g.stroke();
+}
+// The deflector (core.circle_entry): a circle of radius deflector_radius about the ship: the
+// server's row.
+function drawDeflector(p, rows, sx, sy) {
+  g.strokeStyle = "#7ee787"; g.lineWidth = 1.5; g.beginPath();
+  g.arc(sx(p.x), sy(p.y), rows.deflector_radius * zoom, 0, 7); g.stroke();
+}
+// Distance rings (metres) round the target, a ruler along both world axes through it.
+function drawRings(c, w, h, sx, sy) {
+  const step = [10, 20, 50, 100, 200, 500, 1000].find(s => s * zoom >= 45) || 1000, reach = Math.hypot(w, h) / zoom;
+  g.font = "11px ui-monospace, monospace"; g.fillStyle = "#8b949e"; g.strokeStyle = "#30394a"; g.lineWidth = 1;
+  for (let r = step; r < reach; r += step) {
+    g.beginPath(); g.arc(sx(c.x), sy(c.y), r * zoom, 0, 7); g.stroke();
+    g.fillText(r + " m", sx(c.x) + r * zoom * 0.7071 + 3, sy(c.y) - r * zoom * 0.7071 - 2);
+  }
+  g.strokeStyle = "#445066";
+  g.beginPath(); g.moveTo(0, sy(c.y)); g.lineTo(w, sy(c.y)); g.moveTo(sx(c.x), 0); g.lineTo(sx(c.x), h); g.stroke();
+  const tick = step / (step >= 100 ? 5 : 2);
+  for (let m = -Math.ceil(reach / tick) * tick; m <= reach; m += tick) {
+    const major = Math.abs(m % step) < 1e-6, len = major ? 8 : 4;
+    g.beginPath(); g.moveTo(sx(c.x + m), sy(c.y) - len); g.lineTo(sx(c.x + m), sy(c.y) + len); g.moveTo(sx(c.x) - len, sy(c.y - m)); g.lineTo(sx(c.x) + len, sy(c.y - m)); g.stroke();
+    if (major && m) { g.fillText(m, sx(c.x + m) - 8, sy(c.y) + 20); g.fillText(m, sx(c.x) + 12, sy(c.y - m) + 4); }
+  }
+}
+function hitRangeHud() {
+  const r = cur.range, sp = r.spreads, two = (v, d = 1) => v === null || v === undefined ? "-" : `${v.metres.toFixed(d)} m  ${v.mrad.toFixed(1)} mrad`;
+  const num = (x, d = 2) => x === null ? "-" : x.toFixed(d);
+  $("hud").textContent = `HIT RANGE   target fixed at the centre, shooter faces east and always fires
+range   ${r.distance.toFixed(0)} m     aspect ${r.aspect.toFixed(0)} deg (0 = dead astern, 180 = head on)
+last ${r.window_seconds.toFixed(0)} s   shots ${r.shots}   hits ${r.hits}   (${r.shots ? (100 * r.hits / r.shots).toFixed(0) : "-"} %)
+damage  ${r.damage_per_second.toFixed(1)} per s   target shield ${r.shield.toFixed(0)} / ${r.full_shield.toFixed(0)}
+time to kill, implied (full / DPS)  ${r.implied_time_to_kill === null ? "-" : r.implied_time_to_kill.toFixed(2) + " s"}
+time to kill, actual: last ${num(r.last_kill_time)} s   mean over window ${num(r.mean_kill_time)} s   kills ${r.kills}
+2-sigma miss at the target (about 95 %, ${sp.samples} bullets in window)
+  straight, no turn         ${two(sp.straight, 2)}
+  spread after the deflector ${two(sp.turned, 2)}
+target half-width seen from the shooter (hit width / 2)       ${two(sp.width, 2)}
+hit radius, no deflector                                      ${two(sp.radius, 1)}
+WASD / arrows move the shooter (shift fast) or click-drag, Q / E turn the target, wheel zoom`;
+}
+function frame() {
+  requestAnimationFrame(frame);
+  if (!$("sandbox").classList.contains("on")) return;
+  const w = canvas.width = canvas.clientWidth, h = canvas.height = canvas.clientHeight;
+  g.clearRect(0, 0, w, h);
+  if (!cur || !setup) return;
+  const alpha = Math.min(1, (performance.now() - curAt) / (1000 * setup.tick));
+  const now = performance.now(), dt = Math.min(0.1, (now - lastFrameAt) / 1000); lastFrameAt = now;
+  if (hitRange) {
+    aimAngle += 2.0 * dt * ((keys.has("q") ? 1 : 0) - (keys.has("e") ? 1 : 0));   // Q / E turn the target
+    const speed = 150 * (keys.has("Shift") ? 3 : 1);                               // WASD / arrows move the shooter
+    shooter = [shooter[0] + speed * dt * ((keys.has("d") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("a") || keys.has("ArrowLeft") ? 1 : 0)),
+               shooter[1] + speed * dt * ((keys.has("w") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("s") || keys.has("ArrowDown") ? 1 : 0))];
+    sync();
+  }
+  const me = pose(hitRange ? 1 : 0, alpha), foe = pose(hitRange ? 0 : 1, alpha);
+  const sx = x => w / 2 + (x - me.x) * zoom, sy = y => h / 2 - (y - me.y) * zoom;
+  // grid
+  const spacing = [25, 50, 100, 250, 500, 1000, 2500].find(s => s * zoom >= 40) || 2500;
+  g.lineWidth = 1;
+  for (let i = Math.floor((me.x - w / 2 / zoom) / spacing); i <= Math.ceil((me.x + w / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(sx(i * spacing), 0); g.lineTo(sx(i * spacing), h); g.stroke(); }
+  for (let i = Math.floor((me.y - h / 2 / zoom) / spacing); i <= Math.ceil((me.y + h / 2 / zoom) / spacing); i++) { g.strokeStyle = i % 4 ? "#1b2330" : "#2a3546"; g.beginPath(); g.moveTo(0, sy(i * spacing)); g.lineTo(w, sy(i * spacing)); g.stroke(); }
+  if (!hitRange) for (const [r, c] of [[setup.arena_radius, "#d29922"], [setup.arena_radius + setup.ramp, "#8b3a3a"]]) { g.strokeStyle = c; g.beginPath(); g.arc(sx(0), sy(0), r * zoom, 0, 7); g.stroke(); }
+  g.strokeStyle = "#4d7cfe55";
+  if (!hitRange) for (const [fx, fy, r, band] of setup.fields) { for (const rr of [r - band / 2, r + band / 2]) if (rr > 0) { g.beginPath(); g.arc(sx(fx), sy(fy), rr * zoom, 0, 7); g.stroke(); } }
+  if (hitRange) drawRings(me, w, h, sx, sy);
+  g.strokeStyle = "#3b6ea8"; g.lineWidth = 2; g.beginPath(); if (!hitRange) trail.forEach(([x, y], i) => (i ? g.lineTo(sx(x), sy(y)) : g.moveTo(sx(x), sy(y)))); g.stroke();
+  g.strokeStyle = "#ffd166";
+  for (const t of bulletTrails.values()) {
+    const [x, y, dx, dy] = t[0]; g.beginPath();
+    if (t.length === 1) g.moveTo(sx(x - dx), sy(y - dy)); else g.moveTo(sx(x), sy(y));
+    for (const [px, py] of t.slice(1)) g.lineTo(sx(px), sy(py));
+    g.stroke();
+    // a small spark mid-tick where the direction turned by more than a degree in a tick (the
+    // deflector; a field's bend is smaller)
+    for (let i = 1; i < t.length; i++) {
+      const [, , ax, ay] = t[i - 1], [, , bx, by] = t[i];
+      const turn = Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
+      if (turn > 1 / DEG) { g.fillStyle = "#ffffffcc"; g.beginPath(); g.arc(sx((t[i - 1][0] + t[i][0]) / 2), sy((t[i - 1][1] + t[i][1]) / 2), 3, 0, 7); g.fill(); }
+    }
+  }
+  // Sight outlines (bnb.game.core.sight_pairs): the egg, front half an ellipse of semi-axes
+  // (ahead, side) along the nose, rear half one of (behind, side).
+  for (const [p, color] of [[foe, "#ff6b6b70"], [me, "#58a6ff70"]]) {
+    if (!p.alive || !$("showVision").checked) continue;
+    g.strokeStyle = color; g.lineWidth = 1; g.beginPath();
+    for (let k = 0; k <= 96; k++) { const a = 2 * Math.PI * k / 96, u = (Math.cos(a) >= 0 ? p.vision_ahead : p.vision_behind) * Math.cos(a), v = p.vision_side * Math.sin(a); const X = sx(p.x + u * Math.cos(p.heading) - v * Math.sin(p.heading)), Y = sy(p.y + u * Math.sin(p.heading) + v * Math.cos(p.heading)); k ? g.lineTo(X, Y) : g.moveTo(X, Y); }
+    g.stroke();
+    if (p.tracking_radius) {   // the tracking circle (the longest reach): a ship seen the tick before is held inside it
+      g.setLineDash([3, 4]); g.beginPath(); g.arc(sx(p.x), sy(p.y), p.tracking_radius * zoom, 0, 7); g.stroke(); g.setLineDash([]);
+    }
+    g.fillStyle = color.slice(0, 7) + "aa"; g.font = "11px ui-monospace, monospace";
+    g.fillText(`sight: ahead ${p.vision_ahead.toFixed(0)} m, side ${p.vision_side.toFixed(0)} m, behind ${p.vision_behind.toFixed(0)} m` + (p.tracking_radius ? `; tracking circle ${p.tracking_radius.toFixed(0)} m (dashed)` : ""),
+              sx(p.x) + 8, sy(p.y) + (p === me ? -12 : 14));
+  }
+  if (hitRange) {
+    // every real bullet's whole flight, drawn when its life ends (a contact does not stop it):
+    // orange before its contact (all of it for a miss), red from the contact on
+    const nowMs = performance.now(); finished = finished.filter(f => nowMs - f.at < 2500);
+    g.lineWidth = 1;
+    for (const f of finished) {
+      const fade = (1 - (nowMs - f.at) / 2500).toFixed(2), cut = f.contact === null ? f.points.length : f.contact;
+      const line = (from, to, color) => {
+        if (to - from < 1) return;
+        g.strokeStyle = color + fade + ")"; g.beginPath();
+        for (let i = from; i <= to; i++) { const [x, y] = f.points[i]; i === from ? g.moveTo(sx(x), sy(y)) : g.lineTo(sx(x), sy(y)); }
+        g.stroke();
+      };
+      line(0, Math.min(cut, f.points.length - 1), "rgba(255,165,40,");
+      if (f.contact !== null) line(f.contact, f.points.length - 1, "rgba(255,70,70,");
+    }
+  }
+  if (hitRange) drawDeflector(me, cur.deflector, sx, sy);
+  for (const [p, color] of [[foe, "#ff6b6b"], [me, "#58a6ff"]]) {
+    if (!p.alive) continue;
+    if (trueSize && cur.radii) { drawTrueShip(p, cur.deflector || cur.radii, color, sx, sy); continue; }
+    const size = Math.max(12, 10 / zoom), c = Math.cos(p.heading), s = Math.sin(p.heading);
+    g.fillStyle = color; g.strokeStyle = "#fff"; g.lineWidth = 1; g.beginPath();
+    [[1.6, 0], [-1, 0.8], [-0.5, 0], [-1, -0.8]].forEach(([u, v], i) => { const X = sx(p.x + size * (u * c - v * s)), Y = sy(p.y + size * (u * s + v * c)); i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+    g.closePath(); if (p.seen) g.fill(); g.stroke();
+    const track = p.heading - p.angle; g.strokeStyle = "#7ee787"; g.beginPath(); g.moveTo(sx(p.x), sy(p.y)); g.lineTo(sx(p.x + 0.5 * p.speed * Math.cos(track)), sy(p.y + 0.5 * p.speed * Math.sin(track))); g.stroke();
+  }
+  if (hitRange) { hitRangeHud(); return; }
+  const r = cur.readout, p = $("preset").value.replace(/^saved:/, "");
+  $("hud").textContent = `ship    ${p} (as tuned in Ships), ${$("factor").value}x real time
+speed   ${shown("speed", r.speed, 1)}
+turn    ${(r.turn_rate_degrees * scaleOf("angular_rate") / DEG).toFixed(1)} deg/s   radius ${r.turn_radius === null ? "-" : shown("length", r.turn_radius)}
+g       ${r.lateral_g.toFixed(2)} lateral
+AoA     ${r.angle_of_attack_degrees.toFixed(2)} deg (stall ${r.stall_degrees.toFixed(1)})
+store   ${(100 * r.store).toFixed(1)} %   shield ${(100 * r.shield).toFixed(0)} %
+deaths ${cur.deaths}   opponent kills ${cur.kills}   opponent ${cur.opponent_on ? "on" : "off"}
+sight   you ${me.seen ? "seen" : "hidden"}, opponent ${foe.seen ? "seen" : "hidden"} (hollow: hidden)`;
+}
+requestAnimationFrame(frame);
+init().then(() => { if (location.hash === "#sandbox") show("sandbox"); });
+</script>
+</body>
+</html>

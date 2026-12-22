@@ -2,7 +2,7 @@
 
 Python blocks run in a fresh interpreter; command blocks in bash. Both get this test run's
 own environment: its interpreter first on the PATH, as uv's project environment (so
-`uv run --no-sync ...` in a block runs in it too), and the repository root on PYTHONPATH.
+`uv run --no-sync ...` in a block runs in it too), and src/ and the repository root on PYTHONPATH.
 CUDA is hidden, so a runnable example cannot use the GPU by accident. An example that
 needs something a machine may lack says so (`<!-- runnable: needs EGL -->`) and skips
 there. Examples that need a GPU, a display or minutes are marked
@@ -32,7 +32,9 @@ NEEDS = {
 
 def _environment() -> dict[str, str]:
     path = os.pathsep.join([str(pathlib.Path(sys.executable).parent), os.environ.get("PATH", "")])
-    python_path = os.pathsep.join(filter(None, [str(pages.ROOT), os.environ.get("PYTHONPATH")]))
+    python_path = os.pathsep.join(
+        filter(None, [str(pages.HOOK.SOURCE), str(pages.ROOT), os.environ.get("PYTHONPATH")])
+    )
     return dict(
         os.environ,
         PATH=path,

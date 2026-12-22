@@ -1,6 +1,6 @@
 """Where a steady collection tick's time goes: host or GPU.
 
-Runs the real trainer (lean.train, its arguments after `--`) and profiles `ticks` ticks of
+Runs the real trainer (bnb.train, its arguments after `--`) and profiles `ticks` ticks of
 the collect of update `update` (counted from the run's first update in this process; 1 is the
 first warm one), from tick `skip` of the segment on, with torch.profiler (CPU and CUDA
 activity). Prints the window's wall time per tick, the GPU's kernel time per tick (the sum of
@@ -9,7 +9,7 @@ and every synchronising call (stream or device synchronise, a blocking copy), th
 line; writes the Chrome trace to `trace` when given. The run stops after that update (the
 trainer's own graceful stop).
 
-Usage: `PYTHONPATH=. python toolbox/benchmarks/collect_profile.py [update=1] [skip=100]
+Usage: `PYTHONPATH=src python toolbox/benchmarks/collect_profile.py [update=1] [skip=100]
 [ticks=10] [trace=PATH] -- --fork CKPT --out DIR --updates N --wandb off`
 """
 
@@ -36,8 +36,8 @@ def main() -> None:
     )
     sys.argv = [sys.argv[0], *sys.argv[split + 1 :]]
 
-    from lean import train
-    from lean.learn import store as store_module
+    from bnb import train
+    from bnb.learn import store as store_module
 
     collect = train.collect
     state = {"collects": 0, "tick": None, "profiler": None, "began": None, "wall": None}

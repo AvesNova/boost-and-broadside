@@ -4,6 +4,6 @@ covers: []
 
 # runcodes
 
-Generated at build time from the docstrings and signatures in `lean/runcodes/`.
+Generated at build time from the docstrings and signatures in `src/bnb/runcodes/`.
 
-::: lean.runcodes
+::: bnb.runcodes

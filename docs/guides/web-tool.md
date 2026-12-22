@@ -1,5 +1,5 @@
 ---
-covers: [lean/tool/__main__.py, lean/tool/app.py, lean/tool/index.html, lean/tool/saved.py]
+covers: [src/bnb/tool/__main__.py, src/bnb/tool/app.py, src/bnb/tool/index.html, src/bnb/tool/saved.py]
 reviewed: 2026-12-21
 ---
 
@@ -7,7 +7,7 @@ reviewed: 2026-12-21
 
 The web tool is a local server and one page in the browser. It draws a ship's turn
 performance charts from its design inputs and flies the tuned ship in a sandbox. The
-server calls the game's own code (`lean.game.tuning`, `lean.sandbox.world.World`); the
+server calls the game's own code (`bnb.game.tuning`, `bnb.sandbox.world.World`); the
 page shows what the server returns.
 
 ## Start the server
@@ -17,7 +17,7 @@ The server needs the `tools`{.plain} extra, which `uv sync --all-extras` install
 
 <!-- not-runnable: serves until it is stopped -->
 ```bash
-uv run --no-sync python -m lean.tool --port 8000
+uv run --no-sync python -m bnb.tool --port 8000
 ```
 
 It prints the page's address, `http://127.0.0.1:8000/`{.plain}, and serves on localhost
@@ -26,7 +26,7 @@ stop it:
 
 <!-- runnable -->
 ```bash
-uv run --no-sync python -m lean.tool --port 8765 &
+uv run --no-sync python -m bnb.tool --port 8765 &
 server=$!
 trap 'kill "$server"' EXIT
 uv run --no-sync python - <<'PY'
@@ -43,19 +43,19 @@ assert "Ships" in page, "the page is served"
 PY
 ```
 
-The page then fetches the presets from the server (`lean.tool.design.presets`). That
+The page then fetches the presets from the server (`bnb.tool.design.presets`). That
 request took about two minutes on two threads of the CPU sandbox this page was checked on,
 so on a slow machine the sliders take a while to appear.
 
 ## Tune
 
-The page (`lean/tool/index.html`) has three tabs: Ships, Sandbox and Hit range.
+The page (`src/bnb/tool/index.html`) has three tabs: Ships, Sandbox and Hit range.
 
 1. On the Ships tab, pick a preset. The sliders are the preset's design inputs; the table
    below lists the game's own. Each sets one field of the ship card, by a closed formula
    or by a solve.
 2. Move a slider. The server solves the card row for the new design
-   (`lean.game.tuning.design_row`) and redraws the charts, the warnings and the solved
+   (`bnb.game.tuning.design_row`) and redraws the charts, the warnings and the solved
    coefficients.
 3. Press Fly checks to fly the design in the game and redraw the charts with its flown
    limits and points.
@@ -69,6 +69,6 @@ The page (`lean/tool/index.html`) has three tabs: Ships, Sandbox and Hit range.
 
 - A design that does not solve leaves the earlier charts in place and names the inputs it
   could not meet in the Warnings area.
-- Save writes one JSON file per preset to the directory `lean.tool.saved.DIRECTORY`, which
+- Save writes one JSON file per preset to the directory `bnb.tool.saved.DIRECTORY`, which
   is outside the repository. The viewer's Ships panel reads and writes the same files
   ([Watch and fly a match](viewer.md#the-ships-panel-and-themes)).

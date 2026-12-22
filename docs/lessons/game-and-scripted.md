@@ -13,7 +13,7 @@ agent was to choose between a radius fight and a rate fight. Turn measurements o
 model ported from v2 showed that one speed, the corner speed, won nearly every kind of turn,
 so there was nothing to choose. The flight model was redesigned on 2026-11-23, and the order
 it must give (tightest sustained turn, then best sustained rate, then corner speed, slowest
-to fastest) is held as a test in `lean/game/tests/test_flight.py`.
+to fastest) is held as a test in `src/bnb/game/tests/test_flight.py`.
 *Source: turn-performance.md, "Answer" (2026-11-22); core-decisions.md, "Flight physics:
 agreed direction".*
 
@@ -29,14 +29,14 @@ climb rate became an input.
 With both ships turning, the closest approach of the per-tick straight moves could fall in
 two ticks or in none: per 256 games of 4v4, fast passes were scored twice 1 to 4 times and
 missed 1 or 2 times. The first-touch rule needs no state and scores every pass once
-(`lean/game/tests/test_collisions.py`).
+(`src/bnb/game/tests/test_collisions.py`).
 *Source: core-decisions.md, "Nose cone and collisions" (resolved note) and "Collisions at
 first touch" (2026-11-26).*
 
 **Test that swapping the teams mirrors the result.** In v2, identical controllers on both
 sides gave team 1 a score of 0.536 over 8,192 games, about five standard errors. The cause
 was a tie rule: simultaneous hits went to the lowest ship index. The test today is
-`test_swapping_teams_mirrors_the_outcome` in `lean/game/tests/test_invariants.py`.
+`test_swapping_teams_mirrors_the_outcome` in `src/bnb/game/tests/test_invariants.py`.
 *Source: sections/seat-symmetry-notes.md (2026-11-02).*
 
 **Let the game label its own shots.** v2 trained its shot head by flying hypothetical shots
@@ -85,7 +85,7 @@ both were deleted on 2026-11-25. The review also found the yo-yo's control signa
 **Make every scripted parameter a multiple of the ship's own performance.** Speeds are in
 corner or stall speeds, distances in gun ranges or turn radii, times in the time to turn 90
 degrees. A parameter set then carries across aircraft and time scales, and varied opponents
-are drawn around 1. The header of `lean/scripted/parameters.py` states the rule.
+are drawn around 1. The header of `src/bnb/scripted/parameters.py` states the rule.
 *Source: core-decisions.md, "Scripted BFM (2026-11-23 night)".*
 
 **Give the scripted agent the game's numbers; do not let it infer them.** v2's agent

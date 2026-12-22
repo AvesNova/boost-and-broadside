@@ -69,20 +69,20 @@ uv run --no-sync mkdocs build --strict --site-dir /tmp/site
 
 ## Linking code
 
-- **Full names:** write the full dotted name in backticks, `lean.game.core.GameConfig` or
-  `lean.game.core.GameConfig.lineup`. The checks import every backticked name that starts
+- **Full names:** write the full dotted name in backticks, `bnb.game.core.GameConfig` or
+  `bnb.game.core.GameConfig.lineup`. The checks import every backticked name that starts
   with the code's package or with `toolbox`, so a renamed or deleted name fails the suite.
   The build turns each one into a link to its reference entry, and the strict build fails
   if the reference has no such entry.
 - **No reference entry:** some full names exist and have no entry: a constant assigned in
-  a tuple (`lean.contract.STICKS`{.nolink}), a value a module makes on first use
-  (`lean.game.card.CARD`{.nolink}), test code and `conftest.py`. These take
+  a tuple (`bnb.contract.STICKS`{.nolink}), a value a module makes on first use
+  (`bnb.game.card.CARD`{.nolink}), test code and `conftest.py`. These take
   `{.nolink}`{.plain} after the span. The name is still imported by the checks, but not
   linked.
 - **Short names:** `GameConfig`, `GameConfig.lineup` or `MAP_SETTINGS` are resolved against
   an index of the classes, functions, members and constants in the code, the scripts and
   the docs hooks (`toolbox/tests/docs/names.py`). A short name must name exactly one thing;
-  write an ambiguous one in full (`lean.contract.LEVEL_NAMES`, not `LEVEL_NAMES`{.plain}).
+  write an ambiguous one in full (`bnb.contract.LEVEL_NAMES`, not `LEVEL_NAMES`{.plain}).
 - **Lowercase words** in backticks (`lineup`, `fog_tracking`, `damage_dealt`) must be words
   the code uses: names, attributes, arguments or string constants such as level names.
 - **Not code:** a backticked word that is not a Python name, such as a configuration key,
@@ -92,10 +92,10 @@ uv run --no-sync mkdocs build --strict --site-dir /tmp/site
   backticks, runnable or not, the checks find the module and compare each flag with the
   flags the module's source defines (`toolbox/tests/docs/resolve.py`). Values and
   positional arguments are not checked: run the command.
-- **Links into the reference** by hand: `[the game's settings][lean.game.core.GameConfig]`.
-- **Repository paths:** write them in backticks from the root, `lean/game/core.py` or
-  `lean/game/tests/`. A test can be named as
-  `lean/game/tests/test_rules.py::test_there_is_no_clock_only_a_wipe_ends_the_game`. The
+- **Links into the reference** by hand: `[the game's settings][bnb.game.core.GameConfig]`.
+- **Repository paths:** write them in backticks from the root, `src/bnb/game/core.py` or
+  `src/bnb/game/tests/`. A test can be named as
+  `src/bnb/game/tests/test_rules.py::test_there_is_no_clock_only_a_wipe_ends_the_game`. The
   checks fail if the path, or the test, does not exist. A bare file name (`pyproject.toml`)
   must exist somewhere in the repository.
 - **Pages:** link with relative paths to the `.md`{.plain} file,
@@ -162,7 +162,7 @@ against it:
 
 ```markdown
 ---
-covers: [lean/game/core.py, lean/game/card.py]
+covers: [src/bnb/game/core.py, src/bnb/game/card.py]
 reviewed: 2026-12-21
 ---
 ```

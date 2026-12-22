@@ -4,6 +4,6 @@ covers: []
 
 # view
 
-Generated at build time from the docstrings and signatures in `lean/view/`.
+Generated at build time from the docstrings and signatures in `src/bnb/view/`.
 
-::: lean.view
+::: bnb.view

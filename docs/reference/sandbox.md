@@ -4,6 +4,6 @@ covers: []
 
 # sandbox
 
-Generated at build time from the docstrings and signatures in `lean/sandbox/`.
+Generated at build time from the docstrings and signatures in `src/bnb/sandbox/`.
 
-::: lean.sandbox
+::: bnb.sandbox

@@ -1,13 +1,13 @@
-"""Time to a rating call's first segment, per size, in one process (as `lean.eval rate`).
+"""Time to a rating call's first segment, per size, in one process (as `bnb.eval rate`).
 
-Each size gets one runner call (lean.eval.runner.play, compiled, refill on, as the planner's
+Each size gets one runner call (bnb.eval.runner.play, compiled, refill on, as the planner's
 calls) over games among the given networks and the yardstick, with `envs` environments
-(default lean.eval.planner.envs_for(size)); the call stops after its first segment. Prints
+(default bnb.eval.planner.envs_for(size)); the call stops after its first segment. Prints
 per size the seconds to the end of that segment (the compile and 32 ticks), then Dynamo's
 compile times summed over the process and the compile caches' hits and misses. Nothing is
 written to a store.
 
-Usage: `PYTHONPATH=. python toolbox/benchmarks/rate_startup.py NET [NET ...] [--sizes 4 1 16 64]
+Usage: `PYTHONPATH=src python toolbox/benchmarks/rate_startup.py NET [NET ...] [--sizes 4 1 16 64]
 [--envs E]`, a NET `path.pt:ema` or `path.pt:live`. Run it on an idle GPU.
 """
 
@@ -17,12 +17,12 @@ import time
 import torch
 import torch._dynamo.utils as dynamo_utils
 
-from lean import model
-from lean.eval import runner
-from lean.eval.leaderboard import game_config
-from lean.eval.planner import envs_for
-from lean.eval.store import ScriptedAgent
-from lean.learn import load_checkpoint, policy_weights
+from bnb import model
+from bnb.eval import runner
+from bnb.eval.leaderboard import game_config
+from bnb.eval.planner import envs_for
+from bnb.eval.store import ScriptedAgent
+from bnb.learn import load_checkpoint, policy_weights
 
 
 class FirstSegment(Exception):

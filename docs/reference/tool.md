@@ -4,6 +4,6 @@ covers: []
 
 # tool
 
-Generated at build time from the docstrings and signatures in `lean/tool/`.
+Generated at build time from the docstrings and signatures in `src/bnb/tool/`.
 
-::: lean.tool
+::: bnb.tool

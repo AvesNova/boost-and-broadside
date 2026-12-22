@@ -1,7 +1,7 @@
 # Example confirmation: the screen's surviving arms on fresh seeds (the screen's seeds are
 # refused), 3 arms x 3 seeds, the same seeds in every arm (a shared BC per seed).
-#   python -m lean.experiment run experiments/example-confirm.toml --dry-run
-#   python -m lean.experiment analyse experiments/example-confirm.toml
+#   python -m bnb.experiment run experiments/example-confirm.toml --dry-run
+#   python -m bnb.experiment analyse experiments/example-confirm.toml
 name = "example-confirm"
 stage = "confirm"
 root = "../../data/experiments/example-confirm"

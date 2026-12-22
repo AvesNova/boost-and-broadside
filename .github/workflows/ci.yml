@@ -16,7 +16,7 @@
 #        this job alone fetches the whole history. The fast and slow jobs run the same tests
 #        with the rest of the suite, without the history (the staleness check skips there).
 #
-# pytest runs in parallel by default (pyproject.toml's addopts, lean/conftest.py); tests that
+# pytest runs in parallel by default (pyproject.toml's addopts, src/bnb/conftest.py); tests that
 # need a GPU skip. Each test job uploads a JUnit report and lists its slowest tests in the
 # run's summary.
 name: CI
@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PYTHONPATH: "."
+  PYTHONPATH: "src"
   # One thread per test process: the runner's cores go to pytest's workers.
   OMP_NUM_THREADS: "1"
 
@@ -63,7 +63,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
       - name: pytest -m "not slow"
         # A shared runner is two to three times slower than a desk machine and varies from run
-        # to run, so the fast tests' time limit (10 s by default, lean/conftest.py) is 30 s here.
+        # to run, so the fast tests' time limit (10 s by default, src/bnb/conftest.py) is 30 s here.
         env:
           BNB_FAST_TEST_LIMIT: "30"
         run: uv run --no-sync pytest -m "not slow" -q --durations=25 --junitxml=reports/fast.xml
@@ -87,7 +87,7 @@ jobs:
       - name: pytest -m slow (the web tool's server tests run in the tool job)
         run: >
           uv run --no-sync pytest -m slow -q --durations=40 --junitxml=reports/slow.xml
-          --ignore=lean/tool/tests/test_tool.py --ignore=lean/tool/tests/test_units.py
+          --ignore=src/bnb/tool/tests/test_tool.py --ignore=src/bnb/tool/tests/test_units.py
       - name: Slowest tests
         if: always()
         run: uv run --no-sync python .github/scripts/slowest.py reports/slow.xml >> "$GITHUB_STEP_SUMMARY"
@@ -108,9 +108,9 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: pytest lean/tool -m slow, one process
+      - name: pytest src/bnb/tool -m slow, one process
         run: >
-          uv run --no-sync pytest lean/tool/tests/test_tool.py lean/tool/tests/test_units.py
+          uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_units.py
           -m slow -n 0 -q --durations=15 --junitxml=reports/tool.xml
       - uses: actions/upload-artifact@v5
         if: always()
@@ -132,7 +132,7 @@ jobs:
         env:
           OMP_NUM_THREADS: "2"
         run: >
-          uv run --no-sync python -m lean.view.live --ships-per-team 4 --seed 0
+          uv run --no-sync python -m bnb.view.live --ships-per-team 4 --seed 0
           --offscreen frames --frames 30
       - name: Every frame was written and the last is not blank
         run: |

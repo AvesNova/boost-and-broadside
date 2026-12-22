@@ -1,5 +1,5 @@
 # Example screen: one exploratory seed per arm (not for reporting). Copy, rename, commit, run:
-#   python -m lean.experiment run experiments/example-screen.toml --dry-run
+#   python -m bnb.experiment run experiments/example-screen.toml --dry-run
 name = "example-screen"
 stage = "screen"
 root = "../../data/experiments/example-screen"

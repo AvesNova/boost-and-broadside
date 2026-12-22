@@ -4,6 +4,6 @@ covers: []
 
 # contract
 
-Generated at build time from the docstrings and signatures in `lean/contract.py`.
+Generated at build time from the docstrings and signatures in `src/bnb/contract.py`.
 
-::: lean.contract
+::: bnb.contract

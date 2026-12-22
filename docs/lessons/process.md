@@ -55,7 +55,7 @@ choices an agent made.
 **A test reads the code's values and checks a rule, not today's data.** A test that asserted
 the P-51D's own g limit against a bound was rewritten to move a design's limit a tenth above
 and below the bound, which it reads from the code. The standard, with the four kinds of
-number a test may hold, is in `lean/README.md`.
+number a test may hold, is in `src/bnb/README.md`.
 *Source: core-decisions.md, "Landed 2026-11-25".*
 
 **A test names the assumption or bug it guards; a recorded value needs a reason.** v2 held
@@ -75,11 +75,11 @@ a quiet machine is kept for when a decision depends on the number.
 **A run must trace to one committed set of settings.** In v2 one reward level's discount
 lived only in a launch command, was lost, and cost a day of runs on the wrong base. Today
 every run has a code and a resolved settings file generated from one manifest
-(`lean/runcodes`).
+(`src/bnb/runcodes`).
 *Source: model-audit.md, "Lessons to carry into the rewrite", 11; run-codes.md.*
 
 **Record the machine with the run.** The trainer writes the host, GPU, driver and power
-profile at every stage start (`lean/learn/machine.py`). For the runs before that the power
+profile at every stage start (`src/bnb/learn/machine.py`). For the runs before that the power
 profile is unknown and cannot be recovered.
 *Source: core-worklog.md, "arms-metrics" (2026-12-10).*
 
@@ -107,6 +107,6 @@ was the sign.
 
 **Verify a backup by content, not by size.** The backup tool skipped any file the remote
 already held at the same size, even when it had changed, so two checkpoints had stale
-copies. It now compares hashes (commit 823010e; `lean/tool/hf_backup.py`), and local files
+copies. It now compares hashes (commit 823010e; `src/bnb/tool/hf_backup.py`), and local files
 are deleted only after size and hash are verified.
 *Source: queue.md, "Log", 2026-12-19 20:50 and 21:10.*

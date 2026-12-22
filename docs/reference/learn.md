@@ -4,6 +4,6 @@ covers: []
 
 # learn
 
-Generated at build time from the docstrings and signatures in `lean/learn/`.
+Generated at build time from the docstrings and signatures in `src/bnb/learn/`.
 
-::: lean.learn
+::: bnb.learn

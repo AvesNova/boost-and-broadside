@@ -28,7 +28,7 @@ sections/model-audit/history-model.md, L4.*
 **Do not build a rotary ladder on powers of two along the world axes.** v2's ladder aliased
 exactly at its coarsest period, 8,192 m. Today successive bands are turned by the golden
 section of 90 degrees, so no band's axes repeat another's, and the reach is a fixed multiple
-of the arena radius (a test in `lean/model/tests/test_model.py`).
+of the arena radius (a test in `src/bnb/model/tests/test_model.py`).
 *Source: model-audit.md, the same list, 5; sections/model-audit/history-model.md;
 core-decisions.md, "Landed 2026-11-25".*
 
@@ -58,7 +58,7 @@ the rewrite", 6 and 12; decisions.md, "Findings from feat/resim-shot-labels".*
 of the recipe found a bug on the way: returns were cut and bootstrapped at every 128-tick
 segment although an update's four segments per environment are consecutive. v2 had a
 related failure, a long-horizon outcome that drifted when bootstrapped every 128 ticks at
-discount 1 (run 737). Today `join_segments` in `lean/learn/returns.py` lays the segments end
+discount 1 (run 737). Today `join_segments` in `src/bnb/learn/returns.py` lays the segments end
 to end.
 *Source: core-decisions.md, "Answers from the author review, follow-ups and sections 7 to 8"
 (2026-11-23); model-audit.md, the same list, 8.*
@@ -110,7 +110,7 @@ stood out.
 A sweep then ordered the rates 1e-4, 2e-4, 3e-4, 6e-4 from best to worst on both seeds, and
 5e-5 was worse than 1e-4; the log's reading was that 3e-4 had been too high from the start.
 At 100M steps the pooled gaps are still inside seed noise by the experiment rule. The code
-default (`learning_rate` in `lean/learn/config.py`) is 3e-4.
+default (`learning_rate` in `src/bnb/learn/config.py`) is 3e-4.
 *Source: queue.md, "Log", 2026-12-15 19:05 and 2026-12-16 10:35; arms-results.md, rows 37,
 40, 41 and 44.*
 
@@ -119,6 +119,14 @@ its starting checkpoint by 114 Elo at 4v4 and was logged as a big win. Against a
 trained for the same number of steps the gain was 25 Elo: most of the gap was the extra
 training.
 *Source: queue.md, "Log", 2026-12-16 00:35 and 03:00.*
+
+**Check that a new control changes behaviour before spending seeds on it.** The aggression
+dial scales each ship's rewards and tells the network the setting. Trained at 0.5 to 2, and
+then at 0.25 to 4, it changed shooting and win rates by little more than the checks' own
+repeat spread, and rating fixed settings over the whole pool found none reliably stronger
+than neutral. Critics that learn the scaled rewards, and a weight per reward level, did no
+better.
+*Source: queue.md, "Log", 2026-12-19 23:55, 2026-12-22 01:30, 02:30 and 12:25.*
 
 **A large loss is not always a bug: audit the code, then question the design.** The
 experiment that gave the critic the full state lost by 334 to 1,025 Elo. An audit traced the

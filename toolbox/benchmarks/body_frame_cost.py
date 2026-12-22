@@ -15,7 +15,7 @@ root mean square of the output's change over the root mean square of the sublaye
 
 Prints one JSON line last.
 
-Usage: `PYTHONPATH=. python toolbox/benchmarks/body_frame_cost.py [device=cpu] [repeats=20]
+Usage: `PYTHONPATH=src python toolbox/benchmarks/body_frame_cost.py [device=cpu] [repeats=20]
 [warmup=3] [scenes=20]`
 """
 
@@ -28,10 +28,10 @@ from types import SimpleNamespace
 
 import torch
 
-from lean.contract import FIELD_FEATURES, GLOBAL_FEATURES, JOINT, SHIP_FEATURES
-from lean.model import ModelConfig, Policy
-from lean.model.policy import Spatial, field_heading
-from lean.model.position import BodyFrame, Rotary
+from bnb.contract import FIELD_FEATURES, GLOBAL_FEATURES, JOINT, SHIP_FEATURES
+from bnb.model import ModelConfig, Policy
+from bnb.model.policy import Spatial, field_heading
+from bnb.model.position import BodyFrame, Rotary
 
 FIELDS = 10
 SIZES = {"4v4": 8, "16v16": 32}

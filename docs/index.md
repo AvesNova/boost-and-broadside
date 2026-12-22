@@ -1,5 +1,5 @@
 ---
-covers: [README.md, lean/README.md]
+covers: [README.md, src/bnb/README.md]
 reviewed: 2026-12-21
 ---
 
@@ -22,6 +22,6 @@ renders it to a video.
 | see measured results | [Results](results/index.md) |
 | change these docs or the code | [Writing docs](contributing/writing-docs.md) and [Code style](contributing/code-style.md) |
 
-The repository's own notes sit beside the code: `lean/README.md` lists the packages and
+The repository's own notes sit beside the code: `src/bnb/README.md` lists the packages and
 the commands, and each package has a `NOTES.md`. `toolbox/README.md` lists the scripts run
 by hand.

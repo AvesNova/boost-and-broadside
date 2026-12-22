@@ -1,24 +1,24 @@
 ---
-covers: [lean/train.py]
+covers: [src/bnb/train.py]
 reviewed: 2026-12-21
 ---
 
 # Train an agent
 
-The trainer, `python -m lean.train`, runs two stages: behaviour cloning of the scripted
+The trainer, `python -m bnb.train`, runs two stages: behaviour cloning of the scripted
 teacher (BC), then reinforcement learning against the league (RL). This page runs it at
 smoke size on the CPU, then gives the same commands at full size. Run each from the
 repository root as [Install](../getting-started/install.md) describes.
 
 ## The smoke run
 
-`--smoke` replaces the learner's settings with `lean.train.smoke_config` and runs without
+`--smoke` replaces the learner's settings with `bnb.train.smoke_config` and runs without
 compiling. With `--out` it writes a run directory:
 
 <!-- runnable -->
 ```bash
 run="$(mktemp -d)"
-uv run --no-sync python -m lean.train --smoke --device cpu --wandb off --out "$run"
+uv run --no-sync python -m bnb.train --smoke --device cpu --wandb off --out "$run"
 ls "$run" "$run/checkpoints" "$run/snapshots"
 ```
 
@@ -45,9 +45,9 @@ off.
 
 <!-- not-runnable: needs a GPU and hours; each command was run here at smoke size -->
 ```bash
-uv run --no-sync python -m lean.train --out DIR                               # BC, then RL
-uv run --no-sync python -m lean.train --stage bc --out DIR                    # BC only
-uv run --no-sync python -m lean.train --stage rl --start DIR/bc.pt --out DIR  # RL from a BC checkpoint
+uv run --no-sync python -m bnb.train --out DIR                               # BC, then RL
+uv run --no-sync python -m bnb.train --stage bc --out DIR                    # BC only
+uv run --no-sync python -m bnb.train --stage rl --start DIR/bc.pt --out DIR  # RL from a BC checkpoint
 ```
 
 Without `--smoke` the settings are the defaults of `LearnConfig`, `ModelConfig` and
@@ -59,34 +59,34 @@ or an RL checkpoint, with an optional `:ema`{.plain}, `:live`{.plain} or
 
 `--settings` takes a JSON file with up to three sections, `learn`, `game` and `model`,
 whose fields replace the defaults of the three config classes
-(`lean.train.read_settings`). It applies to a fresh run:
+(`bnb.train.read_settings`). It applies to a fresh run:
 
 <!-- runnable -->
 ```bash
 run="$(mktemp -d)"
 echo '{"learn": {"entropy_coefficient": 0.01}}' > "$run/settings.json"
-uv run --no-sync python -m lean.train --smoke --stage bc --settings "$run/settings.json" \
+uv run --no-sync python -m bnb.train --smoke --stage bc --settings "$run/settings.json" \
     --device cpu --wandb off --out "$run/bc"
 ls "$run/bc"
 ```
 
-The fields are in the reference: [LearnConfig][lean.learn.config.LearnConfig],
-[ModelConfig][lean.model.policy.ModelConfig] and
-[GameConfig][lean.game.core.GameConfig].
+The fields are in the reference: [LearnConfig][bnb.learn.config.LearnConfig],
+[ModelConfig][bnb.model.policy.ModelConfig] and
+[GameConfig][bnb.game.core.GameConfig].
 
 ## Resume and fork
 
 `--resume` continues a run from a checkpoint file, or from a run directory's latest
 checkpoint, with the run's own settings; `--updates` sets RL's total. `--fork` continues a
 checkpoint in a new run directory and needs `--out` and `--updates`. With `--settings`, a
-fork may change the learn fields listed in `lean.train.FORK_FIELDS`.
+fork may change the learn fields listed in `bnb.train.FORK_FIELDS`.
 
 <!-- runnable -->
 ```bash
 run="$(mktemp -d)"
-uv run --no-sync python -m lean.train --smoke --device cpu --wandb off --out "$run/first"
-uv run --no-sync python -m lean.train --resume "$run/first" --updates 3 --device cpu --wandb off
-uv run --no-sync python -m lean.train --fork "$run/first/checkpoints/rl_000000000128.pt" \
+uv run --no-sync python -m bnb.train --smoke --device cpu --wandb off --out "$run/first"
+uv run --no-sync python -m bnb.train --resume "$run/first" --updates 3 --device cpu --wandb off
+uv run --no-sync python -m bnb.train --fork "$run/first/checkpoints/rl_000000000128.pt" \
     --out "$run/fork" --updates 4 --device cpu --wandb off
 ls "$run/fork" "$run/fork/checkpoints"
 ```

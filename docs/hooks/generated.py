@@ -31,7 +31,8 @@ import tomllib
 from collections.abc import Callable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CODE = "lean"  # the code's package: the one edit when it is renamed
+SOURCE = ROOT / "src"  # where the code's package is
+CODE = "bnb"  # the code's package: the one edit when it is renamed
 SCRIPTS = "toolbox"  # the scripts run by hand, a top-level directory beside the package
 PREFIXES = (CODE, SCRIPTS)  # a backticked dotted name under one of these is checked and linked
 REFERENCE = "reference"  # the reference pages' directory under docs/
@@ -42,19 +43,31 @@ FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 # followed by an attribute list ({.plain}, {.nolink}) is left as it is.
 CODE_NAME = re.compile(rf"(?<![\[`])`({_NAME})`(?![`\]{{])")
 
-# MkDocs restores sys.path after loading a hook, and the scripts are not installed: the
-# repository root goes on the path here, and again at each import (`_module`).
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+
+def add_paths() -> None:
+    """The checkout's code (src/) and the scripts' parent (the root, not installed) first on
+    sys.path: at load, and again at each import, as MkDocs restores sys.path after a hook."""
+    for folder in (ROOT, SOURCE):
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
+
+
+add_paths()
 
 
 # ------------------------------------------------------------------ helpers
 
 
+def source_path(name: str) -> pathlib.Path:
+    """Where the module or package with this dotted name is, without a suffix: under src/ for
+    the code, under the root for the scripts."""
+    parts = name.split(".")
+    return (SOURCE if parts[0] == CODE else ROOT).joinpath(*parts)
+
+
 def _module(name: str = ""):
     """The code's module `name` (dotted, under the package; "": the package itself)."""
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
+    add_paths()
     return importlib.import_module(f"{CODE}.{name}" if name else CODE)
 
 
@@ -332,7 +345,7 @@ def code_modules() -> list[str]:
     """The code's packages and top-level modules, and the scripts' directory, as dotted
     names: what the reference has one page each for. Read from the tree; test code and
     private names are left out."""
-    package = ROOT / CODE
+    package = SOURCE / CODE
     names = [
         f"{CODE}.{path.name}" for path in package.iterdir() if (path / "__init__.py").is_file()
     ]
@@ -351,7 +364,7 @@ def reference_page(module: str) -> str:
 
 def _summary(module: str) -> str:
     """The first paragraph of a module's docstring, read from the source ("" if none)."""
-    path = ROOT.joinpath(*module.split("."))
+    path = source_path(module)
     source = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
     if not source.is_file():  # a directory of scripts without a module of its own
         return ""
@@ -625,7 +638,7 @@ def _chosen_fields(cls: type, names: tuple[str, ...]) -> str:
 def _imports(path: pathlib.Path, top: bool) -> set[str]:
     """The code's packages and top-level modules a source file imports: at module level
     (`top`), or inside its functions."""
-    parts = path.relative_to(ROOT / CODE).parts
+    parts = path.relative_to(SOURCE / CODE).parts
     package = (CODE, *parts[:-1])
     found = set()
 
@@ -651,7 +664,7 @@ def package_imports() -> str:
     """What each package or top-level module of the code imports from the others, read from
     the import statements of its source (test code left out): at module level, and only
     inside a function."""
-    package = ROOT / CODE
+    package = SOURCE / CODE
     units: dict[str, list[set[str]]] = {}
     for path in sorted(package.rglob("*.py")):
         parts = path.relative_to(package).parts

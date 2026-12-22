@@ -4,6 +4,6 @@ covers: []
 
 # scripted
 
-Generated at build time from the docstrings and signatures in `lean/scripted/`.
+Generated at build time from the docstrings and signatures in `src/bnb/scripted/`.
 
-::: lean.scripted
+::: bnb.scripted

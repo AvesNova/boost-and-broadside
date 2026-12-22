@@ -1,24 +1,24 @@
 ---
-covers: [lean/model/policy.py, lean/model/temporal.py, lean/model/position.py, lean/model/value.py, lean/model/agent.py]
+covers: [src/bnb/model/policy.py, src/bnb/model/temporal.py, src/bnb/model/position.py, src/bnb/model/value.py, src/bnb/model/agent.py]
 reviewed: 2026-12-21
 ---
 
 # The model
 
-`lean.model.Policy` is the policy and the critic for one team's view. It reads an
+`bnb.model.Policy` is the policy and the critic for one team's view. It reads an
 observation ([Observations and actions](observations-and-actions.md)) and returns, for
 every ship slot, the logits of a joint action and a value. One network flies every ship of
 a team, and the same network is used at every team size, because the ships are a set of
-tokens. `lean.model.ModelConfig` holds every size.
+tokens. `bnb.model.ModelConfig` holds every size.
 
 ## Tokens
 
-The encoder (`lean.model.policy.Encoder`) makes tokens of these kinds.
+The encoder (`bnb.model.policy.Encoder`) makes tokens of these kinds.
 
 - **A ship token** per ship slot, from the ship's row, the fog pair (`visible` and
   `since_seen`), a position code and the ship's pending action. The pending action is a
   learned row per joint action added to the first projection, with a zero row for "none"
-  (`lean.model.policy.KindProjection`).
+  (`bnb.model.policy.KindProjection`).
 - **A field row** per field slot, from the field's features and the position code of its
   centre. Fields go to a narrower map memory. They are keys and values in attention and
   never queries.
@@ -33,14 +33,14 @@ The ship tokens are the trunk. Everything after the encoder updates them and onl
 Position enters twice, in two forms.
 
 **The position code** is an input feature: the cosine and sine of the position's phase
-along the directions of `lean.model.position.HEXAGONAL_ANGLES`, at each of several periods
-(`lean.model.position.FourierCode`). Before coding, every position of a match is shifted
-by one random offset (`lean.model.draw_position_offset`). The offset is uniform over one
+along the directions of `bnb.model.position.HEXAGONAL_ANGLES`, at each of several periods
+(`bnb.model.position.FourierCode`). Before coding, every position of a match is shifted
+by one random offset (`bnb.model.draw_position_offset`). The offset is uniform over one
 coarsest period, so the phase of every scale is uniform and the network cannot memorise
 absolute positions.
 
 **The rotary angles** act inside attention on the true positions
-(`lean.model.position.Rotary`). Each band rotates the query and the key by the token's
+(`bnb.model.position.Rotary`). Each band rotates the query and the key by the token's
 phase along two perpendicular axes, so a score between two ships depends on the difference
 of their positions. The bands' periods grow by a fixed ratio from `rotary_finest` to the
 first period above `rotary_reach`, which `ModelConfig.for_arena` sets from the arena's
@@ -50,20 +50,20 @@ the earlier ladder.
 
 ## A block
 
-A `lean.model.policy.Block` is one temporal sublayer followed by
+A `bnb.model.policy.Block` is one temporal sublayer followed by
 `ModelConfig.spatial_per_block` spatial sublayers. Every sublayer is pre-normed and
 residual.
 
-**The spatial sublayer** (`lean.model.policy.Spatial`) is attention across the ships of
+**The spatial sublayer** (`bnb.model.policy.Spatial`) is attention across the ships of
 one tick. The ship tokens are the queries. The keys are the ship tokens and the map memory
 together, in one softmax. A dead or absent ship and an unused field slot are masked out as
 keys. The game token is always a key, so a query always has at least one. An element-wise
 sigmoid gate, computed from the query token, multiplies the attention output before the
 output projection. A gated MLP follows.
 
-**The temporal sublayer** (`lean.model.temporal.Temporal`) is memory along time, per
+**The temporal sublayer** (`bnb.model.temporal.Temporal`) is memory along time, per
 token: a ship's token at this tick reads that same slot's past, and no other ship's. It is
-Griffin's recurrent block: a causal convolution over the last `lean.model.temporal.TAPS`
+Griffin's recurrent block: a causal convolution over the last `bnb.model.temporal.TAPS`
 ticks, then a gated linear recurrence (the RG-LRU), then a gated MLP.
 
 So information moves between ships only in the spatial sublayers and along time only in
@@ -85,12 +85,12 @@ decay is near one.
 
 `Policy.step` runs one tick for the rollout. `Policy.sequence` runs a whole segment for
 the learner and equals that many calls of `step`: both are one code path
-(`lean.model.policy.Policy._forward`{.nolink}), and over a segment the recurrence runs as
-one linear scan (`lean.model.scan.linear_scan`).
+(`bnb.model.policy.Policy._forward`{.nolink}), and over a segment the recurrence runs as
+one linear scan (`bnb.model.scan.linear_scan`).
 
 ## Heads
 
-Small MLP heads read each ship's final token (`lean.model.policy.HeadGroup`).
+Small MLP heads read each ship's final token (`bnb.model.policy.HeadGroup`).
 
 <!-- generated: model-heads -->
 
@@ -100,26 +100,26 @@ auxiliary heads: only `Policy.sequence` computes them, and each adds a term to t
 
 - **Next state** predicts how the ship's motion changes over the next tick: its move
   against dead reckoning, its heading against a constant turn, and the plain change of its
-  speed and store (`lean.model.next_state_target`).
+  speed and store (`bnb.model.next_state_target`).
 - **Hit** predicts the outcome of the bullet the ship emits on this tick. Ghost bullets
   give it a label on every tick ([The game: state and tick](game-tick.md#the-bullet-ring)).
 - **Incoming hit** and **damage** predict what hits the ship on this tick's step.
 - **Seen** predicts whether the ship is in an enemy's sight after the step.
 
 Every head is categorical, the scalar ones included. A scalar target becomes a
-distribution over bins by HL-Gauss (`lean.model.hl_gauss_targets`): a Gaussian around the
+distribution over bins by HL-Gauss (`bnb.model.hl_gauss_targets`): a Gaussian around the
 value, integrated over each bin. The bins are uniform in a symlog or a linear space
-(`lean.model.value.buffered_centres`), and a prediction is decoded as the expectation
-over the bins (`lean.model.decode_value`). The critic has one such categorical per reward
+(`bnb.model.value.buffered_centres`), and a prediction is decoded as the expectation
+over the bins (`bnb.model.decode_value`). The critic has one such categorical per reward
 level. Their ranges belong to the learner, not the model.
 
 ## How a network acts
 
-`lean.model.agent.agent_step` is the one agent tick: it runs the forward pass in the
+`bnb.model.agent.agent_step` is the one agent tick: it runs the forward pass in the
 network's precision and samples a joint action from the logits by the Gumbel-max trick
-(`lean.model.agent.sample_joint`).
+(`bnb.model.agent.sample_joint`).
 
-A network other than the live policy is held as a `lean.model.agent.Network`: a weightless
+A network other than the live policy is held as a `bnb.model.agent.Network`: a weightless
 template of the architecture, plus weights. A compiled graph guards on the module, so
 every network of one architecture shares the template and its weights are graph inputs. A
 new league member or a new checkpoint is then new data, not a new compile.
@@ -129,4 +129,4 @@ new league member or a new checkpoint is then new data, not a new compile.
 Most fields of `ModelConfig` switch on an alternative that is off by default: attention
 in each ship's body frame, critics that read more than the observation, feed-forward
 baselines, more auxiliary heads, a limit on which ships a ship attends to. The docstring
-of `lean.model.ModelConfig` describes each.
+of `bnb.model.ModelConfig` describes each.

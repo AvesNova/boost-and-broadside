@@ -1,4 +1,4 @@
-"""Log a lean.train train.log to W&B after the fact, as lean.train would have (lean.wandb_log).
+"""Log a bnb.train train.log to W&B after the fact, as bnb.train would have (bnb.wandb_log).
 
     uv run --no-sync python toolbox/training/wandb_backfill.py RUN_DIR/train.log
         [--run-dir DIR] [--mode online|offline] [--wandb-dir DIR] [--no-keep-id]
@@ -7,10 +7,10 @@
 Reads the update lines (`<stage> update N steps S key value ... k=v ... advantage_shares [..]`),
 the gradient decomposition (`<stage> update N gradients_json {...}`) and the warnings
 (`WARNING value support: ...`, `WARNING approximate KL above ... (epochs: ...)`), and logs one
-record per update to the W&B run lean.train names for the run directory (default: the log's
+record per update to the W&B run bnb.train names for the run directory (default: the log's
 directory) and stage: `<dir>-<stage>` in boost-and-broadside-v2, the id kept in DIR/wandb.json
 (`--no-keep-id`: a fresh id, nothing written to DIR), so a later `--resume DIR` continues the
-same W&B run. The names are lean.train's: the list fields by position (league_slots/<kind>,
+same W&B run. The names are bnb.train's: the list fields by position (league_slots/<kind>,
 league_win_rates/<i>), the advantage shares by level (advantage_share_<level>, the
 LearnConfig's levels), steps as environment_steps. An update printed twice (a resume from an
 earlier checkpoint) keeps its last line. Lines a live run is still writing are skipped.
@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from lean import wandb_log  # noqa: E402
+from bnb import wandb_log  # noqa: E402
 
 UPDATE = re.compile(r"^(bc|rl) update (\d+) (.*)$")
 COMMIT = re.compile(r"^== .* start commit (\S+)")
@@ -61,7 +61,7 @@ def number(text: str):
 
 
 def update_line(rest: str, levels: tuple[str, ...]) -> dict:
-    """An update line's fields (after `<stage> update N `) under lean.train's W&B names."""
+    """An update line's fields (after `<stage> update N `) under bnb.train's W&B names."""
     record, items, position = {}, tokens(rest), 0
     while position < len(items):
         item = items[position]
@@ -158,7 +158,7 @@ def main() -> None:
     levels = None
     checkpoint_path = None if arguments.no_checkpoint else arguments.checkpoint or latest(directory)
     if checkpoint_path is not None:
-        from lean.learn import LearnConfig, load_checkpoint
+        from bnb.learn import LearnConfig, load_checkpoint
 
         checkpoint = load_checkpoint(checkpoint_path, "cpu")
         learn = LearnConfig(**checkpoint["learn_config"])
@@ -172,7 +172,7 @@ def main() -> None:
         config["checkpoint"] = checkpoint_path.name
         del checkpoint
     if levels is None:
-        from lean.learn import LearnConfig
+        from bnb.learn import LearnConfig
 
         levels = LearnConfig().level_names
 

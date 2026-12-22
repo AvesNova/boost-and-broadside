@@ -22,15 +22,16 @@ import keyword
 import pathlib
 import re
 
-from .pages import DOCS, PREFIXES, ROOT
+from .pages import DOCS, HOOK, PREFIXES, ROOT
 
-PACKAGES = (*(ROOT / prefix for prefix in PREFIXES), DOCS / "hooks")
+PACKAGES = (*map(HOOK.source_path, PREFIXES), DOCS / "hooks")
 IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 
 
 def module_name(path: pathlib.Path) -> str:
-    """A source file's dotted module name from the repository root."""
-    parts = path.relative_to(ROOT).with_suffix("").parts
+    """A source file's dotted module name, from src/ or the repository root."""
+    root = HOOK.SOURCE if path.is_relative_to(HOOK.SOURCE) else ROOT
+    parts = path.relative_to(root).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
