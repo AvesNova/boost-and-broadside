@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/train.py]
-reviewed: 2026-12-22
+reviewed: 2026-12-22 17:23
 ---
 
 # Train an agent
