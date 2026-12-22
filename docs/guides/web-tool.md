@@ -38,7 +38,7 @@ for attempt in range(120):
         break
     except OSError:
         time.sleep(0.5)
-assert "Ships" in page, "the page is served"
+assert "B&amp;B tool" in page, "the page is served"
 PY
 ```
 
