@@ -1,5 +1,5 @@
 """The solver process (bnb.tool.worker): its "ready" message, a solve against the same solve
-in this process, a measure, a saved document, and the newest request winning.
+in this process, a measure, a hit test, a saved document, and the newest request winning.
 
 The file is slow: the process solves the references first (seconds)."""
 
@@ -7,10 +7,11 @@ import multiprocessing
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from bnb.game import card, tuning
-from bnb.tool import design, units, worker
+from bnb.tool import design, hit_model, units, worker
 
 pytestmark = pytest.mark.slow
 
@@ -120,6 +121,15 @@ def test_a_saved_document_is_made_and_loaded_as_the_web_tool_does(solver):
     (fixed,) = answers(connection, 6)
     assert not fixed["loaded"]["editable"]
     assert fixed["loaded"]["measured"]["g_limit"] == pytest.approx(0.9 * g_limit["value"])
+
+
+def test_a_hit_test_is_what_it_measures_in_this_process(solver):
+    connection, _ = solver
+    row, inputs = tuning.row_of(KIND) | {"hit_radius": 9.0}, {"deflector_turn": 0.4}
+    connection.send(dict(id=20, hits=row, inputs=inputs))
+    (done,) = answers(connection, 20)
+    here = hit_model.measure(row, inputs)
+    assert np.array_equal(done["bench"].damage, here.damage) and done["bench"].inputs == here.inputs
 
 
 def test_a_newer_request_cancels_the_running_solve_and_is_answered(solver):

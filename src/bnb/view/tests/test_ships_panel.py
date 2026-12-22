@@ -6,15 +6,18 @@ what it is asked, so no design is solved; the slow ones run the solver process a
 on an offscreen context."""
 
 import dataclasses
+import math
 import types
 
+import numpy as np
 import pytest
 
 from bnb.game import card
+from bnb.tool import hit_model
 from bnb.tool.saved import Saved
 from bnb.view import match as matches
 from bnb.view.match import SCRIPTED, MatchSettings
-from bnb.view.play import ships_panel
+from bnb.view.play import hit_testing, ships_panel
 from bnb.view.play.ships_panel import ShipsPanel, display_factor, row_help, unit_label
 
 KIND = card.TYPE_NAMES[0]
@@ -298,6 +301,77 @@ def test_a_solver_that_stops_is_said_and_the_next_showing_starts_another(panel):
     assert panel.status == "starting" and panel.link is not link
 
 
+# The Hit test section -----------------------------------------------------------------------
+
+
+def a_bench(damage: float = 1.0) -> hit_model.Bench:
+    """A hand-made measurement: every offset does this damage, and the last range is out of
+    reach."""
+    by_range = (len(hit_model.ASPECTS_DEG), len(hit_model.RANGES))
+    reached = np.ones(by_range, bool)
+    reached[:, -1] = False
+    offsets = np.arange(-5.0, 5.0, hit_model.OFFSET_STEP)
+    full = np.full(len(hit_model.RANGES), 2.0)
+    inputs = dict(bullet_spread=0.0)
+    return hit_model.Bench(
+        inputs, offsets, np.full((*by_range, len(offsets)), damage), full, reached, 1.0, 30.0, 100.0
+    )
+
+
+def test_the_hit_test_measures_while_unfolded_and_a_solve_goes_first(panel):
+    session, hits = a_session(), panel.hits
+    panel.update(session)
+    assert panel.link.sent == []  # folded: nothing is measured
+    hits.unfolded = True
+    panel.update(session)
+    (own,) = panel.link.sent
+    assert own["hits"] == a_ready()["rows"][KIND] and own["inputs"] == hit_testing.DEFLECTOR
+    panel.update(session)
+    assert panel.link.sent == [own]  # one at a time
+    panel.link.messages = [dict(type="cancelled", id=own["id"])]
+    panel.update(session)  # a solve overtook it: asked again
+    again = panel.link.sent[-1]
+    assert again["hits"] == own["hits"] and again["id"] != own["id"]
+    panel.link.messages = [dict(type="done", id=again["id"], bench=a_bench())]
+    panel.update(session)
+    assert hits.own is hits.bench is not None and panel.link.sent[-1] is again
+
+    panel.set_value("lift", 150.0)
+    panel.update(session)
+    assert panel.link.sent[-1]["type"] == KIND  # the solve, and no measurement beside it
+    solved(panel, session, a_ready()["rows"][KIND] | {FIELD: 150.0})
+    tuned = panel.link.sent[-1]
+    assert tuned["hits"][FIELD] == 150.0 and tuned["hits"][OTHER] == 100.0
+    panel.link.messages = [dict(type="done", id=tuned["id"], bench=a_bench(0.5))]
+    panel.update(session)
+    assert hits.bench is not hits.own and hits.measured == hits.design(panel, session)
+
+    hits.deflector["deflector_turn"] = 0.1  # the test's own: no solve, no card
+    panel.update(session)
+    assert panel.link.sent[-1]["inputs"]["deflector_turn"] == 0.1
+    assert hit_testing.DEFLECTOR["deflector_turn"] != 0.1
+    assert session.settings.card == {KIND: {FIELD: 150.0}}
+    failure = dict(reason="error", message="no such ship", unmet=[], nearest=False)
+    panel.link.messages = [dict(type="failed", id=panel.link.sent[-1]["id"], failure=failure)]
+    count = len(panel.link.sent)
+    panel.update(session)
+    assert hits.failure == "no such ship" and len(panel.link.sent) == count  # not asked for ever
+    panel.reset(session)
+    panel.update(session)
+    assert panel.link.sent[-1]["hits"] == own["hits"]
+    assert panel.link.sent[-1]["inputs"] == hit_testing.DEFLECTOR
+
+
+def test_the_hit_tests_readings_and_how_they_are_written():
+    radius, chance, rate, kill = hit_testing.readings(a_bench(), 1.0)
+    assert radius[0, 0] == pytest.approx(0.5 * 10.0 / 2.0)  # 10 m of half the full damage
+    assert chance[0, 0] == pytest.approx(1.0) and rate[0, 0] == pytest.approx(30.0)
+    assert kill[0, 0] == pytest.approx((100.0 + 1.0) / 30.0)
+    assert all(np.isnan(values[:, -1]).all() for values in (radius, chance, rate, kill))
+    wrote = [hit_testing.written(value, "{:.2f}") for value in (math.nan, math.inf, 2e3, 1.234)]
+    assert wrote == ["-", "never", "never", "1.23"]
+
+
 # In a session, with the solver process ----------------------------------------------------
 
 
@@ -355,6 +429,13 @@ def test_the_session_draws_the_panel_starting_then_its_rows_and_restart_plays_th
         "ships"
     )
     assert panel.values == panel.reference() and session.settings.card == {}
+
+    folded = shell.draw()
+    shell.click("ships/hits")
+    drawn_until(shell, lambda: panel.hits.own is not None)
+    assert (shell.draw() != folded).any() and "hits" in shell.controls("ships")
+    shell.click("ships/hits")
+    assert not panel.hits.unfolded
 
     shield = panel.values["max_shield"]
     panel.set_value("max_shield", 2.0 * shield)

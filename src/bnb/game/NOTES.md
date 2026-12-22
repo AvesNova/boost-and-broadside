@@ -217,7 +217,7 @@ other packages: `src/bnb/contract.py`.
   constants are built, `_per_type`; `tuning.time_scaled` keeps it); a design moving muzzle
   speed or drag moves its gun range, `tuning.ring_gun_range`, a read-out: no design input asks
   for another life. Hit damage 8 and bullet spread 10.42 m/s per axis (5 mrad sigma per axis
-  over the launch speed cruise + muzzle = 2,084 m/s, as `bnb.tool.hitbench` reads it; the
+  over the launch speed cruise + muzzle = 2,084 m/s, as `bnb.tool.hit_model` reads it; the
   number is the setting, the angle moves with the muzzle or cruise speed): `tuning`
   `P51D_VALUES`. One uint8 state per bullet (`State.bullet_state`, `contract.GHOST / REAL /
   CONTACTED`): a real bullet if the ship fired that tick, else a ghost (a dead or absent ship's
@@ -280,9 +280,9 @@ other packages: `src/bnb/contract.py`.
   (`core.RUNTIME_CONSTANTS`), never a Python number baked into the compiled graph:
   `core.with_hit_model(constants, **inputs)` changes it for every ship between calls of the
   compiled tick with no recompile (tested under `torch.compile(fullgraph=True)`). The
-  workbench `python -m bnb.tool.hitbench` (effective hit radius, apparent size, hit chance
-  against aim error, damage per second, time to kill, from the step on synthetic bullets, about
-  2 s), the tool's Hit range tab and the sandbox's "Hit model (live)" sliders use it.
+  hit test (`bnb.tool.hit_model`, in the live window's Ships panel: effective hit radius, hit
+  chance against aim error, damage per second, time to kill, from the step on synthetic
+  bullets) and the web tool's Hit range tab use it.
 - **Collisions** (`collisions`; in the step after the move, with the bullet hits and the
   boundary damage, before `_shields`): every pair of ships alive at tick start, any teams, on
   the two straight moves: p the gap, w the relative move, R the two hit radii. A pair is scored

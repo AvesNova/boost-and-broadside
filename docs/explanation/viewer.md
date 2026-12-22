@@ -118,7 +118,8 @@ card in place for as long as it plays, and one process holds one tuned match at 
 
 The live window's Ships panel edits a design: a value per design input. Each change is
 solved to a card row in a third process (`bnb.tool.worker.serve`), because a solve takes
-seconds and swaps its own process's card. With the panel's Live switch on, each solved row
+seconds and swaps its own process's card. The panel's Hit test measures there too: synthetic
+bullets through the game's own step (`bnb.tool.hit_model.measure`). With the panel's Live switch on, each solved row
 is a branch of the match at the tick on screen.
 
 ## The video

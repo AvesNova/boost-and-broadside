@@ -15,7 +15,8 @@ From the top: the solver's status (starting, solving with its progress, solved, 
 design has no solution) and the design's warnings; the profile and the units; **Reset** (the
 game's own ships), **Restart match** (the session's settings from the deal: the tuned card)
 and the **Live** switch; the name box with **Save design** and the **Load design** list (the
-web tool's saved designs: bnb.tool.saved); then the rows.
+web tool's saved designs: bnb.tool.saved); the **Hit test** section (`hit_testing`); then the
+rows.
 
 The rows are generated from the solver's "ready" message (`design.inputs` of the profile), in
 its order, under a header per group: a label, a slider over the input's range (logarithmic
@@ -39,6 +40,7 @@ from bnb.tool import worker
 from bnb.tool.saved import Saved
 
 from ..match import SCRIPTED, card_differences
+from .hit_testing import DEFLECTOR, HitTest
 from .interface import sliders
 from .interface.controls import button, switch, tooltip
 from .interface.layout import MARGIN, TOP_BAR, Rect
@@ -161,7 +163,8 @@ class ShipsPanel:
     progress message,
     `solve` the last solve's numbers, `flies` what the last row flies (the read-outs),
     `warnings` its warnings and `failure` why the last design was not solved. `live`: the
-    Live switch. `name` and `message`: the name box and the line under the buttons.
+    Live switch. `name` and `message`: the name box and the line under the buttons. `hits`:
+    the Hit test section.
     """
 
     def __init__(self, start=Solver, store: Saved | None = None) -> None:
@@ -191,6 +194,7 @@ class ShipsPanel:
         self.live = False
         self.name = ""
         self.message = ""
+        self.hits = HitTest()
 
     # The solver -------------------------------------------------------------------------------
 
@@ -227,6 +231,14 @@ class ShipsPanel:
         """Every settable input's reference value under a profile: the game's own ship."""
         return {row["name"]: row["reference"] for row in self.inputs(profile) if not row["readout"]}
 
+    def factor(self, kind: str | None) -> float:
+        """`display_factor` in the units shown."""
+        return display_factor(self.ready, kind, self.system)
+
+    def unit(self, kind: str | None) -> str:
+        """The label of a kind in the units shown ("" without a kind)."""
+        return self.ready["units"]["systems"][self.system][kind]["label"] if kind else ""
+
     def moved(self) -> dict[str, float]:
         """The values that are not at their reference: what a saved design stores."""
         reference = self.reference()
@@ -257,6 +269,7 @@ class ShipsPanel:
                 values=dict(self.values),
                 units=self.system,
             )
+        self.hits.update(self, session)
 
     def take(self, session, message: dict) -> None:
         """One message of the solver (bnb.tool.worker has them)."""
@@ -274,6 +287,7 @@ class ShipsPanel:
                 self.progress = message
         elif kind == "failed" and what is None:  # not a request's: the process itself
             self.status, self.message = "stopped", message["failure"]["message"]
+            self.asked.clear()
             self.close()
         elif what == "solve" and message["id"] >= self.fresh:
             # During a drag the answers come slower than the asks: each solved row is taken
@@ -290,6 +304,8 @@ class ShipsPanel:
         elif what == "measure" and kind == "done" and note == (self.source, self.profile):
             self.flies = measured(message["values"])
             self.values |= {name: self.flies[name] for name in self.values if name in self.flies}
+        elif what == "hits":
+            self.hits.take(note, message)
         elif what == "record":
             self.recorded(note, message)
         elif what == "load":
@@ -340,8 +356,9 @@ class ShipsPanel:
             self.profile, self.source = profile, None
 
     def reset(self, session) -> None:
-        """The game's own ships: every input at its reference and no tuned card."""
-        self.source = None
+        """The game's own ships: every input at its reference and no tuned card, and the
+        game's own deflector in the hit test."""
+        self.source, self.hits.deflector = None, dict(DEFLECTOR)
         tuned = {
             name: fields for name, fields in session.settings.card.items() if name != self.kind
         }
@@ -443,6 +460,7 @@ class ShipsPanel:
                 self._choices(interface)
                 self._buttons(interface)
                 self._saved(interface)
+                self.hits.draw(interface, self)
                 self._rows(interface)
             elif self.status == "starting":
                 imgui.text_wrapped("Starting the solver: it loads the design inputs (seconds).")

@@ -151,6 +151,16 @@ the Maps page and the Map / mode panel).
   `design.loaded_record` in the solver process), so a design saved in either opens in the
   other. One saved under a table that has changed since loads as its stored row, the values
   what the row measures.
+- **Hit test** (`play/hit_testing.py`): a section of the panel, folded at first. The solver
+  process measures the design with `bnb.tool.hit_model` while the section is unfolded, when no
+  solve runs or waits (a solve overtakes a measurement, which is then asked again). The whole
+  measurement comes back (damage by angle, range and offset), so the range and the aim error
+  are read from it in the window at once. The game's own ship is measured once and shown dim
+  where the design differs. The deflector's radius and turn are no card fields: they change
+  the test and never a match. On the solver's one thread a measurement takes 2 to 3 s here.
+- **The solver's one thread** (2026-12-22): alone, a solve is as fast on 1 thread as on 4;
+  beside a drawing session's match on 4 cores two moved inputs took 22 s on 4 threads and
+  3.6 s on 1.
 - **Numbers** (the sandbox's 4 shared cores, 2026-12-20): the solver process is ready 17 s
   after the panel first opens (the references of both profiles, 13.5 s of it; the panel says
   "Starting the solver" meanwhile). A change under the card's own profile (airframe and
@@ -161,9 +171,9 @@ the Maps page and the Map / mode panel).
   drawing session). So a drag shows about a second behind the slider.
 - **Not there.** The time factor (the old panel had one; `flying` takes it): it is more than
   one field, since it changes the rule constants the tick reads, the units every row shows
-  and what a network was trained at, so the description has none. The hit model's live
-  inputs (`core.HIT_MODEL`: the deflector, the nose cone) are a possible later group of
-  rows; the old panel's Rules section has no table in this game. One ship type is edited
+  and what a network was trained at, so the description has none. A match with another
+  deflector is a possible later group of rows (the hit test has it); the old panel's Rules
+  section has no table in this game. One ship type is edited
   (the game has one). A tuned card under a network side is said by the panel's note and,
   for a checkpoint that records its training game, by the fleets card's mark (Network
   sides, above); no checkpoint records the card it trained with.

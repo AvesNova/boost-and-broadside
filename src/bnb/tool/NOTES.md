@@ -145,10 +145,12 @@ the live window's Ships panel (`src/bnb/view/play/ships_panel.py`; src/bnb/view/
 ships' tuning"). It sends once what `/api/presets` returns (the inputs per profile, the
 profiles, the units) with the table versions and the game's own rows, then answers a design
 to solve (`design.solve`, then `design.ship`: its row, what it flies, its warnings), a row to
-measure (`tuning.design_of`), a design to save (`design.saved_record`) and a saved document
-to load (`design.loaded_record`). One request at a time, the newest first: a request that
+measure (`tuning.design_of`), a row to test for hits (`hit_model.measure`: what one bullet does
+to it by angle, range and offset, from the game's step on synthetic bullets, about 1 s; its
+docstring has the method), a design to save (`design.saved_record`) and a saved document to load
+(`design.loaded_record`). One request at a time, the newest first: a request that
 arrives during a solve cancels it, as a new message on `/api/solve` does. No physics and no
-second copy of the solve: every answer is `bnb.tool.design`'s.
+second copy of the solve: every answer is `bnb.tool.design`'s or `bnb.tool.hit_model`'s.
 
 ## Step profile and node setup (2026-11-30)
 

@@ -23,6 +23,9 @@ Requests (each with an "id" the answers repeat):
         (game units; the ones at their reference are not moved).
     {"id", "measure": row, "profile"}
         The design a card row flies under `profile` (tuning.design_of).
+    {"id", "hits": row, "inputs"}
+        How hard a card row is to hit and kill (hit_model.measure), with `inputs`
+        (core.HIT_MODEL names) on top.
     {"id", "record": name, "state"}
         The document a saved design stores (design.saved_record), for bnb.tool.saved.
     {"id", "load": document}
@@ -35,16 +38,17 @@ Answers:
      "tolerance"}                       one per iteration of a solve
     {"type": "done", "id", ...}         a solve: "row", "flies", "warnings", "solve",
                                         "implied" (design.ship); a measure: "values"; a
-                                        record: "record"; a load: "loaded"
+                                        record: "record"; a load: "loaded"; a hits:
+                                        "bench" (hit_model.Bench)
     {"type": "failed", "id", "failure"} failure: {"reason", "message", "unmet", "nearest"}
                                         (design.failure_report for a solve that stopped
                                         early; the error's text otherwise)
     {"type": "cancelled", "id"}         a newer request arrived while this one was solved
 
-One request is answered at a time and the newest wins: a request that arrives while a solve
-runs cancels it (within one evaluation, as the web tool's solve socket does) and is answered
-next; of several solves that wait, only the newest is run (the others are "cancelled"). The
-process ends when the connection closes.
+One request is answered at a time and the newest wins: a request that arrives while a solve or
+a hits runs cancels it (within one evaluation, as the web tool's solve socket does) and is
+answered next; of several solves that wait, only the newest is run (the others are
+"cancelled"). The process ends when the connection closes.
 """
 
 import datetime
@@ -81,7 +85,7 @@ def answer(request: dict, cancel: threading.Event, send) -> None:
     """Answer one request through `send` (this module's docstring has the messages)."""
     from bnb.game import card, tuning
 
-    from . import design, units
+    from . import design, hit_model, units
 
     ident = request.get("id")
 
@@ -108,6 +112,10 @@ def answer(request: dict, cancel: threading.Event, send) -> None:
             with design.LOCK:
                 values = design._plain(tuning.design_of(row, table))
             send(dict(type="done", id=ident, values=values))
+        elif "hits" in request:
+            with design.LOCK:
+                bench = hit_model.measure(request["hits"], request["inputs"], cancel)
+            send(dict(type="done", id=ident, bench=bench))
         elif "record" in request:
             saved_at = datetime.datetime.now().isoformat(timespec="seconds")
             record = design.saved_record(request["record"], request["state"], saved_at)
@@ -139,6 +147,12 @@ def answer(request: dict, cancel: threading.Event, send) -> None:
 def serve(connection) -> None:
     """The solver process: send "ready", then answer the connection's requests, the newest
     first (a running solve is cancelled), until the connection closes."""
+    import torch
+
+    from . import design
+
+    # As fast alone as 4 threads, and beside a match 4 mostly wait for each other.
+    torch.set_num_threads(1)
     lock = threading.Lock()
 
     def send(message: dict) -> None:
@@ -155,8 +169,6 @@ def serve(connection) -> None:
         failure = dict(reason="error", message=message, unmet=[], nearest=False)
         send(dict(type="failed", id=FAILED_AT_START, failure=failure))
         return
-    from . import design
-
     running: tuple[threading.Thread, threading.Event] | None = None
     try:
         while True:

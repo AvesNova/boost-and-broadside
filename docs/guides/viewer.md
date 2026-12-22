@@ -94,7 +94,13 @@ uv run --no-sync python -m bnb.view.live --ships-per-team 2 --agent0 "net:$out/r
 ## The Ships panel and themes
 
 F2 opens the Ships panel on the ship's design inputs, the same inputs as
-[the web tool](web-tool.md)'s. `--theme` picks a shipped theme, T steps through them and E
+[the web tool](web-tool.md)'s. Its Hit test section, once unfolded, says how hard the design
+is to hit and to kill: the effective hit radius, the hit chance, the damage per second and
+the time to kill, by the angle a bullet comes from, at the range and aim error you set. The
+game's own ship stands beside it, dim, where the two differ. The two deflector sliders there
+change the test only; a match keeps the game's deflector.
+
+`--theme` picks a shipped theme, T steps through them and E
 opens the theme editor:
 
 <!-- generated: play-themes -->
