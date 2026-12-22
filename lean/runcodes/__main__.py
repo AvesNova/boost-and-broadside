@@ -154,7 +154,12 @@ def lookup_or_register(arguments, registering: bool) -> int:
             )
         )
     if plan.rl is not None:
-        source = "same run" if stage == "all" else f"{plan.rl.bc_code} {resolved['meta']['start']}"
+        if stage == "all":
+            source = "same run"
+        elif plan.rl.is_scratch:
+            source = "none (fresh weights)"
+        else:
+            source = f"{plan.rl.bc_code} {resolved['meta']['start']}"
         new_rows.append(
             manifest.Row(
                 code=str(plan.rl),

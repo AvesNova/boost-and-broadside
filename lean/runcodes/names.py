@@ -113,6 +113,8 @@ class Names:
 
 def names(code: RunCode, registry: Registry, slug: str | None = None) -> Names:
     """All name forms of `code`. The slug defaults to the run's last stage's tags."""
+    if code.is_scratch:
+        return scratch_names(code, registry, slug)
     bc_terms = stage_terms(registry, code.bc_number, "bc")
     bc_tags = tag_text(bc_terms)
     if not code.is_rl:
@@ -137,6 +139,22 @@ def names(code: RunCode, registry: Registry, slug: str | None = None) -> Names:
                 f"BC: {words_text(bc_terms)}, seed {code.bc_seed} · "
                 f"RL: {rl_words}, seed {code.rl_seed}"
             )
+    return finish_names(code, medium, words, last_tags, slug)
+
+
+def scratch_names(code: RunCode, registry: Registry, slug: str | None) -> Names:
+    """The name forms of an RL run from freshly initialised weights (no BC stage)."""
+    if not code.is_rl:
+        raise ValueError(f"{code} has no stage: a scratch (B0) code needs its RL stage")
+    rl_terms = stage_terms(registry, code.rl_number, "rl")
+    rl_tags = tag_text(rl_terms)
+    medium = f"scratch (no BC) → rl:{rl_tags}-s{code.rl_seed}"
+    words = f"No BC (fresh weights), RL: {words_text(rl_terms)}, seed {code.rl_seed}"
+    return finish_names(code, medium, words, rl_tags, slug)
+
+
+def finish_names(code: RunCode, medium: str, words: str, last_tags: str, slug: str | None) -> Names:
+    """The repeat suffix, the slug and the derived names around a run's medium and words."""
     if code.repeat > 1:
         medium = f"{medium} (repeat {code.repeat})"
         words = f"{words}, repeat {code.repeat}"

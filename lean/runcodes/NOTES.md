@@ -3,7 +3,8 @@
 Run codes, name forms and the run manifest. Usage and the naming rules:
 `docs/rewrite/run-codes.md`; the manifest: `docs/rewrite/runs.md`.
 
-- `codes.py`: `RunCode`, seed letters, the tolerant parser.
+- `codes.py`: `RunCode`, seed letters, the tolerant parser; BC number 0 (`is_scratch`) is an RL run
+  from freshly initialised weights: no BC state, no BC row, `scratch (no BC)` name forms.
 - `settings.py`, `settings_map.json`: the class of every setting (`bc`, `rl`, `both`, `none`) and
   the flattening of a resolved config; an unlisted setting raises `UnmappedSettingError`.
 - `registry.py`, `states.json`: the append-only numbered states, the baseline, stage lookup and

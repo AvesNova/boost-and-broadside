@@ -161,8 +161,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (uv.lock, all extras)
         run: uv sync --locked --all-extras
-      - name: Software OpenGL (the viewer's offscreen example skips without EGL)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0
+      - name: Software OpenGL and ffmpeg (the viewer's offscreen and video examples)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libegl-mesa0 ffmpeg
       - name: mkdocs build --strict
         run: uv run --no-sync mkdocs build --strict --site-dir "$RUNNER_TEMP/site"
       - name: pytest toolbox/tests/docs

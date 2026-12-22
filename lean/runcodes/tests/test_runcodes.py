@@ -194,8 +194,9 @@ def test_plan_codes_for_a_full_run_and_an_rl_run_from_it(registry):
     opponent = resolved(stage="rl", seed=2, **{"model.opponent_win_rate_critic": True})
     plan = plan_codes(opponent, registry, rows, "b 1 a")
     assert plan.bc is None and str(plan.rl) == "B1AR2C"
+    started = dict(opponent, meta=dict(opponent["meta"], start="data/runs/x/step_1"))
     with pytest.raises(ValueError, match="needs the BC run"):
-        plan_codes(opponent, registry, rows, None)
+        plan_codes(started, registry, rows, None)
     with pytest.raises(KeyError, match="B5A is not in the manifest"):
         plan_codes(opponent, registry, rows, "B5A")
 
@@ -436,3 +437,33 @@ def test_an_exploit_run_not_started_resolves_with_the_exploit_settings():
     plain = from_settings(None, stage="rl", seed=2)
     assert plain["meta"]["exploit"] is None and plain["learn"] == as_resolved(LearnConfig())
     assert plain["learn"] != resolved["learn"]
+
+
+def test_an_rl_run_from_fresh_weights_is_a_b0_code(registry):
+    config = resolved(stage="rl", seed=2, **{"model.opponent_win_rate_critic": True})
+    plan = plan_codes(config, registry, [], None)
+    assert plan.bc is None and str(plan.rl) == "B0CR1C"
+    assert plan.rl.is_scratch and plan.rl.bc_number == 0
+    started = dict(config, meta=dict(config["meta"], start="data/runs/x/step_1"))
+    with pytest.raises(ValueError, match="needs the BC run"):
+        plan_codes(started, registry, [], None)
+
+
+def test_b0_names_and_manifest_checks(registry, tmp_path):
+    registry.assign(None, registry.flat(resolved(**{"model.opponent_win_rate_critic": True})))
+    generated = names(parse("b0c r1c"), registry)
+    assert generated.code == "B0CR1C"
+    assert generated.medium == "scratch (no BC) → rl:ns002+opp-s2"
+    assert generated.words == "No BC (fresh weights), RL: Next state 002, win-rate critic, seed 2"
+    assert generated.directory == "B0CR1C_ns002-opp"
+    assert names(parse("B0CR1C.2"), registry).medium.endswith("(repeat 2)")
+    with pytest.raises(ValueError, match="needs its RL stage"):
+        names(parse("B0C"), registry)
+    row = manifest.Row(code="B0CR1C", bc_source="none (fresh weights)")
+    assert manifest.check([row], registry) == []
+    assert "needs its RL stage" in manifest.check([manifest.Row(code="B0C")], registry)[0]
+    path = tmp_path / "runs.md"
+    path.write_text(f"{manifest.BEGIN}\n{manifest.END}\n")
+    manifest.write_rows([row], registry, path)
+    assert manifest.read_rows(path) == [row]
+    assert "scratch (no BC)" in path.read_text()

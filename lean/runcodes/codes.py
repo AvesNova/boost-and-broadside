@@ -26,6 +26,10 @@ def letter_seed(letter: str) -> int:
     return SEED_LETTERS.index(letter)
 
 
+# The BC number of an RL run from freshly initialised weights: B0<seed>R<m><seed>.
+SCRATCH_BC_NUMBER = 0
+
+
 @dataclass(frozen=True)
 class RunCode:
     """A BC stage (bc_number, bc_seed) and, for an RL run, the RL stage after it."""
@@ -45,6 +49,11 @@ class RunCode:
     @property
     def is_rl(self) -> bool:
         return self.rl_number is not None
+
+    @property
+    def is_scratch(self) -> bool:
+        """An RL run from freshly initialised weights: BC number 0, no BC stage, no BC row."""
+        return self.bc_number == SCRATCH_BC_NUMBER
 
     @property
     def bc_code(self) -> RunCode:
