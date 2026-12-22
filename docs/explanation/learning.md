@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/train.py, src/bnb/learn/rollout.py, src/bnb/learn/rewards.py, src/bnb/learn/returns.py, src/bnb/learn/training.py, src/bnb/learn/store.py, src/bnb/learn/weights.py, src/bnb/learn/config.py]
-reviewed: 2026-12-23 01:17
+reviewed: 2026-12-23 03:19
 ---
 
 # Learning

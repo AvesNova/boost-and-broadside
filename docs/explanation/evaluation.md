@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/eval/store.py, src/bnb/eval/versions.py, src/bnb/eval/runner.py, src/bnb/eval/evaluator.py, src/bnb/eval/rating.py, src/bnb/eval/sd_elo.py, src/bnb/eval/leaderboard.py, src/bnb/eval/planner.py]
-reviewed: 2026-12-23 01:17
+reviewed: 2026-12-23 03:19
 ---
 
 # Evaluation
@@ -21,7 +21,8 @@ A store is one SQLite file (`bnb.eval.Store`). Its main tables are these.
   every store, whatever path it has.
 - **Conditions.** A conditions id is a hash of the game's config, the two team sizes and
   the game version (`bnb.eval.store.conditions_of`). Any change to a game setting makes
-  new conditions.
+  new conditions. Removing one does too, even one that nobody uses: the stores' records then
+  have to lose it as well, or their games stop counting without an error.
 - **Games.** One row per game: the two agents, which team the first played, the
   conditions, the result, the length, the margin in surviving ships, and each side's style
   measures (`bnb.eval.style.MEASURES`).

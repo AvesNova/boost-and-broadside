@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/scripted/opponent.py, src/bnb/scripted/paths.py, src/bnb/scripted/parameters.py, src/bnb/scripted/chaser.py]
-reviewed: 2026-12-23 01:17
+reviewed: 2026-12-23 03:19
 ---
 
 # The scripted opponent

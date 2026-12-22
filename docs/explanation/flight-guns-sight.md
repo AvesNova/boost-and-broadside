@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/game/core.py, src/bnb/game/card.py, src/bnb/game/tuning.py]
-reviewed: 2026-12-23 01:17
+reviewed: 2026-12-23 03:19
 ---
 
 # Flight, guns and sight
