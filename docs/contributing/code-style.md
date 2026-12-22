@@ -1,6 +1,6 @@
 ---
 covers: [pyproject.toml, src/bnb/README.md, src/bnb/conftest.py, docs/rewrite/core-brief.md, .github/workflows/ci.yml]
-reviewed: 2026-12-22 20:16
+reviewed: 2026-12-22 20:55
 ---
 
 # Code style
@@ -31,6 +31,8 @@ notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" be
   few seconds is marked `slow`. Under `src/bnb/`, a test without the mark fails when its
   set-up or its call takes longer than `FAST_LIMIT` seconds (`src/bnb/conftest.py`;
   `BNB_FAST_TEST_LIMIT` sets another limit, as CI does for its slower machines).
+- **GPU:** a test that compiles a network is also marked `gpu` and takes the `device` fixture:
+  CI has no GPU and leaves it out ([the GPU tests](../guides/tests.md#the-gpu-tests)).
 - **Tests read the code's values** (`src/bnb/README.md`). A test never copies a number the
   code defines: it reads it and derives its thresholds from it. A scenario input the test
   chooses is fine, unless it silently depends on a game value; then it is written as a

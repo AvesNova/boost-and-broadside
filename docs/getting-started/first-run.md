@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/README.md, src/bnb/conftest.py, src/bnb/view/live.py, src/bnb/train.py]
-reviewed: 2026-12-22 20:16
+reviewed: 2026-12-22 20:55
 ---
 
 # A first run
@@ -17,8 +17,8 @@ uv run --no-sync pytest -m "not slow" -q
 ```
 
 The fast tests need no GPU and run in parallel. A test that trains, plays full games or
-compiles is marked `slow` and left out here; `src/bnb/conftest.py` has the two rules (how many
-processes run the suite, and what a fast test is). To run one file in one process:
+compiles is marked `slow` and left out here; `src/bnb/conftest.py` has the rules (how many
+processes run the suite, what a fast test is, and which tests want a GPU). To run one file in one process:
 
 <!-- runnable -->
 ```bash

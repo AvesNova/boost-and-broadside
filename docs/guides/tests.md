@@ -1,6 +1,6 @@
 ---
 covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
-reviewed: 2026-12-22 18:06
+reviewed: 2026-12-22 20:55
 ---
 
 # Run the tests and the CI checks locally
@@ -30,7 +30,7 @@ uv run --no-sync pytest -m "not slow" -q
 ```
 
 This is the suite to run before a push. pytest runs it on several processes
-(`addopts`{.plain} in `pyproject.toml`), and `src/bnb/conftest.py` holds the two rules: how
+(`addopts`{.plain} in `pyproject.toml`), and `src/bnb/conftest.py` holds the rules: how
 many processes, and that a test under `src/bnb/` without the `slow` mark fails when it takes
 longer than `FAST_LIMIT` seconds. Check the last line: it counts the tests that passed and
 were skipped, and a failure lists the test's id above it. To run one file or one test in
