@@ -1,7 +1,6 @@
 """The learner's hot paths under torch.compile: the two halves of a rollout tick, the scripted
-agent's call, the league networks' moves, the critic's target pass and the
-minibatch loss (forward and backward). Adam and the gradient clipping stay eager (the framework
-spike found nothing to gain there).
+agent's call, the league networks' moves and the minibatch loss (forward and backward). Adam and the
+gradient clipping stay eager (the framework spike found nothing to gain there).
 
 `graphs(shapes)` builds them once per `shapes` (LearnConfig.compile_shapes), on the first
 compiled collect or update, through bnb.contract.compile_graph: "static" (a training run:
@@ -59,7 +58,7 @@ def graphs(shapes: str = "static") -> SimpleNamespace:
     """The compiled functions: act, advance, scripted_actions, league_networks
     (bnb.learn.rollout), a packed run's packed_act, packed_advance and
     packed_league_networks (bnb.learn.packing: one graph of the packed rows' act, one per
-    part's sizes of the others), minibatch_values and minibatch_loss (bnb.learn.training), and
+    part's sizes of the others), minibatch_loss (bnb.learn.training), and
     minibatch_loss_cuda_graphs, the loss replayed as CUDA graphs under static shapes
     (LearnConfig.loss_cuda_graphs). Each compiles on its first call."""
     return SimpleNamespace(
@@ -70,7 +69,6 @@ def graphs(shapes: str = "static") -> SimpleNamespace:
         packed_act=compile_graph(packing.packed_act, shapes),
         packed_advance=PerShape(rollout.advance, shapes, _advance_sizes),
         packed_league_networks=PerShape(rollout.league_networks, shapes, _network_sizes),
-        minibatch_values=PerShape(training.minibatch_values, shapes, _game_tokens),
         minibatch_loss=PerShape(training.minibatch_loss, shapes, _game_tokens),
         minibatch_loss_cuda_graphs=PerShape(
             training.minibatch_loss, shapes, _game_tokens, cuda_graphs=True

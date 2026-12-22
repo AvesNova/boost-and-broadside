@@ -25,7 +25,7 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 - `temporal.py` (`Temporal`), `scan.py` (`linear_scan`: the recurrence in one pass, a custom
   operator with Triton kernels forward and backward on the GPU, a loop on the CPU, float32),
   `gru.py` (`gru`: the GRU alternative, a custom operator with a loop over the ticks forward
-  and backward, plain operations at one tick), `position.py` (position codes, `Rotary`, `BodyFrame`),
+  and backward, plain operations at one tick), `position.py` (position codes, `Rotary`),
   `value.py` (`symlog`, `symexp`, `buffered_centres`, `hl_gauss_targets`, `decode_value`,
   `value_bin_centres`).
 - `next_state_target(config, state, next_state, step_out, tick_length, sighted)` makes the
@@ -38,9 +38,8 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
 
 Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 64, MLPs 4 x
 width, heads hidden 256, map memory width 64. Trunk tokens `[ship 0 .. N-1]`; the fields
-and the game token (`game_token` "cross") are keys and values only, rows of the map memory. Carry `(blocks, E, 1 + N, 4, state_width)` float32: per token the
-recurrent state and the convolution's last three inputs (`state_width` = `recurrent_width`,
-default `width`). **2,248,967 parameters** with the five value levels (2,216,585 with three;
+and the game token (`game_token` "cross") are keys and values only, rows of the map memory. Carry `(blocks, E, 1 + N, 4, width)` float32: per token the
+recurrent state and the convolution's last three inputs. **2,248,967 parameters** with the five value levels (2,216,585 with three;
 2,215,305 at queue item 27, before the game
 token's 10 globals; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
@@ -52,7 +51,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
 - **Encoder:** per kind (ship, game, field) `gelu(norm(Linear))`, then a shared Linear and norm.
   The game token = `Obs.globals` (`contract.GLOBAL_COLUMNS`, 10: the zone now and at its
   stage's end, the time to the stage's end, the own and enemy alive counts as fractions of
-  their teams' sizes and ln of their ratio; `GameConfig.count_encoding`) + the position code
+  their teams' sizes and ln of their ratio) + the position code
   of the map centre (the origin, offset like any token). A checkpoint from before 2026-11-28
   (3 globals) does not load: the game encoder's first Linear changed width.
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
@@ -78,7 +77,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   in a compiled graph: a Python loop over the ticks, forward and a hand-written backward);
   `step` is plain operations (vmapped by the league, fused when compiled). Parameters
   (`parameter_counts`): RG-LRU 2,215,305 (recurrent cells 66,304), GRU at state width 128
-  2,347,145 (198,144); GRU at `--recurrent-width 89` 2,214,779, the RG-LRU's count.
+  2,347,145 (198,144).
 - **Initialisation:** recurrentgemma's rule for all six residual blocks (input projections
   N(0, 1/fan_in), outputs N(0, s/fan_in) with s = 2/6, RG-LRU decay a^8 uniform in
   [0.9, 0.999]); heads' last layers orthogonal 0.01 (per column block); the policy head's
@@ -94,21 +93,8 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   head's 32 pairs (68.75%). Rotary uses true positions. The finest band clears one tick's
   motion (two ships closing at 335 m/s move 22.4 m a tick; a 64 m band aliases below 44.7 m).
   Fields carry their centre and a heading toward the arena centre.
-- **Body frame** (`ModelConfig.body_frame`, off by default; branch `se2-47`): in place of
-  the rotary angles, a representation of the planar rigid motions on each head, in GTA's
-  style (Miyato et al. 2024): a token's pose acts on its query, key and value, the inverse
-  of the query's pose on the attended sum, so a score reads only the key's pose in the
-  query's body frame and a message arrives in the receiver's body frame. Headings snap to a
-  ring of 12 directions; 4 bands (64, 512, 4,096, 32,768 m: the rotary ladder's ends, ratio
-  8). Per band a head holds one plane (2 dimensions) per antipodal pair of directions,
-  rotated by the position's phase along that direction; the heading turns the ring
-  cyclically (one gather per token). 24 pairs, 48 of a head's 64 dimensions (75%). Cost per
-  token O(head width); no per-pair matrix. The game token has a position (the origin) and
-  no heading: its ring is averaged. Fields head towards the origin, as before. No
-  parameters of its own (2,215,305 either way); a checkpoint loads under either setting
-  but was trained for one. Section "Body frame: measurements" below.
 - **Position codes** (`ModelConfig.position_code`): "fourier" (default, 3 directions x 6 periods
-  64 m to 20 km), "grid_cells" (an experiment arm), "v2_codes". The random position offset's range
+  64 m to 20 km), "grid_cells" (an experiment arm). The random position offset's range
   is the code's coarsest period (`draw_position_offset`).
 - **Heads:** `last(gelu(norm(first x)))`. Group 1 (every tick): policy and value. Group 2
   (`sequence` only): next state, hit (the shooter's: missed, hit an enemy, hit a team-mate),
@@ -197,38 +183,13 @@ game, 128 environments x 6,000 ticks on the CPU, `docs/rewrite/sections/heads-27
 next-state record's last column (`seen_targets`): one float16 column more in the stored record,
 no new rollout field.
 
-## Privileged critic (branch critic-48, 2026-11-30; off by default)
-
-`ModelConfig.privileged_critic`: the value head also reads the true state of the seat's living
-enemies, which the fogged observation hides. `privileged.py`: `privileged_record(state,
-seat_environment, seat_team)` gives (S, N, 9) float32 per seat (`PRIVILEGED_COLUMNS`: true x, y,
-heading cos and sin, world velocity x and y, energy and shield fractions, then `enemy`, 1 on a
-living enemy; every other row zero). `PrivilegedEncoder` is separate from the trunk: for each
-ship slot i and enemy j, 11 features in i's own frame (the offset's two components and length,
-symlog over 1,000 m; its unit direction; the enemy's heading and world velocity in that frame;
-its energy and shield), a two-layer MLP (`privileged_hidden` 64), mean and maximum over the
-living enemies, one Linear to the trunk's width (21,440 parameters, 1% of the model's). The
-result is added to the ship tokens the value head reads; the policy head and the auxiliary heads
-read the tokens alone (`HeadGroup.head` runs one head). The last Linear starts at zero, so a
-fresh encoder leaves the critic's outputs as they were.
-
-`privileged_stop_gradient` (default False): the value head reads the tokens detached, so the
-value loss trains the value head and the encoder and no longer the trunk.
-
-`step` and `sequence` take the record as `privileged`; without it they raise ValueError
-(review 2026-11-30: a value without the term it was trained with is miscalibrated) unless
-`acting_only=True`, when the encoder does not run and the value logits are the trunk's alone,
-not a value (`agent.Stepper`, the league's networks and the evaluation runner, call it that
-way). With the option off the policy has no encoder and its state dict is unchanged, so
-earlier checkpoints load.
-
 ## State critic (branch state-critic; off by default)
 
 `ModelConfig.state_critic`: the value logits come from a separate FFN on the true game state
 (`state_critic.py`, `StateCritic`) instead of the trunk's value head, so the value loss trains
 that network alone and no value gradient reaches the trunk (the trunk's value head stays in
 the model, unused and untrained, so checkpoints keep their layout). An alternative to
-`privileged_critic` and to `opponent_win_rate_critic` (either with it on raises ValueError). The critic serves the run's own team size
+`opponent_win_rate_critic` (both on raises ValueError). The critic serves the run's own team size
 only: fixed-size input, no pooling.
 
 - **Record, per seat and tick:** `state_critic_record(state, seat_environment, seat_team)`
@@ -266,16 +227,14 @@ only: fixed-size input, no pooling.
   GELU with the Linear orthogonal at gain sqrt 2, bias 0; output Linear orthogonal at gain
   0.01, bias 0, to the `value_levels x value_bins` HL-Gauss logits (the same per-ship,
   per-level outputs and supports as the trunk's head, so the losses, GAE and the decode are
-  unchanged). One network shared by every slot. With `state_critic_trunk_features` the input
-  also carries the trunk's ship token, 128 wide, **detached**. **233,917 parameters** at 4v4
-  (266,685 with the trunk features; 307,645 at 16v16), 10.6% of the 2,216,585 trunk model's.
+  unchanged). One network shared by every slot. **233,917 parameters** at 4v4
+  (307,645 at 16v16), 10.6% of the 2,216,585 trunk model's.
   1.86M multiply-adds per seat and tick at 4v4. CPU (10 threads, eager, float32, median of
   9; 2,048 seats x 8 slots, one tick): forward 110 ms, 53 us per seat-tick, of which the ego
   input 38 ms. Not timed on a GPU.
-- **Plumbing:** the record rides the privileged critic's channel (`ModelConfig.critic_record`
-  "state"; Policy.step's and sequence's `privileged`), so the rollout, the store (float32, 44
-  bytes per ship slot and tick), the update, the fresh-target pass, the gradient
-  decomposition and the diagnostics read it as they read the privileged record. Without it a
+- **Plumbing:** Policy.step and sequence take the record as `critic_record`; the rollout, the
+  store (float32, 44 bytes per ship slot and tick), the update, the gradient decomposition and
+  the diagnostics carry it. Without it a
   value raises ValueError unless `acting_only` (the league's and evaluation's Stepper: the
   policy logits never read the critic). Its parameters are in the policy, so they share the
   model's optimiser (one parameter group), its averages and its checkpoints; the league's
@@ -287,7 +246,7 @@ only: fixed-size input, no pooling.
 - Tests: `tests/test_state_critic.py` (the layout's widths; the input unchanged under a
   rotation and translation of the whole world, dead ships included; allies, enemies and fields
   nearest first, unread rows zero and last; one ship's row in another's frame; no trunk
-  gradient from the value logits, with and without the trunk features; the policy logits
+  gradient from the value logits; the policy logits
   independent of the record and the critic's weights; step equals sequence; dead ships and
   masked or absent fields not read; living ships' values independent of the slot order; the
   record against the game, fog on; a fit under bf16 autocast to explained variance > 0.3 in
@@ -301,13 +260,12 @@ league's estimate of the live policy's probability of winning against that game'
 (bnb.learn's rollout supplies it: 0.5 in self-play). `opponent.py`: `win_rate_logit` gives
 logit(clamp(p, 0.01, 0.99)); `OpponentWinRateEncoder` is one Linear(1, width) (256
 parameters), weight and bias zero at the start, its output added to every ship token of the
-seat, exactly where the privileged term goes: the value head reads the tokens plus both
-terms (each when its option is on); the policy head and the auxiliary heads read the tokens
-alone. `privileged_stop_gradient` detaches the tokens for both terms.
+seat: the value head reads the tokens plus the term; the policy head and the auxiliary heads
+read the tokens alone.
 
 `step` takes `opponent_win_rate` (E,), `sequence` (T, E), as probabilities. Without it they
 raise ValueError unless `acting_only=True` (the Stepper, the league's networks, the
-evaluation runner), as for the privileged record. Off, the policy has no encoder and its state
+evaluation runner). Off, the policy has no encoder and its state
 dict is unchanged; a checkpoint written before the field existed loads with it False.
 Tests: `tests/test_opponent.py`.
 
@@ -349,71 +307,19 @@ the table's 32- and 64-tick heading ranges were measured unwrapped, so at 64 tic
 support lies beyond pi and stays unused). Not done: the knees are scaled, not re-fitted per
 horizon.
 
-## Attention scaled by the key count (llm-options-46, off by default)
-
-`ModelConfig.attention_scales_with_keys`: each spatial sublayer's attention logits are
-multiplied by `key_scale[head]` x ln(n), n the keys the query may attend in its environment
-(the game token, the live ships, the fields; masked slots are not counted) and `key_scale` a
-learned number per head starting at 1 (the scalable softmax of Nakanishi 2025; the start at 1
-is this code's choice). The plain softmax flattens as keys are added; this keeps the
-largest logit's share from falling with n, the motive being the 16v16 generalisation. It is
-applied by scaling the query, so the fused attention call is unchanged. At 4v4 (9 tokens,
-ln 9 = 2.2, more with the fields) a fresh model's logits start that many times the
-default's. Off, the model has no such parameter and older checkpoints load; on, 2
-numbers per spatial sublayer (8 in all).
-
-## Body frame: measurements (branch `se2-47`, 2026-11-30)
-
-`toolbox/benchmarks/body_frame_cost.py`, this branch's cloud container (4 CPU threads, torch 2.15.0, float32,
-no GPU: not measured on one), freshly initialised weights.
-
-- **Invariance at the ring angles:** turning the whole scene (centre, ships, fields, headings)
-  by any multiple of 30 degrees about any point changes a spatial sublayer's output by at most
-  3.5e-6 on outputs of about 4 (float64 sublayer; the ring's directions are float32 buffers;
-  1e-14 at multiples of 90 degrees). The policy's logits with the position code silenced:
-  within 5e-3 in float32.
-- **Between the ring angles** there is no approximate invariance. Change of a sublayer's
-  output over the size of its update, the scene turned by a fraction of one 30 degree step
-  (20 scenes of a game token, 8 ships, 10 fields in a square of the given side):
-
-  | Side | Attention | 2.5 deg | 7.5 | 15 | 22.5 | 27.5 | 30 |
-  |---|---|---|---|---|---|---|---|
-  | 8,000 m | body frame | 0.28 | 0.33 | 0.34 | 0.32 | 0.30 | 0 |
-  | 8,000 m | rotary | 0.26 | 0.29 | 0.31 | 0.32 | 0.33 | 0.33 |
-  | 500 m | body frame | 0.17 | 0.27 | 0.30 | 0.28 | 0.19 | 0 |
-  | 500 m | rotary | 0.08 | 0.17 | 0.22 | 0.24 | 0.25 | 0.25 |
-  | 125 m | body frame | 0.12 | 0.23 | 0.28 | 0.23 | 0.15 | 0 |
-  | 125 m | rotary | 0.02 | 0.07 | 0.12 | 0.16 | 0.17 | 0.18 |
-
-  Two causes: a ship whose heading crosses a snap boundary has its ring turned a whole
-  slot (a jump, at any range), and a frame up to 15 degrees off the true heading displaces
-  a key at range d by up to 0.26 d against a finest band of 64 m. At close range the body
-  frame changes more under a small turn than the rotary attention does.
-- **Time** (median of 15; body frame over rotary; the container's timings vary by about 10%
-  between runs): rollout step on 256 environments, compiled 1.30 (4v4: 37.5 to 48.8 ms) and
-  1.40 (16v16: 113 to 159 ms), eager 1.07 and 1.32; learner forward and backward on 16 ticks x
-  32 environments, compiled 0.98 (4v4: 295 to 288 ms) and 1.10 (16v16: 1,220 to 1,336 ms),
-  eager 1.22 and 1.21.
-- **Not in the model's symmetry:** the token inputs still hold world-frame quantities (the
-  position code, `Obs.ship`'s world velocity, zone direction, heading and medium gradient), so the whole policy is not
-  invariant; only attention's geometry is. The heading's remainder after the snap (up to 15
-  degrees) does not reach attention.
-
 ## Game token modes (author 2026-12-07; staged experiment, defaults unchanged)
 
 Two ModelConfig settings, both class "both" in the run-code settings map. The defaults are
 the model above: the same parameter names and shapes, so every checkpoint loads and plays as
-before (outputs bitwise equal to the earlier code's on a fixed input, rotary and body frame; a
-ModelConfig pickled before the fields existed reads them at their defaults).
+before (outputs bitwise equal to the earlier code's on a fixed input).
 
 - `game_token` (`GAME_TOKEN_MODES`):
   - "full": the game token as above, the first trunk token. A checkpoint saved before the
-    setting existed loads as "full" (`CHECKPOINT_ABSENT`, `ModelConfig.__setstate__`).
+    setting existed is converted as "full" (`toolbox/rename/lean_to_bnb.py`).
   - "cross" (default; it beat "full" on two seeds, 64v64 about +310 Elo at 100M): the same input (globals + the centre's position code) through the game
     projection, then encoded as the fields are (shared Linear and norm, map memory Linear
     and norm) into one more map memory row, first. A key and a value in every spatial
-    sublayer (always attendable; rotary identity: the centre, heading 0; body frame:
-    isotropic at the origin), never a query, never updated by the blocks, no temporal
+    sublayer (always attendable; rotary identity: the centre, heading 0), never a query, never updated by the blocks, no temporal
     state. The same parameters as "full" (the map memory projection is the fields').
   - "none": no game token and no game projection; the ship rows are the whole trunk.
   - "register": a full trunk token (query, key, temporal state) whose first projection is a
@@ -424,13 +330,13 @@ ModelConfig pickled before the fields existed reads them at their defaults).
     the rotary identity at the centre.
 - `globals_in_ships`: every ship row's input also holds `Obs.globals` (the ship projection's
   input 10 wider).
-- **Carry:** (blocks, E, 1 + N, 4, state_width) in every mode, so the rollout store, the
+- **Carry:** (blocks, E, 1 + N, 4, width) in every mode, so the rollout store, the
   evaluation runner's merged carries and the league are unchanged. With "cross" and "none"
   row 0 is not read and comes out zero.
 - **Every query has a key:** in "full", "cross" and "register" the game token is always a
   key. In "none", an environment with no living ship and no field in use takes every ship
   slot as a key (only there; elsewhere the mask is the plain one), so no softmax runs over
-  no keys and `attention_scales_with_keys`' ln(n) stays finite. Those rows' outputs are
+  no keys. Those rows' outputs are
   meaningless, as any masked row's. (On the CPU, torch's attention gives zeros, not NaN,
   for a fully masked row; the rule does not rely on any backend's handling.)
 - **Diagnostics:** the representation taps' live mask (bnb.learn.diagnostics) has the game
@@ -467,7 +373,7 @@ with other parameter names.
   the default's module names (every checkpoint key) as they were. A ModelConfig pickled
   before the field reads True.
 - **Carry:** `carry_blocks` is `blocks` with temporal sublayers, else 0, so the carry is
-  (0, E, 1 + N, 4, state_width): no elements. The rollout store, the league's carries and the
+  (0, E, 1 + N, 4, width): no elements. The rollout store, the league's carries and the
   evaluation runner's merged carry (`carry_shape` reads `carry_blocks`; a network's part is
   `carry[:0]`) keep their code. `step` and `sequence` return an empty carry of the incoming
   one's other dimensions and never read the incoming one.
@@ -477,7 +383,7 @@ with other parameter names.
 Tests: `tests/test_no_temporal.py` (the default unchanged, a pickled config, parameter
 counts, the depth scale, shapes and the empty carry, no dependence on the incoming carry or
 resets, a CPU training step). At the default, outputs on a fixed input are bitwise equal to
-the earlier code's (before the setting) (rotary and body frame), with the same state-dict keys.
+the earlier code's (before the setting), with the same state-dict keys.
 
 ## Packed games (queue item Q1, 2026-12-08; nothing changes without `packing`)
 
@@ -486,7 +392,7 @@ slot's game in its row; src/bnb/learn/NOTES.md "Packed games"). A row then holds
 game tokens (the observation's globals (..., G, GLOBAL_FEATURES), each game its own globals
 and the shared map centre through the same game projection) lead its trunk ("full",
 "register") or its map memory ("cross": G rows, then the F field slots; "none": none), then
-the N ship slots; the carry is (blocks, B, G + N, 4, state_width) (`initial_carry`'s
+the N ship slots; the carry is (blocks, B, G + N, 4, width) (`initial_carry`'s
 `games`; the game rows stay zero in "cross" and "none"). The row's F field slots are shared
 and each game uses its own subset: the observation's field_mask is (..., G, F), one row per
 game (a row-wide (..., F) mask raises).
@@ -501,7 +407,7 @@ game (a row-wide (..., F) mask raises).
   ticks.
 - Rotary game-token angles, `globals_in_ships` (each slot its game's globals) and the
   "register" mode (one register per game) follow the game axis.
-- Every game_token mode is supported. Rejected with ValueError: the privileged, state and
+- Every game_token mode is supported. Rejected with ValueError: the state and
   opponent-win-rate critics (a record per seat, not per game).
 - The default path is unchanged (no packing: the same code and shapes, the same checkpoint
   keys; no new parameter).
@@ -666,7 +572,7 @@ game's. Every ship row is a query under the rule, the viewer's ships and the ene
   per group over the distances with `count` infinite columns appended, so no branch on N);
   the attention mask becomes per query, (T E, 1, Q, K), as packed games' is. One compiled
   graph for every team size (fullgraph, dynamic sizes: one frame for 4v4, 16v16, 64v64 on
-  the CPU). With `attention_scales_with_keys` each query's ln(n) counts its own keys.
+  the CPU).
 - **No parameters:** any checkpoint runs with or without it. At 4v4 a ship has at most 3
   allies and 4 enemies, so (3, 4) keeps every key; the outputs at 4v4 are bitwise equal to
   the unmasked network's on the CPU (step and sequence, every game_token mode, with dead
@@ -697,8 +603,7 @@ An observation without the column (an evaluation's: bnb.eval builds views from t
 alone) takes ln a from the `log_aggression` buffer (0 unless set; non-persistent, so not in
 the state dict; per network in the runner's stacked buffers) on every own-team row: bnb.eval's
 `:aggression=A` sets it. The parameters exist only with the option (`aggression_encoder.weight`,
-2 x width numbers); a checkpoint without it has no such key and loads as before (CHECKPOINT_ABSENT
-needs no entry: the default is off). bnb.train sets the option from
+2 x width numbers); a checkpoint without it has no such key and loads as before. bnb.train sets the option from
 `LearnConfig.aggression_dial` and refuses a policy whose option disagrees; from `--start` a
 checkpoint without the input gets a fresh (zero) one (bnb.train OPTIONAL_MODULES).
 
@@ -733,7 +638,7 @@ initialisation and the heads at their starting values (the policy head small, th
 unscaled; next-state targets, bins and loss; the incoming-hit class and damage from the record; the position codes; HL-Gauss targets; every support's 63-bin layout (0 a centre of a
 symmetric range), the symlog round trip and HL-Gauss decoding within a bin on every support; backward
 reaches every parameter and no masked row; Adam fits a tiny batch; bf16 is close to float32;
-compiled `step` matches eager; the body frame (orthogonal and invertible poses, invariance at the ring angles, the change between them, the snap, the bands, no parameters, backward, bf16, compiled, vmap over stacked weights); the model reads fog; the circular bins wrap with no seam
+compiled `step` matches eager; the model reads fog; the circular bins wrap with no seam
 (both knees), the gun-error circle is finest near zero, every support's size; the seen head
 starts at its base rate and reads its own record column.
 
@@ -743,7 +648,7 @@ starts at its base rate and reads its own record column.
   2026-11-28 (item 15, after items 12 and 13); measure again when the flight numbers, the
   lineup, the zone or the scripted agent change (`docs/rewrite/sections/calibrate-15/calibrate.py`
   and `analyse.py`, about 20 minutes on the laptop GPU for 1v1, 4v4 and 16v16).
-- Grid cells (gain, phases, spacings) and the `v2_codes` period are builder picks.
+- Grid cells (gain, phases, spacings) are builder picks.
 - No parity test against v2's modules; no compiled or bf16 `sequence` test here (the learner's
   compiled tests cover the loss graph).
 - The map centre is the origin in three places: the game token's position code (`code(offset)`)

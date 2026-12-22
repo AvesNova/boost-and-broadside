@@ -28,8 +28,8 @@ SHIP_FLAGS = 4
 SHIP_FEATURES = SHIP_SCALARS + SHIP_FLAGS + SHIP_TYPES
 # The game token's row (bnb.game.core.observe): the current zone circle and the next
 # (centre, radius, over 1,000 m), the time to the zone stage's end (over 60 s), then the own
-# and the enemy alive counts (enemies not seen dead), each as a fraction of its team's size
-# (GameConfig.count_encoding "fractions"; ln of the count under "logs"), and ln of their ratio.
+# and the enemy alive counts (enemies not seen dead), each as a fraction of its team's size,
+# and ln of their ratio.
 GLOBAL_COLUMNS = (
     "zone_x",
     "zone_y",
@@ -100,7 +100,7 @@ def join_action(action: Tensor) -> Tensor:
     return action[..., 0] * (POWERS * FIRES) + action[..., 1] * FIRES + action[..., 2]
 
 
-# The seat (environment) axis of bnb.model's recurrent carry, (blocks, E, 1 + N, 4, state_width).
+# The seat (environment) axis of bnb.model's recurrent carry, (blocks, E, 1 + N, 4, width).
 SEAT_AXIS = 1
 # The observation fields constant within an episode (the fields drawn at the deal): a rollout
 # store keeps them once per deal, not per tick (bnb.learn.store).

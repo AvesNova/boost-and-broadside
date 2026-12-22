@@ -293,7 +293,7 @@ def test_the_stored_target_pass_does_not_depend_on_its_chunks():
     results = []
     for size in (1, 5, 64):
         flags, sums, (critic, absolute), _ = target_pass(
-            config, policy, store, store.chain_index(size), None
+            config, policy, store, store.chain_index(size)
         )
         results.append(
             (store.advantage.clone(), store.target.clone(), flags, sums, critic, absolute)
@@ -301,42 +301,6 @@ def test_the_stored_target_pass_does_not_depend_on_its_chunks():
     for other in results[1:]:
         for got, wanted in zip(other, results[0], strict=True):
             assert torch.allclose(got.double(), wanted.double(), rtol=1e-6, atol=1e-6)
-
-
-def test_targets_once_per_update_equal_the_first_epochs_fresh_targets():
-    """targets_every_epoch=False takes the values stored at collection; before any step they
-    equal the critic's recomputed values, so both paths give the same first targets."""
-    from bnb.learn.store import RolloutStore
-    from bnb.learn.training import target_pass
-
-    config, game_config, policy, opponent, state, carry, generator = small(
-        epochs=2, micro_batch_views=4
-    )
-    rollout = collect(config, game_config, policy, opponent, state, carry, 8, generator)
-    store = RolloutStore.of(rollout)
-    index, _ = store.batch_index(torch.arange(store.views), 4)
-    stored_flags, stored_sums, _, _ = target_pass(config, policy, store, index, None)
-    stored = store.advantage.clone(), store.target.clone()
-    fresh_flags, fresh_sums, _, _ = target_pass(config, policy, store, index)
-    # The policy's step (stored) and sequence (recomputed) agree within float32 rounding of the
-    # model.
-    assert torch.allclose(stored[0], store.advantage, atol=1e-3) and torch.allclose(
-        stored[1], store.target, atol=1e-3
-    )
-    assert torch.equal(stored_flags, fresh_flags)
-    assert torch.allclose(stored_sums, fresh_sums, rtol=1e-3, atol=1e-3)
-    for every_epoch in (False, True):
-        variant = LearnConfig(
-            team_size_minimum=2,
-            team_size_maximum=2,
-            minibatches=2,
-            epochs=2,
-            targets_every_epoch=every_epoch,
-        )
-        metrics = update(
-            variant, policy, make_optimiser(variant, policy), rollout, generator=generator
-        )
-        assert all(value == value for value in metrics.values())
 
 
 def test_finished_environments_take_the_segments_deals_in_order():

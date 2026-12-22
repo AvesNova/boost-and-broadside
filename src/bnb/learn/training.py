@@ -74,16 +74,13 @@ from bnb.model.policy import (
     next_state_cross_entropy,
     seen_targets,
 )
-from bnb.model.privileged import PRIVILEGED_COLUMNS
-from bnb.model.state_critic import STATE_COLUMNS
 from bnb.model.value import decode_value, hl_gauss_targets
 
 # What each pass reads from the store besides the carry and the observation's per-tick fields
 # (the stored-target pass reads no observation).
 OBSERVED = ("deal_row", "reset")
 # "aggression": each row's dial (LearnConfig.aggression_dial), read when the rollout holds it.
-TARGET_NAMES = OBSERVED + ("reward", "done", "fallen", "aggression")
-STORED_TARGET_NAMES = ("own", "reward", "done", "value", "fallen", "aggression")
+TARGET_NAMES = ("own", "reward", "done", "value", "fallen", "aggression")
 LOSS_NAMES = OBSERVED + (
     "action",
     "log_probability",
@@ -258,31 +255,20 @@ class TeacherTerm:
         return 0.0 if self.off else weight
 
 
-# The store records a critic option reads, each minibatch_loss's and minibatch_values' keyword
+# The store records a critic option reads, each minibatch_loss's keyword
 # of the same name.
-CRITIC_INPUTS = ("privileged", "opponent_win_rate")
+CRITIC_INPUTS = ("critic_record", "opponent_win_rate")
 
 
 def critic_input_names(policy, store: RolloutStore) -> tuple[str, ...]:
-    """The store records a pass that runs the critic also reads: "privileged" for a policy
-    with a privileged critic or a state critic (ModelConfig.critic_record; the record is that
-    critic's), "opponent_win_rate" for one with an opponent-win-rate critic. Raises ValueError
-    when the store holds no such record (a rollout collected with the option off) or a
-    privileged record of another critic's width."""
+    """The store records a pass that runs the critic also reads: "critic_record" for a policy
+    with a state critic, "opponent_win_rate" for one with an opponent-win-rate critic. Raises
+    ValueError when the store holds no such record (a rollout collected with the option off)."""
     names = []
-    record = policy.config.critic_record
-    if record is not None:
-        if "privileged" not in store.data:
-            raise ValueError(
-                f"the policy has a {record} critic and the rollout holds no privileged record"
-            )
-        width = len(STATE_COLUMNS if record == "state" else PRIVILEGED_COLUMNS)
-        if store.data["privileged"].shape[-1] != width:
-            raise ValueError(
-                f"the policy's {record} critic reads {width} columns, the rollout's privileged "
-                f"record has {store.data['privileged'].shape[-1]}"
-            )
-        names.append("privileged")
+    if policy.config.state_critic:
+        if "critic_record" not in store.data:
+            raise ValueError("the policy has a state critic and the rollout holds no critic_record")
+        names.append("critic_record")
     if policy.config.opponent_win_rate_critic:
         if "opponent_win_rate" not in store.data:
             raise ValueError(
@@ -294,7 +280,7 @@ def critic_input_names(policy, store: RolloutStore) -> tuple[str, ...]:
 
 
 def critic_inputs(batch: dict) -> dict:
-    """minibatch_loss's and minibatch_values' critic keywords (CRITIC_INPUTS) from a
+    """minibatch_loss's critic keywords (CRITIC_INPUTS) from a
     micro-batch of store.batches: the records the batch holds, and a packed run's "packing"
     (bnb.model.Packing, RolloutStore.batches)."""
     return {name: batch[name] for name in CRITIC_INPUTS + ("packing",) if name in batch}
@@ -341,41 +327,6 @@ def teacher_cross_entropy(log_policy: Tensor, teacher: Tensor) -> tuple[Tensor, 
     cross_entropy = -(target * log_policy).sum(-1)
     entropy = -(target * torch.log(target.clamp(min=1e-30))).sum(-1)
     return cross_entropy, entropy
-
-
-def minibatch_values(
-    config: LearnConfig,
-    policy,
-    observation,
-    carry: Tensor,
-    reset: Tensor,
-    position_offset: Tensor,
-    support: ValueSupport | None = None,
-    privileged: Tensor | None = None,
-    opponent_win_rate: Tensor | None = None,
-    packing: Packing | None = None,
-) -> tuple[Tensor, Tensor]:
-    """The critic's decoded values (T, B, N, LEVELS) of one batch of views, zero outside
-    `own`, and the support's centres (LEVELS, BINS). `support` (returns.value_support) the
-    critic's support on the device, else built here. `privileged` (T, B, N,
-    PRIVILEGED_COLUMNS): the privileged critic's record (Policy.sequence), or None.
-    `opponent_win_rate` (T, B): the opponent-win-rate critic's input, or None. `packing`: a
-    packed run's (Policy.sequence)."""
-    with precision(carry.device, config.bf16):
-        value_logits = policy.sequence(
-            observation,
-            carry,
-            reset,
-            position_offset,
-            privileged,
-            opponent_win_rate=opponent_win_rate,
-            packing=packing,
-        ).value_logits
-    value_logits = value_logits.float()
-    if support is None:
-        support = value_support(config, value_logits.shape[-1], value_logits.device)
-    value = decode_value(value_logits, support.centres, support.knees)
-    return value * observation.own[..., None], support.centres
 
 
 def next_state_loss_weights(config: LearnConfig, horizons: tuple[int, ...]) -> list[float]:
@@ -584,7 +535,7 @@ def minibatch_loss(
     support: ValueSupport | None = None,
     parts: bool = False,
     errors: bool = False,
-    privileged: Tensor | None = None,
+    critic_record: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
     packing: Packing | None = None,
     event_valid: Tensor | None = None,
@@ -612,7 +563,7 @@ def minibatch_loss(
     HORIZON_COLUMNS' names), hit, incoming, damage and seen, then enemy_action when its
     head is on. `errors` (the
     diagnostics pass, bnb.learn.diagnostics; never compiled) adds the heads' errors in game
-    units to the measures. `privileged` (T, B, N, PRIVILEGED_COLUMNS): the privileged
+    units to the measures. `critic_record` (T, B, N, STATE_COLUMNS): the state
     critic's record (Policy.sequence; the value term then reads it), or None;
     `opponent_win_rate` (T, B) the opponent-win-rate critic's input, likewise; `packing` a
     packed run's (Policy.sequence; bnb.learn.packing).
@@ -633,7 +584,7 @@ def minibatch_loss(
             carry,
             reset,
             position_offset,
-            privileged,
+            critic_record,
             opponent_win_rate=opponent_win_rate,
             packing=packing,
         )
@@ -858,53 +809,31 @@ def target_pass(
     policy,
     store: RolloutStore,
     index: Tensor,
-    values=minibatch_values,
     parallel=None,
 ) -> tuple[Tensor, Tensor]:
-    """Advantages and value targets of every view, into store.targets(): the critic's
-    values (`values`, minibatch_values or its compiled form, over the micro-batches of
-    `index`, rows of store.chain_index; None takes the values stored at collection), zero
-    outside `own`, run through GAE per level (one discount and lambda for every level),
-    summed over levels (each level scaled by its row's aggression dial,
-    rewards.aggression_scales, when the rollout holds an "aggression" record and the rewards
-    are unscaled: mixed_advantages) and normalised over the whole rollout. GAE runs over each seat's
-    segments chained in time (returns.join_segments: the value after a segment's last tick
-    is the next segment's first value), bootstrapped only after the last segment from the
-    value stored at collection; an episode end cuts as anywhere else.
-    Returns, on the device, the targets' range measures, usage_flags (4, LEVELS), the
-    advantages' tallies before scaling (returns.advantage_sums, for each level's share), and
-    the critic's sums (bnb.learn.diagnostics.critic_sums of the values used against the
-    targets, own rows) with the summed advantage's (sum |A|, rows) before scaling, and the
-    rollout's reward tally (reward_tally).
-    `parallel` (bnb.learn.parallel.DataParallel): the tallies and the advantages' scale are
-    over every process's views."""
+    """Advantages and value targets of every view, into store.targets(): the values stored at
+    collection (zero outside `own`), read over `index` (rows of store.chain_index), run through GAE
+    per level (one discount and lambda for every level), summed over levels (each level scaled by
+    its row's aggression dial, rewards.aggression_scales, when the rollout holds an "aggression"
+    record and the rewards are unscaled: mixed_advantages) and normalised over the whole rollout.
+    GAE runs over each seat's segments chained in time (returns.join_segments: the value after a
+    segment's last tick is the next segment's first value), bootstrapped only after the last segment
+    from the value stored at collection; an episode end cuts as anywhere else. Returns, on the
+    device, the targets' range measures, usage_flags (4, LEVELS), the advantages' tallies before
+    scaling (returns.advantage_sums, for each level's share), and the critic's sums
+    (bnb.learn.diagnostics.critic_sums of the values used against the targets, own rows) with the
+    summed advantage's (sum |A|, rows) before scaling, and the rollout's reward tally
+    (reward_tally). `parallel` (bnb.learn.parallel.DataParallel): the tallies and the advantages'
+    scale are over every process's views."""
     levels = len(config.level_names)
     advantage, target = store.targets(levels)
     support = value_support(config, policy.config.value_bins, store.device)
-    if values is not None:
-        names = store.observation_names + TARGET_NAMES + critic_input_names(policy, store)
-    else:
-        names = STORED_TARGET_NAMES
     counts = paid = sums = critic = advantage_absolute = rewards = None
-    for batch in store.batches(names, index):
+    for batch in store.batches(TARGET_NAMES, index):
         views = batch["views"]
-        if values is not None:
-            observation, offset = store.observation(batch)
-            value, centres = values(
-                config,
-                policy,
-                observation,
-                batch["carry"],
-                batch["reset"],
-                offset,
-                support,
-                **critic_inputs(batch),
-            )
-        else:
-            value, centres = batch["value"], store.centres
         packing = batch.get("packing")
         value = fallen_team_values(
-            value,
+            batch["value"],
             batch["own"],
             batch["fallen"],
             None if packing is None else packing.slot_game,
@@ -930,12 +859,12 @@ def target_pass(
         advantage.index_copy_(1, views, advantages.sum(-1))
         target.index_copy_(1, views, targets)
         tally, part = (
-            usage_counts(targets, batch["own"], centres, support.knees),
+            usage_counts(targets, batch["own"], store.centres, support.knees),
             advantage_sums(advantages, batch["own"]),
         )
         pays = (batch["reward"] != 0).flatten(0, -2).any(0)
         own = batch["own"]
-        fit = critic_sums(value, targets, own, centres, support.knees)
+        fit = critic_sums(value, targets, own, store.centres, support.knees)
         absolute = torch.stack(
             [
                 (advantages.sum(-1).abs() * own).sum().double(),
@@ -1025,7 +954,6 @@ def update(
     teacher_weight: float = 0.0,
     cloning: bool = False,
     step_index: int = 0,
-    total_steps: int | None = None,
     cooldown: tuple[int, int] | None = None,
     generator=None,
     compiled: bool = False,
@@ -1070,12 +998,10 @@ def update(
     coefficient, the longer ones weighted by next_state_loss_weights); the hit head's
     cross-entropy (nats) over the `observed` rows that have a hit label (the store unlabels
     the rows whose bullet could not report a miss, store.unresolved_rows). With
-    policy.config.privileged_critic the store's privileged record is read with every
-    micro-batch and the value term includes the privileged encoder's; with
-    policy.config.state_critic the record is the state critic's and the value term is the
-    state critic's alone, so no value gradient reaches the trunk; likewise the per-view
-    opponent_win_rate record with policy.config.opponent_win_rate_critic (critic_input_names;
-    a store without the record raises ValueError).
+    policy.config.state_critic the store's critic_record is read with every micro-batch and the
+    value term is the state critic's alone, so no value gradient reaches the trunk; likewise the
+    per-view opponent_win_rate record with policy.config.opponent_win_rate_critic
+    (critic_input_names; a store without the record raises ValueError).
 
     A minibatch is a random set of views (one seat's whole segment each), run as
     micro-batches of config.micro_batch_views views through Policy.sequence from the stored
@@ -1088,22 +1014,19 @@ def update(
     gradient point during it (bnb.train collects the rollout at the gradient point, so the
     ratio starts at 1) (the target pass and both diagnostics read that point; the
     update ratios compare the averages). The learning rate of the k-th step of the update
-    is learning_rate(config, step_index + k, total_steps, cloning, cooldown) (`total_steps`:
-    the stage's Adam steps, which the cosine and linear decays need; `cooldown`: the cool-down's
+    is learning_rate(config, step_index + k, cloning, cooldown) (`cooldown`: the cool-down's
     window in Adam steps, bnb.learn.config.learning_rate); `adam_steps` reports the steps
     attempted.
 
     Advantages and value targets (target_pass) come once per update from the values stored
-    at collection; with config.targets_every_epoch they are recomputed from the current
-    critic at the start of every epoch. Advantages are summed over levels and divided by
+    at collection. Advantages are summed over levels and divided by
     their standard deviation over the update (mean kept); `advantage_share_<level>` is each
     level's share of the summed advantage's variance and `advantage_std` its scale before
-    the division. The targets' range metrics (returns.usage_metrics) are averaged over the
-    epochs; a warning flag reads above 0 when any epoch raised it. Each epoch's mean
+    the division. The targets' range metrics are returns.usage_metrics. Each epoch's mean
     approximate KL is `approximate_kl_epoch_<k>`; `kl_warning` is 1 when one exceeds
     config.kl_warning (a monitor: nothing stops early). `entropy_fraction` is the entropy
     over ln 42. `generator` fixes the order of the data. `compiled` runs the loss (forward
-    and backward) and the critic's target pass as bnb.learn.compiled's graphs.
+    and backward) as bnb.learn.compiled's graph.
 
     Host reads and waits: the data order once and the wait for the store's copies (both at
     the start), the measures once at the end. Streaming adds a host wait per micro-batch
@@ -1129,11 +1052,11 @@ def update(
         from bnb.learn.compiled import graphs
 
         compiled_graphs = graphs(config.compile_shapes)
-        loss_of, values = compiled_graphs.minibatch_loss, compiled_graphs.minibatch_values
+        loss_of = compiled_graphs.minibatch_loss
         if config.loss_cuda_graphs and store.device.type == "cuda":
             loss_of = compiled_graphs.minibatch_loss_cuda_graphs
     else:
-        loss_of, values = minibatch_loss, minibatch_values
+        loss_of = minibatch_loss
     if cloning:
         weights = (0.0, config.entropy_coefficient, config.bc_coefficient)
     else:
@@ -1155,11 +1078,6 @@ def update(
     )
     store.ready()
     orders = orders.cpu()
-    # The critic's target pass runs the network on micro-batches only when it recomputes the
-    # values (targets_every_epoch); from the stored values it takes larger chunks.
-    target_index = store.chain_index(
-        size if config.targets_every_epoch else max(size, STORED_TARGET_VIEWS)
-    )
     counts = store.counts()
     loss_names = store.observation_names + LOSS_NAMES + critic_input_names(policy, store)
     # The teacher's record only where its term weighs (audit finding 6): otherwise a zero
@@ -1178,9 +1096,8 @@ def update(
     kl_first = torch.zeros((), device=device)
     epoch_kl = torch.zeros(config.epochs, device=device)
     epoch_steps = []
-    usage, shares, critic = [], [], None
     steps = 0
-    rate = learning_rate(config, step_index, total_steps, cloning, cooldown)
+    rate = learning_rate(config, step_index, cloning, cooldown)
     groups = parameter_groups(policy)
     before = {name: [p.detach().clone() for p in members] for name, members in groups.items()}
     diagnostics = {}
@@ -1188,25 +1105,11 @@ def update(
         optimiser.train()
     parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
     summed = None  # the current minibatch's gradients so far (accumulate)
+    usage, sums, (critic, advantage_absolute), reward_sums = target_pass(
+        config, policy, store, store.chain_index(max(size, STORED_TARGET_VIEWS)), parallel
+    )
+    share, deviation = advantage_shares(sums)
     for epoch in range(config.epochs):
-        if config.targets_every_epoch or epoch == 0:
-            flags, sums, critic_part, reward_part = target_pass(
-                config,
-                policy,
-                store,
-                target_index,
-                values if config.targets_every_epoch else None,
-                parallel,
-            )
-            share, deviation = advantage_shares(sums)
-            usage.append(flags)
-            shares.append(torch.cat([share, deviation[None]]))
-            if critic is None:  # the first epoch's: the values at collection, out of sample
-                critic, advantage_absolute = critic_part
-                reward_sums = reward_part
-        else:
-            usage.append(usage[-1])
-            shares.append(shares[-1])
         index, owners = store.batch_index(orders[epoch], size, config.minibatches)
         if gradients and epoch == 0:
             from bnb.learn.gradients import decompose
@@ -1279,7 +1182,7 @@ def update(
             if epoch == 0 and part == owners[0]:  # the first minibatch, before any step
                 kl_first += measures["approximate_kl"]
             if last:
-                rate = learning_rate(config, step_index + steps, total_steps, cloning, cooldown)
+                rate = learning_rate(config, step_index + steps, cloning, cooldown)
                 for group in optimiser.param_groups:
                     group["lr"] = rate
                 if parallel is not None:
@@ -1324,8 +1227,8 @@ def update(
     levels = len(config.level_names)
     pieces = [totals[name].reshape(-1) for name in names]
     extras = [
-        torch.stack(usage).mean(0).flatten(),
-        torch.stack(shares).mean(0),
+        usage.flatten(),
+        torch.cat([share, deviation[None]]),
         epoch_kl / torch.tensor(epoch_steps, device=device).clamp(min=1),
         torch.stack([gradient_norm_max, kl_first]),
         parameter_norms,

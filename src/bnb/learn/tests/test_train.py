@@ -512,44 +512,6 @@ def test_a_settings_file_changes_the_configs_and_the_plan_keeps_it(monkeypatch, 
 
 
 @pytest.mark.slow
-def test_an_extended_resume_keeps_the_decay_falling(monkeypatch, tmp_path, capsys):
-    """A cosine decay planned over 2 RL updates, resumed with --updates 4: the checkpoint keeps
-    the decay's plan, the learning rate never rises, and the extension runs at the floor."""
-    out = tmp_path / "run"
-    run(
-        monkeypatch,
-        "--stage",
-        "rl",
-        "--updates",
-        "2",
-        "--out",
-        str(out),
-        "--learning-rate-decay",
-        "cosine",
-    )
-    first = capsys.readouterr().out.splitlines()
-    latest = max((out / "checkpoints").iterdir())
-    assert load_checkpoint(latest)["decay_updates"] == 2
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["bnb.train", "--device", "cpu", "--wandb", "off", "--resume", str(out), "--updates", "4"],
-    )
-    train.main()
-    second = capsys.readouterr().out.splitlines()
-    assert any(line.startswith("warning: rl extended to 4 updates") for line in second)
-    rates = [
-        float(re.search(r" learning_rate=(\S+)", line).group(1))
-        for line in first + second
-        if re.match(r"rl update \d+ steps ", line)
-    ]
-    resumed_at = load_checkpoint(latest)["updates"]
-    assert len(rates) == 2 + 4 - resumed_at
-    assert all(later <= earlier for earlier, later in zip(rates, rates[1:], strict=False))
-    assert load_checkpoint(max((out / "checkpoints").iterdir()))["decay_updates"] == 2
-
-
-@pytest.mark.slow
 def test_a_fork_at_another_learning_rate_steps_at_it(monkeypatch, tmp_path, capsys):
     """A fork with --settings' learning_rate: every forked update's Adam steps use it (the
     optimiser's restored state held the source's), and the fork's checkpoint records it."""

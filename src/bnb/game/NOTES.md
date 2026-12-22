@@ -204,10 +204,7 @@ other packages: `src/bnb/contract.py`.
   the time to the stage's end over `ZONE_TIME_SCALE` 60 s (2.14 at the deal, 0 from 128.6 s),
   then the own alive count over the own team's size, the enemy alive count (enemies not seen
   dead) over the enemy team's size, and ln(own / enemy) (10 columns; a count of 0, only at a
-  game's end, reads as 1 in the ratio). Count encoding (`GameConfig.count_encoding`, review
-  2026-11-30): "fractions" (the default) as above; "logs" (an arm, the encoding from
-  2026-11-28) ln of the two alive counts and ln(1 + n) local counts, which at 4v4 training
-  sit far below their 64v64 values (ln 64 = 4.2 against ln 4 = 1.4). The fractions stay in
+  game's end, reads as 1 in the ratio). The fractions stay in
   [0, 1] from 1v1 to 64v64; the log ratio keeps a 3v4 start reading as outnumbered.
 - **Bullets: the ring is the clock** (core-decisions "Ghost-only bullets"): every ship, alive,
   dead or not existing, writes one bullet a tick into slot `tick mod BULLET_SLOTS` of its ring

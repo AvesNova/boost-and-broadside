@@ -54,7 +54,7 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
 - `rewards.py`: v2's reward levels (those that train, `LearnConfig.level_names`) and the damage
   ledger.
 - `compiled.py`: `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
-  count: one at self_play_share 0.5), league_networks, minibatch_values,
+  count: one at self_play_share 0.5), league_networks,
   minibatch_loss, and minibatch_loss_cuda_graphs (the loss replayed as CUDA graphs, torch.compile
   "reduce-overhead"; used on a GPU while `LearnConfig.loss_cuda_graphs`, the default; the
   update copies a minibatch's first gradients, since a replay overwrites the graph's outputs).
@@ -242,24 +242,6 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   `observed` is resident (counted on the device). The
   counts per view are own, next_valid, labelled and observed tokens (the pair counts went
   with the pair losses).
-- **Privileged critic** (branch critic-48, 2026-11-30; `ModelConfig.privileged_critic`, off by
-  default; `--privileged-critic`, `--privileged-stop-gradient`; `src/bnb/model/NOTES.md`). On:
-  `act` builds each seat's `privileged_record` from the true state and the live step adds the
-  encoder's term to the value, so the stored values and the bootstrap are the privileged
-  critic's; `collect` keeps the record per tick (`Rollout.privileged`, float32 in the store,
-  9 floats = 36 bytes per ship slot and tick); the update's loss, the fresh-target pass
-  (`targets_every_epoch`), the gradient decomposition and the diagnostics read it
-  (`training.critic_input_names`, `critic_inputs`). Off: no record is built, stored or read,
-  and the calls are the ones made before the option existed.
-  Cost, measured on the CPU, eager, float32 (4 threads, 2026-11-30), option on against off:
-  the store 6.13 -> 7.04 MB at 32 environments x 64 ticks (+14.7%; at the default update,
-  512 ticks x 3,073 views x 8 slots, +453 MB of pinned host memory); the encoder's activations
-  held for the backward pass, 72 MB per micro-batch of 512 ticks x 2 views; at 32
-  environments x 64 ticks (48 seats; two rounds of three updates each, medians) collect 10.4
-  -> 11.3 s (+8%) and the update 13.1 -> 13.8 s (+5%; 14.3 s with the stop-gradient), single
-  updates spreading about 5%; at the default shapes the live step of one 512-seat chunk 109 ->
-  113 ms (+4%) and one micro-batch's forward and backward 849 -> 864 ms (+2%). Not measured on
-  a GPU; the compile tripwire (`toolbox/benchmarks/compile_check.py`) needs one.
 - **Opponent-win-rate critic** (branch opponent-critic; `ModelConfig.opponent_win_rate_critic`,
   off by default; `--opponent-win-rate-critic` or `--settings` {"model":
   {"opponent_win_rate_critic": true}}; `src/bnb/model/NOTES.md`). On: `collect` copies the
@@ -272,26 +254,23 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   critic's. In BC the league holds only the scripted agent and tallies the BC games against
   it, so the league seats read the BC stage's rate against scripted; without a league (tests)
   every seat reads 0.5. `collect` keeps the rate per tick and seat (`Rollout.opponent_win_rate`,
-  float32 in the store, 4 bytes per view and tick) and the update's loss, the fresh-target
-  pass, the gradient decomposition and the diagnostics read it (`training.CRITIC_INPUTS`,
-  `critic_input_names`, `critic_inputs`, shared with the privileged record). The table is a
+  float32 in the store, 4 bytes per view and tick) and the update's loss, the gradient
+  decomposition and the diagnostics read it (`training.CRITIC_INPUTS`, `critic_input_names`,
+  `critic_inputs`, shared with the state critic's record). The table is a
   device tensor of fixed shape (members,): new rates are new data for the compiled tick, no
   host read. A run from `--start` without the encoder gets a fresh one (`train.CRITIC_ENCODERS`).
   Off: nothing is built, stored or read.
 
 - **State critic** (branch state-critic; `ModelConfig.state_critic`, off by default, no
-  flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width` and
-  `state_critic_trunk_features`; `src/bnb/model/NOTES.md` "State critic"). On: `act` builds each
+  flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width`; `src/bnb/model/NOTES.md` "State critic"). On: `act` builds each
   seat's `state_critic_record` (every ship's true state, the enemy flag, the clock; the
   critic turns it, the zone and the fields into one flat input per ship in that ship's body
   frame and runs a three-layer FFN, sized for the run by bnb.train's `run_sized`) and the
   values are the state critic's, so the stored values and the bootstrap are its; the record
-  is kept per tick in the privileged record's place (`Rollout.privileged`, store key
-  `privileged`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
+  is kept per tick (`Rollout.critic_record`, float32: 11 floats = 44 bytes per ship slot and tick; at 2,048 environments x
   512 ticks at 4v4, 3,073 views x 8 slots, 554 MB of pinned host memory; the observation's
   globals, which the critic reads the zone from, stay float16 as in every run) and every pass that
-  runs the critic reads it (`training.critic_input_names` checks the record's width against
-  the policy's critic). The value term trains the critic only: the gradient decomposition's
+  runs the critic reads it (`training.critic_input_names`). The value term trains the critic only: the gradient decomposition's
   `gradient/norm/trunk/value` and `share/trunk/value` read 0 (`critic_norm` 0, its cosines
   NaN). Its parameters are in the policy and the one optimiser (`optimiser/update_ratio/
   state_critic`). Tested on the CPU (quick tier, the compiled slow tests: the learner's
@@ -500,17 +479,16 @@ the ones made before the option existed.
   A fork may add rungs on top of its checkpoint's (B16DR24D's four, then 2v5 and 2v6): the
   handicaps and the first rungs' tallies carry over, the new rungs' tallies start at 0; any
   other change of the rungs is refused. A checkpoint from before `lopsided_spread` loads with
-  0.0 (`train.CHECKPOINT_LEARN_ABSENT`), so its resume and its fork without the setting play as
+  0.0 (`toolbox/rename/lean_to_bnb.py` writes it), so its resume and its fork without the setting play as
   it did.
   A forked `learning_rate` takes effect from the fork's first Adam step: the optimiser's
   restored state holds the source's rate, but every step's rate is set from the LearnConfig
-  before the step (`bnb.learn.config.learning_rate`, warm-up and decay counted from the source
-  stage's start). The decay and its floor are not fork fields: a decay's plan is the source stage's
-  (`decay_updates`), so a changed one would not start at the fork. With the schedule-free
+  before the step (`bnb.learn.config.learning_rate`, warm-up counted from the source
+  stage's start). With the schedule-free
   optimiser the averaging weight keeps the largest rate seen so far, the source's included.
 - Cool-down from a checkpoint (`learning_rate_cooldown` "off" | "linear" | "cosine",
   `learning_rate_cooldown_floor`, default 0.1; both fork fields): a factor on top of the
-  warm-up and decay, 1 before its window, falling to the floor at the window's last Adam step and
+  warm-up, 1 before its window, falling to the floor at the window's last Adam step and
   staying there. The window (`Stage.cooldown_updates`, saved in every checkpoint as
   `cooldown_updates`) is a fresh stage's whole plan, or, for a `--fork` whose `--settings` name
   `learning_rate_cooldown`, from the checkpoint's update to the fork's `--updates` (naming it
@@ -540,14 +518,6 @@ the ones made before the option existed.
 Tested on the CPU only (the quick tier); none has been run on a GPU, compiled, or in a
 training run, and the compile tripwire has not been run on them.
 
-- **Learning-rate decay** (`LearnConfig.learning_rate_decay`, `--learning-rate-decay`):
-  "constant" (the default), "cosine" or "linear". After the warm-up the rate falls from
-  `learning_rate` to `learning_rate_floor` x `learning_rate` (0) at the stage's last Adam step;
-  `update` takes the stage's Adam steps as `total_steps` (bnb.train: the stage's planned
-  updates x epochs x minibatches at the stage's start; review 2026-11-30: `--resume --updates N`
-  keeps that plan, so the rate never rises again, and an extension past it runs at the floor,
-  with a warning). Each stage
-  has its own fall, as its own warm-up.
 - **Schedule-free AdamW** (`LearnConfig.optimiser` "schedule_free_adamw", `--optimiser`;
   `schedule_free.py`; Defazio et al. 2024, "The Road Less Scheduled"): AdamW on a base
   sequence z, the gradient taken at y = (1 - momentum) z + momentum x, x the running average
@@ -588,10 +558,7 @@ training run, and the compile tripwire has not been run on them.
   before, `<column>_<h>` for the
   others, the same names in the gradient decomposition (`next_state_<column>_<h>`) and the
   diagnostics pass (`heads/next_state/error/<column>_<h>_<unit>`).
-- **Attention scaled by the key count** (`ModelConfig.attention_scales_with_keys`,
-  `--attention-scales-with-keys`): src/bnb/model/NOTES.md.
-
-The two model options are a fresh model's: a resumed or `--start`ed run keeps its
+The next-state horizons are a fresh model's: a resumed or `--start`ed run keeps its
 checkpoint's ModelConfig. With every option off the checkpoints, the store and the metric
 names are unchanged; the one-tick loss is the same arithmetic.
 
@@ -760,13 +727,13 @@ row of N = 2 x team_size_maximum ship slots.
   (`RolloutStore.batch_index`, `chain_index`) and are cut to g tokens (`RolloutStore._packed`).
 - **Compiled**: the packed act is one static graph; each part's advance, scripted call and
   league networks one static graph per part's sizes (`compiled.PerShape`).
-- **Rejected, with an error**: the privileged, state and opponent-win-rate critics (`Policy._check_packing`), the lopsided
+- **Rejected, with an error**: the state and opponent-win-rate critics (`Policy._check_packing`), the lopsided
   league, a data-parallel run, `--auto-size`, a size that does not divide team_size_maximum,
   and environment groups that do not split into whole groups by the weights
   (`config.check_size_mix`, `packing.packed_layout`, bnb.train).
 - **Supported**: every game_token mode: "full", "register", "cross" (default; one map
   memory row per game) and "none" (a game with no living ship and no field in use keys its own
-  ship slots); `globals_in_ships`, no temporal sublayer, GRU, body frame, key-count scaling,
+  ship slots); `globals_in_ships`, no temporal sublayer, GRU,
   longer next-state horizons.
 - **The Q2 recipe** as settings: `{"learn": {"team_size_minimum": 1, "team_size_maximum": 4,
   "size_mix": [[1, 1], [2, 1], [4, 2]], "packing": "fixed_row"}, "model": {"game_token":
@@ -1210,14 +1177,11 @@ hand-built run with a death, a ship leaving the view, a bullet then a collision 
 episode end, by horizon; the events, the enemy-action label under the one-tick delay and
 the counts against the recorded game; each term at its own coefficient and reaching its
 head; a fresh head at its base rate; an update with every option, unpacked and packed;
-nothing recorded or measured with the options off; the heads from `--start`), `test_recipe.py` also the two decays; `test_train.py`'s
+nothing recorded or measured with the options off; the heads from `--start`), `test_train.py`'s
 exact resume also with every option on,
-`test_rewards.py` (also the single critic's reward is the levels' weighted sum), `test_store.py`, `test_privileged_critic.py` (off: no record built or
-stored; on: the record and the values it gave, float32 in the store, chunks, every pass of the
-update, stop-gradient in the decomposition, a fresh encoder collects what the fogged critic
-does; slow: the compiled path), `test_state_critic.py` (the stored record gives back the
-rollout's values, with and without the trunk features; the update trains the critic and the
-value term's trunk gradient is 0; a record of no or another critic raises; slow: the compiled
+`test_rewards.py` (also the single critic's reward is the levels' weighted sum), `test_store.py`, `test_state_critic.py` (the stored record gives back the
+rollout's values, chunks included; the update trains the critic and the
+value term's trunk gradient is 0; a rollout without the record raises; slow: the compiled
 path), `test_opponent_win_rate_critic.py` (off: nothing collected;
 on: self-play seats 0.5 and league seats their member's rate, read once per segment, the
 values the rollout stored recomputed from the stored rates, float32 per view in the store, the

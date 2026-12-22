@@ -402,18 +402,6 @@ def test_the_optional_heads_start_at_their_priors():
     assert policy.horizon_shield_centres[1, -1] > policy.horizon_shield_centres[0, -1]
 
 
-def test_a_config_pickled_before_the_options_reads_them_as_off():
-    """Catches a checkpoint's ModelConfig (pickled without the new fields) that fails to load
-    or turns an option on."""
-    config = ModelConfig()
-    state = {name: value for name, value in config.__dict__.items() if name not in OPTIONS}
-    old = ModelConfig.__new__(ModelConfig)
-    old.__setstate__(state)
-    assert not any(getattr(old, option) for option in OPTIONS)
-    assert old.optional_heads == () and old.motion_columns == config.next_state_columns
-    assert old.next_state_record_size == config.next_state_record_size
-
-
 def test_every_optional_support_at_a_measured_horizon_has_a_recorded_prior():
     """Catches a range or knee of an optional support changed without running
     docs/rewrite/sections/horizon-events/make_priors.py again (the head would start uniform):

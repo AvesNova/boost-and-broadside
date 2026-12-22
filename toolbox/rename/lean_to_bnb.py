@@ -14,7 +14,8 @@ written again in today's format (bnb.learn.weights: tensors and plain values), r
 compared bit for bit, and put in the old file's place; the old file moves to --backup, under its
 own path. A link is not followed: the file it points to is converted where it is found. A file that
 cannot be read is named and left alone, and the command exits with an error at the end. A setting
-that a file predates gets the value its run was played with. A file whose game state predates a
+that a file predates gets the value its run was played with, and one that is gone is left out (a
+file at a value that today's code cannot play is not converted). A file whose game state predates a
 field of today's cannot be resumed by today's code: it is written without the state and the carry,
 and a line says so. Files with tensors only (the league's snapshots) are left alone. --map gets a
 line per file: the old file hash, the new one, the path. A stopped run is run again: files already
@@ -33,6 +34,7 @@ leaderboards (`python -m bnb.eval leaderboard`), which print ids.
 """
 
 import argparse
+import dataclasses
 import json
 import pickle
 import pickletools
@@ -46,10 +48,44 @@ import torch
 from torch import Tensor
 
 from bnb.eval.store import file_hash, short_hash
+from bnb.game import GameConfig
+from bnb.learn import LearnConfig
 from bnb.learn.weights import load_checkpoint, packed, write_checkpoint
-from bnb.train import CHECKPOINT_LEARN_ABSENT
+from bnb.model import ModelConfig
 
 PACKAGES = ("lean", "bnb")  # the package's names in old checkpoints, the last today's
+# Settings a file may predate, with the value its run was played with where that is not today's
+# default: the game was a trunk token, and the lopsided league's games were dealt at their
+# member's handicap itself, without a spread.
+ABSENT = {"model": {"game_token": "full"}, "learn": {"lopsided_spread": 0.0}}
+# Settings that are gone, with the values today's code still plays: every recorded run had them.
+# ANY: read only beside one that is gone too.
+ANY = object()
+REMOVED = {
+    "model": {
+        "recurrent_width": (None,),
+        "norm_epsilon": (None,),
+        "position_code": ("fourier", "grid_cells"),
+        "colour_period": ANY,
+        "colour_levels": ANY,
+        "attention_scales_with_keys": (False,),
+        "body_frame": (False,),
+        "ring_directions": ANY,
+        "ring_bands": ANY,
+        "privileged_critic": (False,),
+        "privileged_hidden": ANY,
+        "privileged_stop_gradient": (False,),
+        "state_critic_trunk_features": (False,),
+    },
+    "learn": {
+        "targets_every_epoch": (False,),
+        "learning_rate_decay": ("constant",),
+        "learning_rate_floor": ANY,
+        "handoff": ("ema",),
+    },
+    "game": {"count_encoding": ("fractions",)},
+}
+CONFIGS = {"model": ModelConfig, "learn": LearnConfig, "game": GameConfig}
 
 
 def classes(path) -> list[str]:
@@ -80,14 +116,31 @@ def read_old(path) -> dict:
     return torch.load(path, map_location="cpu", weights_only=False, pickle_module=reader)
 
 
+def kept_settings(part: str, settings: dict) -> dict:
+    """`settings` (some of the model's, learn's or game's) without the ones that are gone.
+    ValueError for one at a value that today's code no longer plays."""
+    known = {field.name for field in dataclasses.fields(CONFIGS[part])}
+    for name, value in settings.items():
+        allowed = REMOVED[part].get(name, ANY if name in known else ())
+        if allowed is not ANY and value not in allowed:
+            raise ValueError(f"{part} setting {name} = {value!r}: today's code cannot play it")
+    return {name: value for name, value in settings.items() if name in known}
+
+
 def modern(content: dict, path) -> dict:
-    """An old checkpoint's content with every setting today's code reads, and without a game
-    that today's code cannot go on with."""
+    """An old checkpoint's content with every setting today's code reads and none that it does
+    not, and without a game that today's code cannot go on with."""
+    content = {name: value for name, value in content.items() if name != "decay_updates"}
+    if "model_config" in content:
+        model = {**ABSENT["model"], **vars(content["model_config"])}
+        content["model_config"] = ModelConfig(**kept_settings("model", model))
     if "learn_config" in content:
-        learn = dict(content["learn_config"])
-        for name, value in CHECKPOINT_LEARN_ABSENT.items():
-            learn.setdefault(name, value)
-        content = {**content, "learn_config": learn}
+        learn = {**ABSENT["learn"], **content["learn_config"]}
+        content["learn_config"] = kept_settings("learn", learn)
+    if "settings" in content.get("plan", {}):
+        settings = content["plan"]["settings"]
+        settings = {part: kept_settings(part, settings[part]) for part in settings}
+        content["plan"] = {**content["plan"], "settings": settings}
     try:
         packed({name: content.get(name) for name in ("game_state", "carry")})
     except AttributeError as error:

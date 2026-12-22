@@ -87,25 +87,6 @@ def test_gru_compiles_as_one_node_forward_and_backward(device):
             assert torch.allclose(got, wanted, atol=1e-5)
 
 
-def test_sequence_equals_repeated_steps_with_a_narrower_state():
-    """Catches a carry or projection sized by width instead of state_width: the GRU at
-    recurrent_width 40 (width 128) runs its sequence equal to its steps."""
-    ticks, envs, slots = 6, 2, 3
-    policy = make_policy(recurrence="gru", recurrent_width=40)
-    obs = make_obs((ticks, envs), slots)
-    reset = torch.zeros(ticks, envs, dtype=torch.bool)
-    reset[2, 1] = True
-    carry = torch.randn(policy.initial_carry(envs, slots, "cpu").shape)
-    assert carry.shape[-1] == 40
-    with torch.no_grad():
-        logits, _, _, _, final = policy.sequence(obs, carry, reset)[:5]
-        outputs, stepped = step_all(policy, obs, carry, reset)
-    for tick, (step_logits, _) in enumerate(outputs):
-        live = obs.key_mask[tick]
-        assert torch.allclose(step_logits[live], logits[tick][live], atol=1e-4)
-    assert torch.allclose(stepped, final, atol=1e-5)
-
-
 @pytest.mark.gpu
 @pytest.mark.slow
 def test_vmap_over_stacked_weights_equals_each_network(device):
@@ -155,7 +136,7 @@ def test_vmap_over_stacked_weights_equals_each_network(device):
 
 def test_parameter_counts_follow_the_recurrence():
     """The recurrent cells' counts: the RG-LRU's gates and decay 2 s^2 + 3 s per block, the
-    GRU's two projections 6 s^2 + 6 s (s = state_width); everything else equal at equal
+    GRU's two projections 6 s^2 + 6 s (s = width); everything else equal at equal
     widths."""
     rg_lru, gru_counts = (
         parameter_counts(ModelConfig()),

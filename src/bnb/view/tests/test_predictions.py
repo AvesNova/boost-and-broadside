@@ -20,7 +20,6 @@ from bnb.learn import (
 )
 from bnb.model.agent import network, network_step, sample_joint
 from bnb.model.policy import motion_after, motion_before, next_state_change
-from bnb.model.privileged import privileged_record
 from bnb.model.state_critic import state_critic_record
 from bnb.model.value import decode_value, hl_gauss_targets, symexp
 from bnb.scripted.opponent import dead_reckon
@@ -55,7 +54,7 @@ def fresh_policy(seed: int = 0, **fields) -> model.Policy:
     change nothing."""
     torch.manual_seed(seed)
     policy = model.Policy(model.ModelConfig(**fields)).eval()
-    if policy.config.critic_record is None:
+    if not policy.config.state_critic:
         return policy
     with torch.no_grad():
         for parameter in policy.parameters():
@@ -82,7 +81,6 @@ def checkpoint(tmp_path_factory) -> str:
 
 # The single pass --------------------------------------------------------------------------
 
-RECORDS = {"privileged": privileged_record, "state": state_critic_record}
 VARIATIONS = {
     "the default": {},
     "longer horizons and every optional head": dict(
@@ -96,7 +94,6 @@ VARIATIONS = {
     "a game token in the trunk": dict(game_token="full"),
     "no temporal sublayer": dict(temporal=False),
     "a feed-forward trunk": dict(kind="ffn"),
-    "a privileged critic": dict(privileged_critic=True),
     "a state critic": dict(state_critic=True),
     "an opponent-win-rate critic": dict(opponent_win_rate_critic=True),
 }
@@ -114,7 +111,7 @@ def test_the_full_pass_gives_the_acting_steps_joint_action_logits_and_carry(fiel
     acting = network(policy, bf16=False)
     carry = policy.initial_carry(1, sum(SIZES), "cpu")
     offset = model.draw_position_offset(policy.config, 1, generator, "cpu")
-    record = RECORDS.get(policy.config.critic_record)
+    record = state_critic_record if policy.config.state_critic else None
     with torch.no_grad():
         for tick in range(6):
             view = game.observe(config, state, 0)

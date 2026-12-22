@@ -76,7 +76,7 @@ should ask the same long-run question, while lambda stays the bias-variance leve
 - **Advantages are summed over the levels** and divided by their standard deviation over
   the update; the mean is not subtracted (`bnb.learn.normalise_advantages`).
 - **Targets are computed once per update**, from the values stored at collection
-  (`LearnConfig.targets_every_epoch` changes this).
+  (`bnb.learn.training.target_pass`).
 
 ## The loss
 
@@ -121,8 +121,8 @@ start of each stage (`bnb.learn.learning_rate`).
 
 Both stages keep two averages of the weights beside the live ones, an exponential moving
 average and a uniform mean (`bnb.learn.WeightAverages`). They are side copies that
-training never reads. RL starts from the BC stage's averaged weights
-(`LearnConfig.handoff`) with a fresh optimiser, warm-up, teacher term and league.
+training never reads. RL starts from the BC stage's exponential average
+with a fresh optimiser, warm-up, teacher term and league.
 
 ## What a checkpoint holds
 

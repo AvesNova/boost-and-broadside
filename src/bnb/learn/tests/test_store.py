@@ -73,7 +73,7 @@ def test_streamed_segments_equal_the_unstreamed_rollouts():
     names = (
         store.observation_names
         # The fields this rollout holds (a field it was collected without is None: the
-        # privileged record, horizon_valid without a longer next-state horizon).
+        # critic_record, horizon_valid without a longer next-state horizon).
         + tuple(
             name
             for name in reference[0].TICK_FIELDS
@@ -117,8 +117,7 @@ def test_streamed_segments_equal_the_unstreamed_rollouts():
     assert torch.equal(store.bootstrap[: 2 * seats], bootstrap)
 
 
-@pytest.mark.parametrize("targets_every_epoch", [False, True])
-def test_micro_batches_give_the_one_pass_gradient(targets_every_epoch):
+def test_micro_batches_give_the_one_pass_gradient():
     """One minibatch run as micro-batches of 2 views (the last padded with the empty spare
     view) and as one pass of every view: the same gradient within float32 rounding. Plain SGD
     at rate 1 with no clipping, so the step is minus the gradient."""
@@ -134,7 +133,6 @@ def test_micro_batches_give_the_one_pass_gradient(targets_every_epoch):
             learning_rate=1.0,
             warmup_steps=1,
             gradient_clip=1e9,
-            targets_every_epoch=targets_every_epoch,
         )
         twin = copy.deepcopy(policy)
         before = [parameter.detach().clone() for parameter in twin.parameters()]
@@ -345,15 +343,13 @@ def seat_major(records: torch.Tensor, segments: int, seats: int) -> torch.Tensor
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("fresh_values", [False, True])
-def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_values):
+def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks():
     """Four 12-tick segments: the target pass (micro-batches of whole seats) gives what one
     GAE pass over each seat's 48 consecutive ticks gives, bootstrapped from the last
     segment only, within float32 rounding; with an episode end inside a segment and one on
-    a segment's last tick (which must cut the chain there). Both the stored values and the
-    critic's recomputed ones (targets_every_epoch)."""
+    a segment's last tick (which must cut the chain there)."""
     from bnb.learn import fallen_team_values, generalised_advantages, normalise_advantages
-    from bnb.learn.training import minibatch_values, target_pass
+    from bnb.learn.training import target_pass
 
     segments, ticks = 4, 12
     config, _, policy, store = real_store(segments, ticks)
@@ -377,16 +373,7 @@ def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_va
     fallen[:, views] = False
     store.resident["fallen"].copy_(fallen)
 
-    if fresh_values:
-        index, _ = store.batch_index(torch.arange(views), views)
-        (batch,) = list(store.batches(store.observation_names + ("deal_row", "reset"), index))
-        observation, offset = store.observation(batch)
-        value, _ = minibatch_values(
-            config, policy, observation, batch["carry"], batch["reset"], offset
-        )
-        value = torch.cat([value, torch.zeros_like(value[:, :1])], 1)
-    else:
-        value = store.data["value"]
+    value = store.data["value"]
     value = fallen_team_values(value, store.resident["own"], store.resident["fallen"])
     advantage, target = generalised_advantages(
         seat_major(store.data["reward"], segments, seats),
@@ -411,7 +398,7 @@ def test_chained_targets_equal_one_gae_pass_over_the_concatenated_ticks(fresh_va
     )
     index = store.chain_index(4 * segments)  # 4 seats a row; 6 seats, so the last row is padded
     assert index.shape == (2, 4 * segments) and seats == 6
-    target_pass(config, policy, store, index, minibatch_values if fresh_values else None)
+    target_pass(config, policy, store, index)
     assert torch.allclose(store.target[:, :views], expected_target, rtol=1e-5, atol=1e-5)
     assert torch.allclose(store.advantage[:, :views], expected_advantage, rtol=1e-5, atol=1e-5)
     # The chain really reaches across a boundary: seat 2's segment 0 sees segment 1's rewards.

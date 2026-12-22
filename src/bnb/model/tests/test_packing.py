@@ -104,10 +104,6 @@ VARIANTS = [
     {"game_token": "none"},
     {"temporal": False},
     {"recurrence": "gru"},
-    {"body_frame": True},
-    {"game_token": "cross", "body_frame": True},
-    {"attention_scales_with_keys": True},
-    {"game_token": "cross", "attention_scales_with_keys": True},
 ]
 
 
@@ -237,7 +233,7 @@ def test_row_wide_field_mask_raises():
 
 @pytest.mark.parametrize(
     "overrides",
-    [{"privileged_critic": True}, {"state_critic": True}, {"opponent_win_rate_critic": True}],
+    [{"state_critic": True}, {"opponent_win_rate_critic": True}],
 )
 def test_critics_beside_the_observation_raise(overrides):
     policy = make_policy(**overrides)

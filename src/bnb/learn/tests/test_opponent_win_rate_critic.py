@@ -249,7 +249,7 @@ def test_compiled_collect_and_update_run_with_the_option(device):
     with the rates, and the compiled collection stores them. Dynamic shapes: other tests
     compile the same functions at other sizes."""
     config, game_config, policy, opponent, state, carry, generator = setting(device=device)
-    config = dataclasses.replace(config, compile_shapes="dynamic", targets_every_epoch=True)
+    config = dataclasses.replace(config, compile_shapes="dynamic")
     for _ in range(2):  # the second rollout reuses the graphs
         rate = float(opponent.league.win_rates()[SCRIPTED])
         rollout = collect(

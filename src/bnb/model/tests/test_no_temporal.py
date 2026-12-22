@@ -77,7 +77,7 @@ def test_the_carry_has_no_blocks_and_the_outputs_their_shapes():
     obs, reset = no_keys_batch(ticks=4)
     ticks, envs, slots = obs.key_mask.shape
     carry = policy.initial_carry(envs, slots, "cpu")
-    assert carry.shape == (0, envs, 1 + slots, 4, policy.config.state_width)
+    assert carry.shape == (0, envs, 1 + slots, 4, policy.config.width)
     assert carry.numel() == 0
     with torch.no_grad():
         out = policy.sequence(obs, carry, reset)
@@ -107,7 +107,7 @@ def test_outputs_do_not_depend_on_the_incoming_carry_or_resets():
     ticks, envs, slots = obs.key_mask.shape
     offset = torch.randn(envs, 2) * 1000.0
     empty = policy.initial_carry(envs, slots, "cpu")
-    noisy = torch.randn(2, envs, 1 + slots, 4, policy.config.state_width)
+    noisy = torch.randn(2, envs, 1 + slots, 4, policy.config.width)
     with torch.no_grad():
         plain = policy.sequence(obs, empty, reset, offset)
         changed = policy.sequence(obs, noisy, torch.ones_like(reset), offset)

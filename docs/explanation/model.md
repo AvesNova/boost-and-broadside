@@ -126,7 +126,6 @@ new league member or a new checkpoint is then new data, not a new compile.
 
 ## Options
 
-Most fields of `ModelConfig` switch on an alternative that is off by default: attention
-in each ship's body frame, critics that read more than the observation, feed-forward
+Most fields of `ModelConfig` switch on an alternative that is off by default: critics that read more than the observation, feed-forward
 baselines, more auxiliary heads, a limit on which ships a ship attends to. The docstring
 of `bnb.model.ModelConfig` describes each.

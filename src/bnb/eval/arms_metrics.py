@@ -498,7 +498,6 @@ def measure_flops(model_config) -> dict:
     from bnb.eval.leaderboard import game_config
     from bnb.game.core import field_slots
     from bnb.model import Policy
-    from bnb.model.privileged import PRIVILEGED_COLUMNS
     from bnb.model.state_critic import STATE_COLUMNS
 
     slots, fields = 2 * TEAM_SIZE, field_slots(game_config())
@@ -531,10 +530,10 @@ def measure_flops(model_config) -> dict:
         policy.step(observation((envs,)), carry, acting_only=True)
     inference = counter.get_total_flops() / (envs * TEAM_SIZE)
     extra = {}
-    record = model_config.critic_record
-    if record is not None:
-        columns = len(STATE_COLUMNS if record == "state" else PRIVILEGED_COLUMNS)
-        extra["privileged"] = torch.rand(ticks, envs, slots, columns, generator=generator)
+    if model_config.state_critic:
+        extra["critic_record"] = torch.rand(
+            ticks, envs, slots, len(STATE_COLUMNS), generator=generator
+        )
     if model_config.opponent_win_rate_critic:
         extra["opponent_win_rate"] = torch.rand(ticks, envs, generator=generator)
     with FlopCounterMode(display=False) as counter:

@@ -1,5 +1,5 @@
 """The state critic in the learner (ModelConfig.state_critic): collection records each seat's
-state record (as the `privileged` record) with the values it gave, the stored record gives
+state record (as `critic_record`) with the values it gave, the stored record gives
 those values back, and the update trains the critic with no value gradient in the trunk."""
 
 import dataclasses
@@ -7,12 +7,13 @@ import dataclasses
 import pytest
 import torch
 
-from bnb import model
+from bnb import game, model
 from bnb.learn import RolloutStore, collect, make_optimiser, update
 from bnb.learn import rollout as rollout_module
 from bnb.learn.returns import value_support
 from bnb.learn.tests.setting import small
-from bnb.learn.training import TARGET_NAMES, critic_inputs, minibatch_values
+from bnb.learn.training import OBSERVED
+from bnb.model import decode_value
 from bnb.model.state_critic import STATE_COLUMNS, state_critic_record
 
 TICKS = 8
@@ -33,73 +34,74 @@ def setting(envs: int = 4, device="cpu", **model_fields):
     return config, game_config, policy, opponent, state, carry, generator
 
 
-@pytest.mark.parametrize("trunk_features", [False, True])
-def test_the_stored_record_reproduces_the_rollouts_values(trunk_features):
+def test_the_stored_record_reproduces_the_rollouts_values():
     """Every tick's record is the seats' state_critic_record of that tick's state (the first
     checked against the start state); streamed into a store it is kept in float32, and the
     critic on the store's views gives the values stored at collection, to the store's
     float16 narrowing of the observation."""
-    config, game_config, policy, opponent, state, carry, generator = setting(
-        state_critic_trunk_features=trunk_features
-    )
+    config, game_config, policy, opponent, state, carry, generator = setting()
     seat_environment, seat_team = rollout_module.seats(carry.learner_team, 2)
     first = state_critic_record(state, seat_environment, seat_team)
     store = RolloutStore(1, stream=False)
     collect(config, game_config, policy, opponent, state, carry, TICKS, generator, store=store)
-    kept = store.data["privileged"]
+    kept = store.data["critic_record"]
     assert kept.dtype == torch.float32
     assert kept.shape[-1] == len(STATE_COLUMNS)
     assert torch.equal(kept[0, : store.views], first)
 
     index, _ = store.batch_index(torch.arange(store.views), store.views)
-    names = store.observation_names + TARGET_NAMES + ("value", "privileged")
+    names = store.observation_names + OBSERVED + ("value", "critic_record")
     (batch,) = list(store.batches(names, index))
     observation, offset = store.observation(batch)
     support = value_support(config, policy.config.value_bins, "cpu")
-    with torch.no_grad():
-        values, _ = minibatch_values(
-            config,
-            policy,
-            observation,
-            batch["carry"],
-            batch["reset"],
-            offset,
-            support,
-            **critic_inputs(batch),
-        )
+
+    def values_with(record):
+        with torch.no_grad():
+            logits = policy.sequence(
+                observation, batch["carry"], batch["reset"], offset, record
+            ).value_logits
+        return decode_value(logits, support.centres, support.knees)
+
+    values = values_with(batch["critic_record"])
     own = observation.own
     assert own.any()
     # The record is stored in float32; the observation's globals (the zone the critic reads)
-    # and ship rows (the trunk's features) are float16 in the store, so the values agree to
-    # that narrowing.
+    # are float16 in the store, so the values agree to that narrowing.
     tolerance = 1e-2
     torch.testing.assert_close(values[own], batch["value"][own], rtol=tolerance, atol=tolerance)
     # The values read the record: another record gives others.
-    with torch.no_grad():
-        other, _ = minibatch_values(
-            config,
-            policy,
-            observation,
-            batch["carry"],
-            batch["reset"],
-            offset,
-            support,
-            privileged=batch["privileged"].flip(1),
-        )
+    other = values_with(batch["critic_record"].flip(1))
     assert (other[own] - values[own]).abs().max() > 1e-3
 
 
-@pytest.mark.parametrize("trunk_features", [False, True])
-def test_the_update_trains_the_critic_and_no_value_gradient_reaches_the_trunk(trunk_features):
-    """An update on a rollout collected with the option on runs every pass with the record
-    (the loss, the critic's fresh targets, the gradient decomposition and the diagnostics),
-    moves the critic's weights, and the value term's gradient in the trunk is zero."""
-    config, game_config, policy, opponent, state, carry, generator = setting(
-        state_critic_trunk_features=trunk_features
+@pytest.mark.parametrize("chunks", [1, 3])
+def test_the_chunked_policy_step_passes_the_record_with_its_rows(chunks):
+    config, game_config, policy, _, state, carry, _ = setting(envs=6)
+    seat_environment, seat_team = rollout_module.seats(carry.learner_team, 3)
+    view = game.observe(game_config, state, 0)
+    view = type(view)(
+        **{field.name: getattr(view, field.name) for field in dataclasses.fields(view)}
     )
-    config = dataclasses.replace(config, targets_every_epoch=True)
+    record = state_critic_record(state, torch.arange(6), torch.zeros(6, dtype=torch.long))
+    carry_rows = torch.randn(policy.initial_carry(6, state.exists.shape[1], "cpu").shape)
+    offset = torch.zeros(6, 2)
+    with torch.no_grad():
+        whole = policy.step(view, carry_rows, offset, None, record)
+        plain = policy.step(view, carry_rows, offset, acting_only=True)
+        parts = rollout_module.chunked_step(policy, chunks, record)(view, carry_rows, offset)
+    for joined, one in zip(parts, whole, strict=True):
+        torch.testing.assert_close(joined, one, rtol=1e-5, atol=1e-5)
+    assert (whole[1] - plain[1]).abs().max() > 1e-3
+
+
+def test_the_update_trains_the_critic_and_no_value_gradient_reaches_the_trunk():
+    """An update on a rollout collected with the option on runs every pass with the record
+    (the loss, the gradient decomposition and the diagnostics),
+    moves the critic's weights, and the value term's gradient in the trunk is zero."""
+    config, game_config, policy, opponent, state, carry, generator = setting()
+    config = dataclasses.replace(config)
     rollout = collect(config, game_config, policy, opponent, state, carry, TICKS, generator)
-    assert rollout.privileged.shape[-1] == len(STATE_COLUMNS)
+    assert rollout.critic_record.shape[-1] == len(STATE_COLUMNS)
     before = {name: value.clone() for name, value in policy.state_critic.state_dict().items()}
     metrics = update(
         config,
@@ -121,19 +123,12 @@ def test_the_update_trains_the_critic_and_no_value_gradient_reaches_the_trunk(tr
     assert all((after[name] != before[name]).any() for name in before)
 
 
-def test_a_rollout_of_another_critic_cannot_train_the_state_critic():
-    """The store's record must be the state critic's: none, or the privileged critic's
-    narrower one, raises."""
+def test_a_rollout_without_the_record_cannot_train_the_state_critic():
+    """A rollout collected without the state critic's record raises."""
     config, game_config, policy, opponent, state, carry, generator = setting()
     off = model.Policy(dataclasses.replace(policy.config, state_critic=False))
     rollout = collect(config, game_config, off, opponent, state, carry, TICKS, generator)
-    with pytest.raises(ValueError, match="privileged record"):
-        update(config, policy, make_optimiser(config, policy), rollout)
-    privileged = model.Policy(
-        dataclasses.replace(policy.config, state_critic=False, privileged_critic=True)
-    )
-    rollout = collect(config, game_config, privileged, opponent, state, carry, TICKS, generator)
-    with pytest.raises(ValueError, match="columns"):
+    with pytest.raises(ValueError, match="no critic_record"):
         update(config, policy, make_optimiser(config, policy), rollout)
 
 
@@ -143,15 +138,13 @@ def test_compiled_collect_and_update_run_with_the_state_critic(device):
     """The compiled path (bnb.learn.compiled) with the option on: the tick and the loss trace
     with the record, and the compiled collection stores it. Dynamic shapes: other tests
     compile the same functions at other sizes."""
-    config, game_config, policy, opponent, state, carry, generator = setting(
-        envs=8, device=device, state_critic_trunk_features=True
-    )
-    config = dataclasses.replace(config, compile_shapes="dynamic", targets_every_epoch=True)
+    config, game_config, policy, opponent, state, carry, generator = setting(envs=8, device=device)
+    config = dataclasses.replace(config, compile_shapes="dynamic")
     for _ in range(2):  # the second rollout reuses the graphs
         rollout = collect(
             config, game_config, policy, opponent, state, carry, 6, generator, compiled=True
         )
-        assert rollout.privileged.shape[-1] == len(STATE_COLUMNS)
+        assert rollout.critic_record.shape[-1] == len(STATE_COLUMNS)
         state, carry = rollout.state, rollout.carry
         metrics = update(
             config,

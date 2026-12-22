@@ -158,16 +158,6 @@ class GameConfig:
     # living ships in one tick. With at most `near_targets` slots (4v4), or 0, every ship is
     # tested: the full test, unchanged.
     near_targets: int = 8
-    # The count inputs (`observe`): "fractions" (the default; scale-free, in range at every
-    # team size): the game token's own alive count over the own team's size and enemies not
-    # seen dead over the enemy team's size, each ship row's local counts over its team's and
-    # the other team's alive counts (held alive for the enemy); "logs" (an arm, the encoding
-    # until 2026-11-30): ln of the alive counts and ln(1 + n) of the local counts. The game
-    # token's log ratio ln(own alive / enemy alive) is the same in both.
-    count_encoding: str = "fractions"
-
-
-COUNT_ENCODINGS = ("fractions", "logs")
 
 
 def built_once(build):
@@ -3303,7 +3293,7 @@ def local_counts(x: Tensor, y: Tensor, team: Tensor, counted: Tensor) -> Tensor:
     """(E, N, 2 x len(LOCAL_RADII)) float32: for each row, the number n of the `counted`
     (E, N) bool rows other than itself within each of LOCAL_RADII of its position (x, y)
     (E, N), split into its own team's and the other team's: [allies, enemies] per radius, in
-    LOCAL_RADII order (`observe` encodes them per GameConfig.count_encoding)."""
+    LOCAL_RADII order (`observe` turns them into fractions)."""
     line_x = x[:, :, None] - x[:, None, :]
     line_y = y[:, :, None] - y[:, None, :]
     squared = line_x * line_x + line_y * line_y
@@ -3338,9 +3328,8 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     gradient d ln n / dx, d ln n / dy over MEDIUM_GRADIENT_SCALE; the local counts
     (`local_counts`): the row's allies and enemies within 697 m, then within 2,000 m,
     counting the rows this team sees now (Obs.visible) and holds alive, at the positions it
-    holds; under count_encoding "fractions" each over the alive count of the team it counts
-    (the viewer's own ships alive, the enemy's not seen dead; at least 1), under "logs"
-    ln(1 + n)], then flags [same team as
+    holds, each over the alive count of the team it counts
+    (the viewer's own ships alive, the enemy's not seen dead; at least 1)], then flags [same team as
     the viewer, alive, exists, fired last tick], then the ship-type one-hot. Rows of slots that do
     not exist are zero. Fired last tick is the step's stored flag; the share of bullet slots in
     flight counts real bullets not yet contacted (ghosts and contacted bullets are not
@@ -3350,9 +3339,8 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     globals (E, GLOBAL_FEATURES), contract.GLOBAL_COLUMNS: the zone now (centre x, y,
     radius) and at its stage's end (`zone_stage_end`), each over ZONE_SCALE; the seconds to the
     stage's end over ZONE_TIME_SCALE (0 after it); the own alive count and the enemy alive
-    count (enemies not seen dead), under count_encoding "fractions" each over its team's size
-    (its existing ships), under "logs" ln of each (`log_count`), then their log ratio
-    ln(own / enemy) (`log_count`: a count of 0 reads as 1).
+    count (enemies not seen dead), each over its team's size (its existing ships), then their log
+    ratio ln(own / enemy) (`log_count`: a count of 0 reads as 1).
 
     field (E, F, FIELD_FEATURES) and field_pos (E, F, 2): the field slots, zero where
     field_mask (E, F) is False (a slot not in use this episode).
@@ -3366,10 +3354,6 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     last sighting (v2's time_since_seen as its model reads it), 0 for own rows. The globals'
     enemy alive count counts enemies not seen dead (never-seen ones as alive).
     """
-    if config.count_encoding not in COUNT_ENCODINGS:
-        raise ValueError(
-            f"count_encoding is {config.count_encoding!r}, not one of {COUNT_ENCODINGS}"
-        )
     c = state.constants
     h = config.tick_length
     same_team = state.team == team
@@ -3447,15 +3431,12 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     enemy_living = counted if config.fog else alive
     own_alive = (same_team & exists & alive).sum(-1, keepdim=True)
     enemy_alive = (~same_team & exists & enemy_living).sum(-1, keepdim=True)
-    if config.count_encoding == "fractions":
-        # The row's allies over its own team's alive count, its enemies over the other's.
-        own_scale = 1.0 / own_alive.clamp_min(1).to(torch.float32)
-        enemy_scale = 1.0 / enemy_alive.clamp_min(1).to(torch.float32)
-        ally_scale = torch.where(same_team, own_scale, enemy_scale)
-        other_scale = torch.where(same_team, enemy_scale, own_scale)
-        nearby = nearby * torch.stack([ally_scale, other_scale] * len(LOCAL_RADII), -1)
-    else:
-        nearby = torch.log1p(nearby)
+    # The row's allies over its own team's alive count, its enemies over the other's.
+    own_scale = 1.0 / own_alive.clamp_min(1).to(torch.float32)
+    enemy_scale = 1.0 / enemy_alive.clamp_min(1).to(torch.float32)
+    ally_scale = torch.where(same_team, own_scale, enemy_scale)
+    other_scale = torch.where(same_team, enemy_scale, own_scale)
+    nearby = nearby * torch.stack([ally_scale, other_scale] * len(LOCAL_RADII), -1)
     flags = [same_team, alive, exists, fired_last & alive]
     one_hot = torch.nn.functional.one_hot(state.type, SHIP_TYPES)
     shown = (exists & known) if config.fog else exists
@@ -3475,13 +3456,10 @@ def observe(config: GameConfig, state: State, team: int) -> Obs:
     assert ship.shape[-1] == SHIP_FEATURES
 
     log_ratio = log_count(own_alive) - log_count(enemy_alive)
-    if config.count_encoding == "fractions":
-        own_size = (same_team & exists).sum(-1, keepdim=True).clamp_min(1).to(torch.float32)
-        enemy_size = (~same_team & exists).sum(-1, keepdim=True).clamp_min(1).to(torch.float32)
-        own_count = own_alive.to(torch.float32) / own_size
-        enemy_count = enemy_alive.to(torch.float32) / enemy_size
-    else:
-        own_count, enemy_count = log_count(own_alive), log_count(enemy_alive)
+    own_size = (same_team & exists).sum(-1, keepdim=True).clamp_min(1).to(torch.float32)
+    enemy_size = (~same_team & exists).sum(-1, keepdim=True).clamp_min(1).to(torch.float32)
+    own_count = own_alive.to(torch.float32) / own_size
+    enemy_count = enemy_alive.to(torch.float32) / enemy_size
     zone = torch.cat([centre_x, centre_y, radius, next_x, next_y, next_radius], -1) / ZONE_SCALE
     globals_ = torch.cat([zone, time_left / ZONE_TIME_SCALE, own_count, enemy_count, log_ratio], -1)
     assert globals_.shape[-1] == GLOBAL_FEATURES

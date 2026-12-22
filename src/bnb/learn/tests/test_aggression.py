@@ -234,13 +234,13 @@ def test_the_rollout_records_each_rows_dial_and_the_target_pass_mixes_with_it(sa
     )
     store = RolloutStore.of(rollout)
     index = store.chain_index(4)
-    _, _, _, drawn_tally = target_pass(config, policy, store, index, None)
+    _, _, _, drawn_tally = target_pass(config, policy, store, index)
     drawn = store.advantage.clone()
     store.data["aggression"] = torch.ones_like(store.data["aggression"])
-    _, _, _, neutral_tally = target_pass(config, policy, store, index, None)
+    _, _, _, neutral_tally = target_pass(config, policy, store, index)
     neutral = store.advantage.clone()
     del store.data["aggression"]
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     assert torch.equal(store.advantage, neutral)
     if not (rollout.aggression == 1.0).all():
         assert not torch.allclose(drawn, neutral)
@@ -428,13 +428,13 @@ def test_a_levels_rollout_records_the_weights_and_the_target_pass_mixes_them():
     assert rollout.observation.ship.shape[-1] == contract.SHIP_FEATURES + 5
     store = RolloutStore.of(rollout)
     index = store.chain_index(4)
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     drawn = store.advantage.clone()
     store.data["aggression"] = torch.ones_like(store.data["aggression"])
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     neutral = store.advantage.clone()
     del store.data["aggression"]
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     assert torch.equal(store.advantage, neutral)
     if not (rollout.aggression == 1.0).all():
         assert not torch.allclose(drawn, neutral)

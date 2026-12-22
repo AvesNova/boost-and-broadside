@@ -65,21 +65,17 @@ def test_the_option_is_off_by_default_and_adds_only_its_network():
     assert set(off.state_dict()) <= set(on.state_dict())
     # The options' checks.
     with pytest.raises(ValueError, match="alternatives"):
-        Policy(ModelConfig(state_critic=True, privileged_critic=True))
-    with pytest.raises(ValueError, match="needs state_critic"):
-        Policy(ModelConfig(state_critic_trunk_features=True))
+        Policy(ModelConfig(state_critic=True, opponent_win_rate_critic=True))
 
 
-@pytest.mark.parametrize("trunk_features", [False, True])
-def test_the_value_logits_give_the_trunk_no_gradient(trunk_features):
-    """The value logits' gradient reaches the state critic only (with the trunk's features as
-    an input too: they are detached); the policy logits' gradient reaches the trunk and not
-    the critic."""
-    policy = live_critic(make_policy(state_critic=True, state_critic_trunk_features=trunk_features))
+def test_the_value_logits_give_the_trunk_no_gradient():
+    """The value logits' gradient reaches the state critic only; the policy logits' gradient reaches
+    the trunk and not the critic."""
+    policy = live_critic(make_policy(state_critic=True))
     obs = make_obs((2, 3), 6)
     carry = policy.initial_carry(3, 6, "cpu")
     reset = torch.zeros(2, 3, dtype=torch.bool)
-    outputs = policy.sequence(obs, carry, reset, privileged=make_state_record((2, 3), 6))
+    outputs = policy.sequence(obs, carry, reset, critic_record=make_state_record((2, 3), 6))
 
     def reached(output):
         policy.zero_grad(set_to_none=True)
@@ -99,15 +95,15 @@ def test_the_value_logits_give_the_trunk_no_gradient(trunk_features):
 def test_the_policy_logits_do_not_depend_on_the_critic():
     """Another record or other critic weights change the value logits and nothing else; the
     policy logits equal the acting-only step's."""
-    policy = live_critic(make_policy(state_critic=True, state_critic_trunk_features=True))
+    policy = live_critic(make_policy(state_critic=True))
     obs = make_obs((3,), 6)
     carry = torch.randn(policy.initial_carry(3, 6, "cpu").shape)
     with torch.no_grad():
-        given = policy.step(obs, carry, privileged=make_state_record((3,), 6))
-        other = policy.step(obs, carry, privileged=make_state_record((3,), 6, seed=5))
+        given = policy.step(obs, carry, critic_record=make_state_record((3,), 6))
+        other = policy.step(obs, carry, critic_record=make_state_record((3,), 6, seed=5))
         acting = policy.step(obs, carry, acting_only=True)
         live_critic(policy)  # new critic weights
-        moved = policy.step(obs, carry, privileged=make_state_record((3,), 6))
+        moved = policy.step(obs, carry, critic_record=make_state_record((3,), 6))
     for output in (other, acting, moved):
         assert torch.equal(given[0], output[0])
         assert torch.equal(given[2], output[2])
@@ -118,14 +114,16 @@ def test_the_policy_logits_do_not_depend_on_the_critic():
 
 
 def test_step_and_sequence_give_one_value():
-    policy = live_critic(make_policy(state_critic=True, state_critic_trunk_features=True))
+    policy = live_critic(make_policy(state_critic=True))
     obs = make_obs((1, 3), 6)
     carry = torch.randn(policy.initial_carry(3, 6, "cpu").shape)
     record = make_state_record((1, 3), 6)
     with torch.no_grad():
-        whole = policy.sequence(obs, carry, torch.zeros(1, 3, dtype=torch.bool), privileged=record)
+        whole = policy.sequence(
+            obs, carry, torch.zeros(1, 3, dtype=torch.bool), critic_record=record
+        )
         tick = type(obs)(**{name: value[0] for name, value in vars(obs).items()})
-        _, value_logits, _ = policy.step(tick, carry, privileged=record[0])
+        _, value_logits, _ = policy.step(tick, carry, critic_record=record[0])
     torch.testing.assert_close(whole.value_logits[0], value_logits, rtol=1e-5, atol=1e-5)
 
 
@@ -151,13 +149,13 @@ def test_the_layout_and_its_widths():
         others = 2 * team_size - 1
         width = OWN_INPUTS + others * SHIP_INPUTS + fields * FIELD_INPUTS + GLOBAL_INPUTS
         assert sum(ego_layout(team_size, fields).values()) == width
-    team_size, trunk_width = 4, 128
-    critic = StateCritic(256, ModelConfig().value_bins, team_size, fields, trunk_width=trunk_width)
+    team_size = 4
+    critic = StateCritic(256, ModelConfig().value_bins, team_size, fields)
     obs = make_obs((1,), 2 * team_size, fields=fields)
     record = make_state_record((1,), 2 * team_size)
     built = critic.ego_inputs(record, obs.globals, obs.field, obs.field_pos, obs.field_mask)
     assert built.shape[-1] == critic.inputs == sum(ego_layout(team_size, fields).values())
-    assert critic.hidden[0].linear.in_features == critic.inputs + trunk_width
+    assert critic.hidden[0].linear.in_features == critic.inputs
     assert len(critic.hidden) == 3
     gun_range, speed_scale = lineup_scales()
     assert critic.gun_range == gun_range and critic.speed_scale == speed_scale

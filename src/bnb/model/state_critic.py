@@ -160,8 +160,7 @@ class Layer(nn.Module):
 class StateCritic(nn.Module):
     """The value logits of every ship slot: an FFN of three Layers of `width` and an output
     Linear (orthogonal with gain 0.01, bias 0) on the slot's ego input (`ego_inputs`, laid out
-    by ego_layout(team_size, fields)) and, with `trunk_width` > 0, the trunk's features of that
-    ship (detached by the caller). One network for every slot. The record holds at most 2
+    by ego_layout(team_size, fields)). One network for every slot. The record holds at most 2
     team_size slots and the observation at most `fields` field slots (fewer are read as
     absent). gun_range and speed_scale (metres, m/s) default to lineup_scales()."""
 
@@ -171,7 +170,6 @@ class StateCritic(nn.Module):
         outputs: int,
         team_size: int,
         fields: int,
-        trunk_width: int = 0,
         gun_range: float | None = None,
         speed_scale: float | None = None,
     ):
@@ -184,7 +182,7 @@ class StateCritic(nn.Module):
         self.team_size, self.fields = team_size, fields
         self.inputs = sum(ego_layout(team_size, fields).values())
         self.hidden = nn.Sequential(
-            Layer(self.inputs + trunk_width, width), Layer(width, width), Layer(width, width)
+            Layer(self.inputs, width), Layer(width, width), Layer(width, width)
         )
         self.output = nn.Linear(width, outputs)
         with torch.no_grad():
@@ -345,11 +343,7 @@ class StateCritic(nn.Module):
         field: Tensor,
         field_pos: Tensor,
         field_mask: Tensor,
-        trunk: Tensor | None = None,
     ) -> Tensor:
-        """(..., N, outputs): the arguments as ego_inputs'; trunk (..., N, trunk_width) or
-        None."""
+        """(..., N, outputs): the arguments as ego_inputs'."""
         inputs = self.ego_inputs(record, global_row, field, field_pos, field_mask)
-        if trunk is not None:
-            inputs = torch.cat([inputs, trunk.float()], -1)
         return self.output(self.hidden(inputs))

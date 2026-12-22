@@ -41,7 +41,6 @@ SPEED_FIELDS = ("micro_batch_views", "policy_step_chunks", "stream_rollout")
 NOT_SHAPE_FIELDS = (
     "warmup_steps",
     "bc_warmup_steps",
-    "learning_rate_decay",
     "learning_rate_cooldown",
     "bc_updates",
     "rl_updates",
@@ -50,7 +49,6 @@ NOT_SHAPE_FIELDS = (
     "league_snapshot_steps",
     "league_snapshot_period",
     "snapshot_history_from",
-    "handoff",
     "live_snapshots",
     "gradient_diagnostics_every",
     "diagnostics_every",

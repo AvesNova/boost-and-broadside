@@ -112,7 +112,7 @@ def test_compiled_loss_matches_eager(device):
     rollout = collect(config, game_config, policy, opponent, state, carry, 6, generator)
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), store.views)
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     (batch,) = list(store.batches(store.observation_names + LOSS_NAMES, index))
     views = batch["views"]
     observation, offset = store.observation(batch)

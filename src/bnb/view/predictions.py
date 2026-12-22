@@ -11,19 +11,16 @@ watching the predictions. A side may sample at a temperature (`sampled_joint`; 1
 policy's own distribution, is that same draw); the logits a step returns and the frame's
 `Heads` are the network's own at any temperature.
 
-Decoding (`heads`) uses the model's own supports: the next-state bins
-(`Policy.next_state_centres`), the damage head's table (`Policy.support`) and, for the
-critic, the checkpoint's value range (`learned_value_support`:
-bnb.train.checkpoint_learn_config of the checkpoint's `learn_config`, then
-bnb.learn.returns.value_support). The next-state head's
-target is a change against dead reckoning in the ship's frame
+Decoding (`heads`) uses the model's own supports: the next-state bins (`Policy.next_state_centres`),
+the damage head's table (`Policy.support`) and, for the critic, the checkpoint's value range
+(`learned_value_support`: the checkpoint's `learn_config`, then bnb.learn.returns.value_support).
+The next-state head's target is a change against dead reckoning in the ship's frame
 (bnb.model.policy.motion_changes); `next_state_pose` turns it back into a world pose.
 
-A critic that reads more than the observation gets its record when the true state gives it
-(`critic_inputs`: the privileged critic's and the state critic's, by the model's own
-functions). The opponent-win-rate critic's input is the league's estimate, which a match
-here does not have, and a state critic sized for fewer ships or fields than the match cannot
-read it: those sides step with `acting_only` and carry no value.
+A state critic gets its record from the true state (`critic_inputs`, by the model's own function).
+The opponent-win-rate critic's input is the league's estimate, which a match here does not have, and
+a state critic sized for fewer ships or fields than the match cannot read it: those sides step with
+`acting_only` and carry no value.
 
 `memory` is what a team keeps of the enemies it does not see: the game's last sighting
 (bnb.game.core.enemy_view) and, for a scripted side, its agent's dead reckoning of it
@@ -42,10 +39,10 @@ from torch import Tensor
 from bnb import contract
 from bnb.contract import State
 from bnb.game import core
+from bnb.learn.config import LearnConfig
 from bnb.learn.returns import ValueSupport, value_support
 from bnb.model.agent import AgentStep, precision, sample_joint
 from bnb.model.policy import Sequence, motion_before
-from bnb.model.privileged import privileged_record
 from bnb.model.state_critic import state_critic_record
 from bnb.model.value import decode_value, symexp
 from bnb.scripted.opponent import dead_reckon
@@ -56,13 +53,11 @@ from .snapshot import Actions, Critic, Heads, Hidden, NextState, Predictions, Si
 def learned_value_support(learn_config: dict, config) -> ValueSupport | None:
     """The critic's support of a policy (its model config `config`) trained under a
     checkpoint's `learn_config`: the learn config's value range, by the trainer's own reading
-    of it (bnb.train.checkpoint_learn_config), on the model's bins. None when the learn
+    of it, on the model's bins. None when the learn
     config does not rebuild (a field this tree's LearnConfig no longer has) or its levels are
     not the model's: the values then have no known units and are not shown."""
-    from bnb.train import checkpoint_learn_config  # the trainer's module, only when asked
-
     try:
-        learned = checkpoint_learn_config(learn_config)
+        learned = LearnConfig(**learn_config)
     except TypeError:
         return None
     if tuple(learned.level_names) != tuple(config.value_level_names):
@@ -73,20 +68,17 @@ def learned_value_support(learn_config: dict, config) -> ValueSupport | None:
 def critic_inputs(config, state: State, team: int, field_slots: int) -> tuple[Tensor | None, bool]:
     """(the record the critic of a policy with model config `config` reads beside the
     observation, for `team`'s seat in the one environment of `state`; whether its value
-    logits are then a value). (None, True): a critic on the observation alone. The
-    privileged and the state critics' records are the model's own, from the true state. An
+    logits are then a value). (None, True): a critic on the observation alone. The state
+    critic's record is the model's own, from the true state. An
     opponent-win-rate critic, and a state critic sized for fewer ship slots or field slots
     than the match has (`field_slots`: the observation's), cannot be given theirs: (None,
     False), the caller steps acting-only."""
     if config.opponent_win_rate_critic:
         return None, False
-    kind = config.critic_record
-    if kind is None:
+    if not config.state_critic:
         return None, True
     seat = torch.zeros(1, dtype=torch.long)
     seat_team = torch.full((1,), team, dtype=torch.long)
-    if kind == "privileged":
-        return privileged_record(state, seat, seat_team), True
     slots = state.x.shape[-1]
     if slots > 2 * config.state_critic_team_size or field_slots > config.state_critic_fields:
         return None, False
@@ -119,14 +111,14 @@ def full_step(
     carry: Tensor,
     offset: Tensor,
     generator,
-    privileged: Tensor | None = None,
+    critic_record: Tensor | None = None,
     acting_only: bool = False,
     temperature: float = OWN_TEMPERATURE,
 ) -> tuple[AgentStep, Sequence]:
     """One tick of `policy` on `view` (rows E) with every head: the AgentStep
     bnb.model.agent.network_step returns for the same weights (the joint action sampled
     from the logits the same way, the carry in the old carry's dtype) and the pass's Sequence
-    (each output with a leading tick axis of 1). privileged: the critic's record (E, N,
+    (each output with a leading tick axis of 1). critic_record: the critic's record (E, N,
     columns) when it reads one; acting_only: the value logits are not read (a critic whose
     inputs cannot be given); temperature: the joint action is sampled at it (`sampled_joint`),
     the step's logits staying the network's own."""
@@ -140,7 +132,7 @@ def full_step(
             carry,
             reset,
             offset,
-            privileged=None if privileged is None else privileged[None],
+            critic_record=None if critic_record is None else critic_record[None],
             acting_only=acting_only,
         )
     logits = outputs.logits[0].float()
@@ -280,7 +272,7 @@ def network_decision(
     (the Policy readout shows the distribution before it). The side's carry is not changed
     here."""
     policy = side.policy
-    privileged, valued = critic_inputs(policy.config, state, team, view.field.shape[-2])
+    critic_record, valued = critic_inputs(policy.config, state, team, view.field.shape[-2])
     step, outputs = full_step(
         policy,
         side.bf16,
@@ -288,7 +280,7 @@ def network_decision(
         side.carry,
         side.offset,
         generator,
-        privileged,
+        critic_record,
         not valued,
         temperature,
     )

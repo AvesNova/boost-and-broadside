@@ -333,15 +333,13 @@ outcome meters.
 
 The critic's values need the checkpoint's value range, which `bnb.eval.evaluator.load_policy`
 does not return: `predictions.learned_value_support` reads the checkpoint's `learn_config`
-through `bnb.train.checkpoint_learn_config` (the trainer's own reading of a saved learn
-config) and builds `bnb.learn.returns.value_support` on the model's bins. That loads the
+and builds `bnb.learn.returns.value_support` on the model's bins. That loads the
 checkpoint file a second time when a side is seated. When the learn config does not rebuild,
 or its critic levels are not the model's, no value is carried and the Value overlay is not
 offered for that side.
 
-Critics that read more than the observation (`predictions.critic_inputs`): the privileged
-critic and the state critic get their records from the true state by the model's own
-functions (`privileged_record`, `state_critic_record`), and the policy logits and the carry
+Critics that read more than the observation (`predictions.critic_inputs`): the state critic
+gets its record from the true state by the model's own function (`state_critic_record`), and the policy logits and the carry
 stay the acting step's (tested). A state critic sized for fewer ship slots or field slots than
 the match has, and the opponent-win-rate critic (its input is the league's estimate, which a
 match here does not have), step with `acting_only` and carry no value.

@@ -227,3 +227,28 @@ def test_an_old_file_gets_the_settings_and_loses_the_game_it_predates(tmp_path, 
     assert loaded["learn_config"]["lopsided_spread"] == 0.0 != LearnConfig().lopsided_spread
     assert loaded["steps"] == 7 and "game_state" not in loaded
     assert "cannot be resumed" in capsys.readouterr().out
+
+
+def test_a_setting_that_is_gone_is_left_out_at_the_value_today_plays(tmp_path):
+    """In the model's, the learner's and the plan's settings; at another value the file is
+    refused, and a setting nobody knows is refused too."""
+    config = dataclasses.replace(SMALL)
+    vars(config).update(body_frame=False, ring_bands=4, norm_epsilon=None)
+    learn = {**dataclasses.asdict(LearnConfig()), "handoff": "ema", "learning_rate_floor": 0.0}
+    plan = {"settings": {"learn": {"handoff": "ema", "epochs": 2}, "game": {}, "model": {}}}
+    content = {"model_config": config, "learn_config": learn, "plan": plan, "decay_updates": 9}
+    old, new = tmp_path / "old.pt", tmp_path / "new.pt"
+    write_old(old, content)
+    lean_to_bnb.write_converted(old, new)
+    loaded = load_checkpoint(new)
+    assert loaded["model_config"] == SMALL
+    assert LearnConfig(**loaded["learn_config"]) == LearnConfig()
+    assert loaded["plan"]["settings"]["learn"] == {"epochs": 2} and "decay_updates" not in loaded
+    for part, name, value in (
+        ("model", "body_frame", True),
+        ("learn", "handoff", "live"),
+        ("game", "count_encoding", "logs"),
+        ("game", "no_such_setting", 1),
+    ):
+        with pytest.raises(ValueError, match=name):
+            lean_to_bnb.kept_settings(part, {name: value})

@@ -257,7 +257,7 @@ class PackedGames:
 @dataclass
 class PackedCarry:
     """What persists between rollouts of a packed run: the live policy's carry over the packed
-    rows (blocks, rows, G + N, 4, state_width), each part's CollectCarry (its own league games,
+    rows (blocks, rows, G + N, 4, width), each part's CollectCarry (its own league games,
     learner teams, deals; its `policy` an empty placeholder) and the layout."""
 
     policy: Tensor

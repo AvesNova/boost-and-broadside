@@ -1,13 +1,13 @@
 """The state registry: one append-only counter of configuration states shared by BC and RL.
 
-states.json holds {"baseline": flat, "states": {"1": flat, ...}}; a flat state is the settings
-of bnb.runcodes.settings.flatten. A number, once used, means exactly that state forever.
-A stage's number is the lowest whose state agrees with the run's on the settings that matter
-to the stage (BC: classes bc and both; RL: rl and both); a stage with no such number gets
-the next unused one. The baseline gives the value of a setting that a state predates.
-The code epoch (EPOCH_KEY in a state) is an integer bumped by hand when a change that is not a
-setting alters results; "epochs" lists each with its commit and reason. A state belongs to one
-epoch, so the same settings under a new epoch are a new state.
+states.json holds {"baseline": flat, "states": {"1": differences, ...}}: a flat state is the
+settings of bnb.runcodes.settings.flatten, and the file keeps of each state what differs from the
+baseline. A number, once used, means exactly that state forever. A stage's number is the lowest
+whose state agrees with the run's on the settings that matter to the stage (BC: classes bc and both;
+RL: rl and both); a stage with no such number gets the next unused one. The baseline gives the value
+of a setting that a state predates. The code epoch (EPOCH_KEY in a state) is an integer bumped by
+hand when a change that is not a setting alters results; "epochs" lists each with its commit and
+reason. A state belongs to one epoch, so the same settings under a new epoch are a new state.
 """
 
 import json
@@ -48,11 +48,16 @@ class Registry:
         )
 
     def save(self, path: Path = REGISTRY_PATH) -> None:
-        data = {
-            "baseline": self.baseline,
-            "epochs": self.epochs,
-            "states": {str(number): self.states[number] for number in sorted(self.states)},
+        missing = object()
+        differences = {
+            str(number): {
+                key: value
+                for key, value in self.states[number].items()
+                if self.baseline.get(key, missing) != value
+            }
+            for number in sorted(self.states)
         }
+        data = {"baseline": self.baseline, "epochs": self.epochs, "states": differences}
         Path(path).write_text(json.dumps(data, indent=1) + "\n")
 
     def full(self, number: int) -> dict:

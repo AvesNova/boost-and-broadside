@@ -21,7 +21,6 @@
   "gae_lambda": 0.97,
   "clip": 0.2,
   "epochs": 4,
-  "targets_every_epoch": false,
   "environments": 4096,
   "segments_per_update": 1,
   "segment_ticks": 512,
@@ -31,8 +30,6 @@
   "learning_rate": 0.0003,
   "warmup_steps": 2000,
   "bc_warmup_steps": 512,
-  "learning_rate_decay": "constant",
-  "learning_rate_floor": 0.0,
   "learning_rate_cooldown": "off",
   "learning_rate_cooldown_floor": 0.1,
   "adam_epsilon": 1e-05,
@@ -55,7 +52,6 @@
   "diagnostics_views": 64,
   "bc_updates": 96,
   "bc_coefficient": 1.0,
-  "handoff": "ema",
   "rl_updates": 1000,
   "teacher_coefficient": 0.5,
   "teacher_decay": 0.95,
@@ -522,11 +518,9 @@
    0.0028
   ],
   "recurrence": "rg_lru",
-  "recurrent_width": null,
   "recurrence_exponent": 8.0,
   "retention_low": 0.9,
   "retention_high": 0.999,
-  "norm_epsilon": null,
   "position_code": "fourier",
   "position_periods": [
    64.00000762939453,
@@ -537,8 +531,6 @@
    20000.0078125
   ],
   "grid_phases": 3,
-  "colour_period": 236196.0,
-  "colour_levels": 9,
   "rotary_finest": 64.0,
   "rotary_ratio": 2.0,
   "rotary_reach": 16800.0,
@@ -548,10 +540,6 @@
    2.0
   ],
   "rotate_values": true,
-  "attention_scales_with_keys": false,
-  "body_frame": false,
-  "ring_directions": 12,
-  "ring_bands": 4,
   "next_state_columns": [
    {
     "name": "along",
@@ -737,14 +725,10 @@
    "circular": false
   },
   "seen_rate": 0.588,
-  "privileged_critic": false,
-  "privileged_hidden": 64,
-  "privileged_stop_gradient": false,
   "state_critic": false,
   "state_critic_width": 256,
   "state_critic_team_size": 4,
   "state_critic_fields": 13,
-  "state_critic_trunk_features": false,
   "opponent_win_rate_critic": false,
   "game_token": "cross",
   "globals_in_ships": false,
@@ -789,7 +773,6 @@
   "fog": true,
   "fog_tracking": true,
   "deflector": "circle",
-  "near_targets": 8,
-  "count_encoding": "fractions"
+  "near_targets": 8
  }
 }

@@ -150,7 +150,7 @@ def test_the_one_tick_horizon_keeps_the_full_coefficient():
     config, _, policy, rollout, _, _ = collected()
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), store.views)
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     (batch,) = list(store.batches(store.observation_names + LOSS_NAMES, index))
     support = value_support(config, policy.config.value_bins, store.device)
     weights = torch.tensor([1.0, config.entropy_coefficient, 0.5])

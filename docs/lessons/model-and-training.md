@@ -95,7 +95,7 @@ core-decisions.md, "Learner and league" under "Deliberate changes to v2".*
 **Recompute nothing per epoch that does not change within an update.** Recomputing
 advantages and value targets every epoch cost about 25% of loop throughput, for evidence the
 literature review called weak; v2 also rebuilt its label codes for every micro-batch of
-every epoch. The default is once per update (`targets_every_epoch` is false).
+every epoch. They are computed once per update.
 *Source: core-decisions.md, "Learner" (2026-11-23); simplification.md, "L3".*
 
 **Rate the averaged weights, and know how far they lag.** Before v2, both weight averages

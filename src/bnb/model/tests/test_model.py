@@ -10,7 +10,6 @@ from bnb import contract
 from bnb.contract import FIELD_FEATURES, GLOBAL_FEATURES, JOINT, SHIP_FEATURES
 from bnb.game import GameConfig
 from bnb.model import ModelConfig, Policy, decode_value, hl_gauss_targets, value_bin_centres
-from bnb.model.agent import Stepper, split_weights, stepper_weights
 from bnb.model.policy import (
     MOTION_AFTER,
     MOTION_BEFORE,
@@ -23,17 +22,12 @@ from bnb.model.policy import (
     next_state_distribution,
     next_state_knees,
     next_state_target,
-    to_body,
-    to_world,
 )
 from bnb.model.position import (
-    BodyFrame,
-    ColourCode,
     FourierCode,
     GridCellCode,
     Rotary,
     make_position_code,
-    ring_turn,
 )
 from bnb.model.priors import column_log_prior, log_prior
 from bnb.model.scan import linear_scan
@@ -105,12 +99,11 @@ def step_all(policy, obs, carry, reset, offset=None):
 
 @pytest.mark.parametrize("recurrence", RECURRENCES)
 @pytest.mark.parametrize("rotate_values", [False, True])
-@pytest.mark.parametrize("body_frame", [False, True])
-def test_sequence_equals_repeated_steps(rotate_values, recurrence, body_frame):
+def test_sequence_equals_repeated_steps(rotate_values, recurrence):
     """Catches a learner forward that differs from the rollout forward: the carry with its
     convolution buffer, resets inside the segment (also at tick 0), masks, fields."""
     ticks, envs, slots = 9, 3, 5
-    policy = make_policy(rotate_values=rotate_values, recurrence=recurrence, body_frame=body_frame)
+    policy = make_policy(rotate_values=rotate_values, recurrence=recurrence)
     obs = make_obs((ticks, envs), slots)
     reset = torch.zeros(ticks, envs, dtype=torch.bool)
     reset[0, 2] = reset[1, 1] = reset[3, 0] = reset[4, 2] = reset[5, 1] = True
@@ -186,7 +179,7 @@ def test_masked_rows_keep_a_zero_carry(recurrence):
     obs = make_obs((4,), 6)
     with torch.no_grad():
         _, _, carry = policy.step(obs, torch.randn(policy.initial_carry(4, 6, "cpu").shape))
-    ships = carry[:, :, 1:]  # (blocks, E, N, 4, state_width)
+    ships = carry[:, :, 1:]  # (blocks, E, N, 4, width)
     assert (ships[:, ~obs.key_mask] == 0).all()
     for row in range(4):  # the state and each buffer row
         assert (ships[:, obs.key_mask][:, :, row] != 0).any()
@@ -225,98 +218,6 @@ def test_padding_and_permutation_of_ships_leave_real_ships_unchanged():
     assert torch.allclose(mix_carry[:, :, 0], pad_carry[:, :, 0], atol=1e-5)
 
 
-def test_attention_scaled_by_the_key_count_is_off_by_default():
-    """The default model has no key-scale parameter (its checkpoints load unchanged)."""
-    assert not ModelConfig().attention_scales_with_keys
-    assert not any("key_scale" in name for name, _ in make_policy().named_parameters())
-    scaled = make_policy(attention_scales_with_keys=True)
-    names = [name for name, _ in scaled.named_parameters() if "key_scale" in name]
-    config = scaled.config
-    assert len(names) == config.blocks * config.spatial_per_block
-    for name in names:
-        scale = scaled.get_parameter(name)
-        assert scale.shape == (config.heads,) and (scale == 1).all()
-
-
-def test_attention_logits_scale_with_the_log_of_each_rows_valid_keys():
-    """With the option on, an environment with n attendable keys (the game token, its live
-    ships, the fields) gives the outputs of the plain model whose query rows of head h are
-    multiplied by key_scale[h] x ln(n): the scale is per head and the count per environment,
-    masked slots not counted."""
-    envs, slots, fields = 4, 6, 3
-    scaled = make_policy(attention_scales_with_keys=True)
-    obs = make_obs((envs,), slots, fields=fields, live_fraction=2.0)
-    for environment in range(envs):  # 2, 3, 4 and 5 live ships
-        obs.key_mask[environment, 2 + environment :] = False
-    spatials = [spatial for block in scaled.blocks for spatial in block.spatial]
-    with torch.no_grad():
-        for index, spatial in enumerate(spatials):
-            spatial.key_scale.copy_(0.5 + torch.arange(scaled.config.heads) + 0.25 * index)
-        logits, values, carry = scaled.step(obs, scaled.initial_carry(envs, slots, "cpu"))
-    width, head_width = scaled.config.width, scaled.config.width // scaled.config.heads
-    weights = {
-        name: value for name, value in scaled.state_dict().items() if "key_scale" not in name
-    }
-    for environment in range(envs):
-        keys = 1 + int(obs.key_mask[environment].sum()) + fields
-        plain = make_policy()
-        plain.load_state_dict(weights)
-        with torch.no_grad():
-            for spatial, source in zip(
-                (spatial for block in plain.blocks for spatial in block.spatial),
-                spatials,
-                strict=True,
-            ):
-                factor = (source.key_scale * math.log(keys)).repeat_interleave(head_width)
-                spatial.query_key_value_gate.weight[:width] *= factor[:, None]
-            one = index_obs(obs, slice(environment, environment + 1))
-            plain_logits, plain_values, plain_carry = plain.step(
-                one, plain.initial_carry(1, slots, "cpu")
-            )
-        live = obs.key_mask[environment]
-        assert torch.allclose(logits[environment][live], plain_logits[0][live], atol=5e-5)
-        assert torch.allclose(values[environment][live], plain_values[0][live], atol=5e-5)
-        assert torch.allclose(carry[:, environment], plain_carry[:, 0], atol=1e-5)
-    # The count matters: the plain model itself gives other outputs.
-    plain = make_policy()
-    plain.load_state_dict(weights)
-    with torch.no_grad():
-        plain_logits, _, _ = plain.step(obs, plain.initial_carry(envs, slots, "cpu"))
-    assert not torch.allclose(logits[obs.key_mask], plain_logits[obs.key_mask], atol=1e-3)
-
-
-def test_the_key_scaled_model_keeps_the_sequence_and_padding_invariants_and_trains_its_scale():
-    """With the option on: `sequence` equals repeated steps, padding slots change nothing
-    (they are not counted), and the loss reaches every key scale."""
-    ticks, envs, real, padded = 4, 2, 5, 9
-    policy = make_policy(attention_scales_with_keys=True)
-    obs = make_obs((ticks, envs), padded, live_fraction=2.0)
-    obs.key_mask[..., real:] = False
-    obs.key_mask[1, 0, 0] = False
-    reset = torch.zeros(ticks, envs, dtype=torch.bool)
-    carry = policy.initial_carry(envs, padded, "cpu")
-    outputs = policy.sequence(obs, carry, reset)
-    with torch.no_grad():
-        stepped, _ = step_all(policy, obs, carry, reset)
-        small = SimpleNamespace(
-            **{
-                name: value[:, :, :real] if name in SHIP_NAMES else value
-                for name, value in vars(obs).items()
-            }
-        )
-        unpadded = policy.sequence(small, policy.initial_carry(envs, real, "cpu"), reset)
-    for tick, (step_logits, _) in enumerate(stepped):
-        live = obs.key_mask[tick]
-        assert torch.allclose(step_logits[live], outputs.logits[tick][live], atol=1e-4)
-    assert torch.allclose(
-        outputs.logits[:, :, :real][small.key_mask], unpadded.logits[small.key_mask], atol=5e-5
-    )
-    outputs.logits[obs.key_mask].square().sum().backward()
-    for name, parameter in policy.named_parameters():
-        if "key_scale" in name:
-            assert parameter.grad is not None and (parameter.grad != 0).all(), name
-
-
 def test_fields_are_an_unordered_memory_with_no_outputs():
     """Catches field slots read by index and fields that get outputs or carry: permuting fields
     changes no ship output; F = 0 runs; the carry has no field rows; the fields are read."""
@@ -342,16 +243,8 @@ def test_fields_are_an_unordered_memory_with_no_outputs():
 
 MASKED_FIELD_OPTIONS = {
     "plain": {},
-    "body_frame": {"body_frame": True},
-    "ln_keys": {"attention_scales_with_keys": True},
-    "privileged_critic": {"privileged_critic": True},
-    "state_critic": {"state_critic": True, "state_critic_trunk_features": True},
-    "all": {
-        "body_frame": True,
-        "attention_scales_with_keys": True,
-        "privileged_critic": True,
-        "recurrence": "gru",
-    },
+    "state_critic": {"state_critic": True},
+    "gru": {"recurrence": "gru"},
 }
 
 
@@ -360,23 +253,17 @@ def test_masked_fields_are_absent_fields(option):
     """Catches a masked field slot that is still attended or counted: masking slots gives the
     outputs of the observation without them, whatever their contents and positions (a parked
     slot far off the map), and masking every slot gives the outputs with no field slots (the
-    game token keeps every query's softmax defined). With body-frame attention, with the
-    attention scaled by ln(valid keys) (a masked field is not a valid key) and with the
-    privileged critic or the state critic reading a record."""
-    from bnb.model.tests.test_privileged import live_encoder, make_record
-
+    game token keeps every query's softmax defined). Also with the state critic reading a
+    record."""
     options = MASKED_FIELD_OPTIONS[option]
     envs, slots, count = 3, 6, 5
     policy = make_policy(**options)
-    privileged = None
-    if options.get("privileged_critic"):
-        policy = live_encoder(policy)
-        privileged = make_record((envs,), slots)
+    record = None
     if options.get("state_critic"):
         from bnb.model.tests.test_state_critic import live_critic, make_state_record
 
         policy = live_critic(policy)
-        privileged = make_state_record((envs,), slots)
+        record = make_state_record((envs,), slots)
     obs = make_obs((envs,), slots, fields=count)
     kept = torch.tensor([0, 2, 3])
     masked = SimpleNamespace(**vars(obs))
@@ -392,10 +279,10 @@ def test_masked_fields_are_absent_fields(option):
     none = select(obs, FIELD_NAMES, torch.arange(0))
     carry = torch.randn(policy.initial_carry(envs, slots, "cpu").shape)
     with torch.no_grad():
-        first = policy.step(masked, carry, privileged=privileged)
-        second = policy.step(without, carry, privileged=privileged)
-        third = policy.step(every_masked, carry, privileged=privileged)
-        fourth = policy.step(none, carry, privileged=privileged)
+        first = policy.step(masked, carry, critic_record=record)
+        second = policy.step(without, carry, critic_record=record)
+        third = policy.step(every_masked, carry, critic_record=record)
+        fourth = policy.step(none, carry, critic_record=record)
     live = obs.key_mask
     for a, b in ((first, second), (third, fourth)):
         assert torch.isfinite(a[0]).all()
@@ -517,7 +404,7 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
     """Catches the large game's pieces not composing: a 64v64 game under the nearest-ships hit
     test (more slots than GameConfig.near_targets) with some field slots parked (a field count
     below the maximum) gives each team an observation whose parked slots are masked, and the
-    policy with every option on gives finite outputs that equal those with the parked slots
+    policy gives finite outputs that equal those with the parked slots
     removed."""
     from bnb.game import core
 
@@ -538,12 +425,7 @@ def test_a_64v64_game_with_parked_fields_runs_through_the_policy():
             -1,
         )
         state, _ = core.tick(config, state, action, generator)
-    policy = make_policy(
-        body_frame=True,
-        attention_scales_with_keys=True,
-        privileged_critic=True,
-        recurrence="gru",
-    )
+    policy = make_policy(recurrence="gru")
     for team in (0, 1):
         obs = core.observe(config, state, team)
         assert obs.ship.shape[:2] == (envs, 2 * per_team)
@@ -703,7 +585,7 @@ def test_attention_gate_starts_near_one_half():
     assert 0.05 < gate.std().item() < 0.25
 
 
-@pytest.mark.parametrize("name", ["fourier", "grid_cells", "v2_codes"])
+@pytest.mark.parametrize("name", ["fourier", "grid_cells"])
 def test_each_position_code_runs_in_the_policy(name):
     """Catches a position code whose width the encoder does not match, or that breaks the
     forward (bf16 included)."""
@@ -719,9 +601,8 @@ def test_each_position_code_runs_in_the_policy(name):
 
 def test_position_codes_have_their_defining_symmetries():
     """Catches a mis-built code: a grid cell repeats over its hexagonal lattice (a shift of
-    one spacing at 30 degrees) and not over half of it; v2's colour code is a distribution
-    over 9 colour pairs per level; a Fourier code of one period P along 0, 60 and 120
-    degrees repeats after 2 P along x (cos 60 = 1/2) and not after P."""
+    one spacing at 30 degrees) and not over half of it; a Fourier code of one period P along 0, 60
+    and 120 degrees repeats after 2 P along x (cos 60 = 1/2) and not after P."""
     points = (torch.rand(50, 2, generator=torch.Generator().manual_seed(0)) - 0.5) * 3000.0
     spacing = 300.0
     grid = GridCellCode((spacing,), phases=3)
@@ -729,8 +610,6 @@ def test_position_codes_have_their_defining_symmetries():
     assert torch.allclose(grid(points), grid(points + lattice), atol=1e-3)
     assert not torch.allclose(grid(points), grid(points + 0.5 * lattice), atol=1e-2)
     assert grid(points).min() >= -1e-6
-    colour = ColourCode(36.0 * 3.0**8, 9)(points).view(50, 9, 9)
-    assert torch.allclose(colour.sum(-1), torch.ones(50, 9), atol=1e-5) and (colour >= 0).all()
     fourier = FourierCode((500.0,))
     assert torch.allclose(fourier(points), fourier(points + torch.tensor([1000.0, 0.0])), atol=1e-3)
     assert not torch.allclose(
@@ -1457,323 +1336,3 @@ def test_the_critics_levels_are_the_learners():
     trained = len(LEVEL_NAMES) - len(OBJECTIVE_LEVEL_NAMES)  # the objective levels are off
     assert ModelConfig().value_levels == len(LearnConfig().level_names) == trained
     assert LearnConfig(objective_levels=True).level_names == LEVEL_NAMES
-
-
-RING_STEP = 2.0 * math.pi / ModelConfig().ring_directions
-
-
-def moved(points, angle, shift=(0.0, 0.0)):
-    """Points (..., 2) turned by `angle` radians about the origin, then shifted."""
-    cos, sin = math.cos(angle), math.sin(angle)
-    turn = torch.tensor([[cos, sin], [-sin, cos]], dtype=points.dtype)
-    return points @ turn + torch.tensor(shift, dtype=points.dtype)
-
-
-def spatial_scene(body_frame, rotate_values=True):
-    """A float64 spatial sublayer and a scene for it (a game token, 7 ships, 4 fields in 3
-    environments), and a function of a rigid motion (angle, shift) giving the sublayer's
-    output on the moved scene: the centre, the ships and the fields moved, the headings
-    turned, the token features unchanged."""
-    torch.manual_seed(0)
-    config = ModelConfig(body_frame=body_frame, rotate_values=rotate_values)
-    spatial = Spatial(config, residual_layers=6).eval().double()
-    frames = BodyFrame(config).double() if body_frame else Rotary(config)
-    batch, ships, fields = 3, 7, 4
-    generator = torch.Generator().manual_seed(2)
-
-    def draw(*shape):
-        return torch.rand(*shape, generator=generator, dtype=torch.float64) - 0.5
-
-    tokens = draw(batch, 1 + ships, config.width) * 3.0
-    memory = draw(batch, fields, config.map_width) * 3.0
-    ship_pos, field_pos = draw(batch, ships, 2) * 8000.0, draw(batch, fields, 2) * 8000.0
-    heading = draw(batch, ships) * 2.0 * math.pi
-    mask = torch.zeros(batch, 1, 1, 1 + ships + fields, dtype=torch.float64)
-    game = torch.arange(1 + ships).expand(batch, -1) == 0
-
-    def output(angle, shift=(0.0, 0.0)):
-        centre = moved(torch.zeros(batch, 1, 2, dtype=torch.float64), angle, shift)
-        positions = torch.cat([centre, moved(ship_pos, angle, shift)], 1)
-        headings = torch.cat([torch.zeros(batch, 1, dtype=torch.float64), heading + angle], 1)
-        field_positions = moved(field_pos, angle, shift)
-        inward = centre - field_positions
-        field_headings = torch.atan2(inward[..., 1], inward[..., 0])
-        if body_frame:
-            rotary = (
-                frames.frame(positions, headings, game),
-                frames.frame(field_positions, field_headings),
-            )
-        else:
-            token_angles = frames.angles(positions.float(), headings).double()
-            token_angles = torch.where(game[..., None], 0.0, token_angles)
-            field_angles = frames.angles(field_positions.float(), field_headings).double()
-            parts = (token_angles.cos(), token_angles.sin(), field_angles.cos(), field_angles.sin())
-            rotary = tuple(part[:, :, None, None, :] for part in parts)
-        with torch.no_grad():
-            return spatial(tokens, memory, mask, rotary)
-
-    return output
-
-
-def test_the_ring_pose_is_orthogonal_and_inverts():
-    """Catches a pose that is not a rotation of the head (to_body would not undo to_world,
-    scores would change with the scene's frame) and an isotropic token that keeps a
-    direction."""
-    config = ModelConfig(body_frame=True)
-    body, bands, half = BodyFrame(config).double(), config.ring_bands, config.ring_directions // 2
-    head = config.width // config.heads
-    generator = torch.Generator().manual_seed(5)
-    vectors = torch.randn(40, head, generator=generator, dtype=torch.float64)
-    positions = (torch.rand(40, 2, generator=generator, dtype=torch.float64) - 0.5) * 8000.0
-    headings = (torch.rand(40, generator=generator, dtype=torch.float64) - 0.5) * 12.0
-    frame = type(body.frame(positions, headings))(
-        *(part[:, 0, 0] for part in body.frame(positions, headings))
-    )
-    posed = to_world(vectors, frame, bands)
-    assert set(frame.step.tolist()) == set(range(config.ring_directions))
-    assert torch.allclose(posed.norm(dim=-1), vectors.norm(dim=-1), atol=1e-12)
-    assert torch.allclose(to_body(posed, frame, bands), vectors, atol=1e-12)
-    assert not torch.allclose(posed, vectors, atol=1e-2)
-    # The dimensions past the pairs pass through.
-    assert torch.equal(posed[:, 2 * config.rotary_pairs :], vectors[:, 2 * config.rotary_pairs :])
-    # A full turn of the ring is the identity; half a turn conjugates each pair.
-    step = torch.full((40,), config.ring_directions)
-    nowhere = torch.zeros(40, dtype=torch.bool)
-    assert torch.equal(ring_turn(vectors, step, nowhere, bands, half), vectors)
-    flipped = ring_turn(vectors, step // 2, nowhere, bands, half)
-    pairs = config.rotary_pairs
-    assert torch.equal(flipped[:, :pairs], vectors[:, :pairs])
-    assert torch.equal(flipped[:, pairs : 2 * pairs], -vectors[:, pairs : 2 * pairs])
-    # An isotropic token's ring is the same after any turn.
-    averaged = ring_turn(vectors, step * 0, ~nowhere, bands, half)
-    for steps in range(config.ring_directions):
-        turned = ring_turn(averaged, step * 0 + steps, nowhere, bands, half)
-        assert torch.allclose(turned, averaged, atol=1e-12)
-    assert torch.allclose(ring_turn(averaged, step * 0, ~nowhere, bands, half), averaged)
-
-
-@pytest.mark.parametrize("rotate_values", [False, True])
-def test_body_frame_attention_is_unchanged_by_a_rigid_motion_at_the_ring_angles(rotate_values):
-    """Catches world-frame geometry entering body-frame attention: turning the whole scene
-    (centre, ships, fields, headings) by any whole number of ring steps about any point
-    changes no output of a spatial sublayer beyond rounding, in float64 (the ring's
-    directions are float32 buffers: measured 2.9e-6 on outputs of 4). The rotary sublayer
-    changes under the same motion, and so does the body frame between ring angles."""
-    output = spatial_scene(body_frame=True, rotate_values=rotate_values)
-    base = output(0.0)
-    shift = (1234.5, -876.5)
-    errors = [
-        float((output(steps * RING_STEP, shift) - base).abs().max())
-        for steps in range(ModelConfig().ring_directions)
-    ]
-    print("largest change at each ring angle:", [f"{error:.1e}" for error in errors])
-    assert max(errors) < 1e-4, errors
-    assert (output(0.5 * RING_STEP) - base).abs().max() > 1e-2
-    rotary = spatial_scene(body_frame=False, rotate_values=rotate_values)
-    assert (rotary(RING_STEP) - rotary(0.0)).abs().max() > 1e-2
-
-
-def test_body_frame_interpolation_error_between_ring_angles():
-    """Measures what snapping the headings costs between ring angles: the change of a
-    spatial sublayer's output (root mean square, relative to the output's) when the whole
-    scene turns by an angle within one ring step. Zero at both ends of the step; between
-    them the snapped frames lag the true headings by up to half a step. The rotary sublayer
-    beside it has no angle at which it returns to zero."""
-    body, rotary = spatial_scene(body_frame=True), spatial_scene(body_frame=False)
-
-    def relative(output, fraction):
-        base = output(0.0)
-        change = output(fraction * RING_STEP) - base
-        return float(change.square().mean().sqrt() / base.square().mean().sqrt())
-
-    fractions = [index / 12 for index in range(13)]
-    body_errors = [relative(body, fraction) for fraction in fractions]
-    rotary_errors = [relative(rotary, fraction) for fraction in fractions]
-    print("turn (degrees), body frame, rotary:")
-    for fraction, body_error, rotary_error in zip(
-        fractions, body_errors, rotary_errors, strict=True
-    ):
-        print(f"  {math.degrees(fraction * RING_STEP):5.1f}  {body_error:.4f}  {rotary_error:.4f}")
-    assert body_errors[0] == 0.0 and body_errors[-1] < 1e-5
-    assert min(body_errors[1:-1]) > 1e-3
-    assert rotary_errors[-1] > 1e-2
-
-
-def test_body_frame_policy_is_unchanged_by_a_turn_about_the_arena_centre():
-    """Catches the policy's own poses breaking the symmetry (the game token given a heading,
-    a field's heading not towards the centre): with the position code silenced (its waves
-    zeroed: the code is the only other reader of positions), turning the ships and fields
-    about the arena centre by ring steps changes no logit beyond float32 rounding of the
-    phases; half a step does."""
-    policy = make_policy(body_frame=True)
-    policy.position_code.waves.zero_()
-    obs = make_obs((3,), 6, live_fraction=1.0)
-    carry = torch.randn(policy.initial_carry(3, 6, "cpu").shape)
-
-    def logits(angle):
-        turned = SimpleNamespace(**vars(obs))
-        turned.pos, turned.field_pos = moved(obs.pos, angle), moved(obs.field_pos, angle)
-        turned.heading = obs.heading + angle
-        with torch.no_grad():
-            return policy.step(turned, carry)[0]
-
-    base = logits(0.0)
-    for steps in range(1, policy.config.ring_directions):
-        assert torch.allclose(logits(steps * RING_STEP), base, atol=5e-3), steps
-    assert (logits(0.5 * RING_STEP) - base).abs().max() > 5e-2
-
-
-def test_body_frame_headings_snap_to_the_nearest_ring_direction():
-    """Catches a snap that is not the nearest direction or does not wrap: headings in ring
-    steps (a step is a turn / ring_directions), just either side of the half steps, of the
-    half turn and of the whole turn."""
-    config = ModelConfig(body_frame=True)
-    directions = config.ring_directions
-    half_turn = directions // 2
-    steps = [0.0, 0.497, 0.503, 1.497, -0.497, -0.503]
-    nearest = [0, 0, 1, 1, 0, directions - 1]
-    steps += [half_turn - 0.03, 0.03 - half_turn, directions - 0.497, 2.0 * directions]
-    nearest += [half_turn, half_turn, 0, 0]
-    assert BodyFrame(config).step(torch.tensor(steps) * RING_STEP).tolist() == nearest
-
-
-def test_body_frame_bands_span_the_rotary_reach_and_fit_a_head():
-    """Catches the body frame's bands coming loose from the rotary ladder's ends (the finest
-    period and the first above the reach) and the ring outgrowing a head."""
-    config = ModelConfig(body_frame=True)
-    periods = config.ring_periods
-    assert len(periods) == config.ring_bands
-    assert periods[0] == config.rotary_finest
-    assert periods[-1] == pytest.approx(config.rotary_periods[-1])
-    # One ratio between every two neighbours: with the two ends above, the whole ladder.
-    assert all(
-        later / earlier == pytest.approx(periods[1] / periods[0])
-        for earlier, later in zip(periods, periods[1:], strict=False)
-    )
-    # Half the ring's directions per band, as the frame itself lays its pairs out.
-    pairs = config.ring_bands * (config.ring_directions // 2)
-    assert config.rotary_pairs == pairs == BodyFrame(config).waves.shape[0]
-    assert 2 * config.rotary_pairs <= config.width // config.heads
-    with pytest.raises(ValueError):
-        Policy(ModelConfig(body_frame=True, ring_directions=7))
-    with pytest.raises(ValueError):
-        Policy(ModelConfig(body_frame=True, ring_bands=6))
-    assert not ModelConfig().body_frame
-
-
-def test_body_frame_adds_no_parameters_and_trains_every_one():
-    """Catches the option changing the checkpoint's layout (it has no weights of its own)
-    and a pose that cuts a gradient path."""
-    plain, policy = make_policy(), make_policy(body_frame=True).train()
-    assert {name: value.shape for name, value in plain.state_dict().items()} == {
-        name: value.shape for name, value in policy.state_dict().items()
-    }
-    obs, reset, targets = training_batch()
-    obs.pos.requires_grad_(True)
-    loss, _, final = training_loss(policy, obs, reset, targets)
-    (loss + final.square().mean()).backward()
-    for name, parameter in policy.named_parameters():
-        assert parameter.grad is not None and torch.isfinite(parameter.grad).all(), name
-        assert parameter.grad.abs().sum() > 0, name
-    assert torch.isfinite(obs.pos.grad).all() and obs.pos.grad[obs.key_mask].abs().sum() > 0
-    assert obs.pos.grad[~obs.key_mask].abs().max() == 0
-
-
-def test_body_frame_bf16_step_stays_close_to_float32():
-    """Catches the phases or the ring's turn losing precision under bf16 autocast (the
-    tolerances of test_bf16_autocast_step_stays_close_to_float32)."""
-    policy = make_policy(body_frame=True)
-    obs = make_obs((4,), 10)
-    carry = torch.randn(policy.initial_carry(4, 10, "cpu").shape)
-    with torch.no_grad():
-        logits, values, new_carry = policy.step(obs, carry)
-        with torch.autocast("cpu", dtype=torch.bfloat16):
-            half_logits, half_values, half_carry = policy.step(obs, carry)
-    live = obs.key_mask
-    assert half_logits.dtype == torch.bfloat16 and half_carry.dtype == torch.float32
-    print(
-        "bf16 against float32, largest difference: logits, values, carry:",
-        float((logits - half_logits.float())[live].abs().max()),
-        float((values - half_values.float())[live].abs().max()),
-        float((new_carry - half_carry).abs().max()),
-    )
-    assert (logits - half_logits.float())[live].abs().max() < 0.08
-    assert (values - half_values.float())[live].abs().max() < 0.12
-    assert (new_carry - half_carry).abs().max() < 0.05
-
-
-@pytest.mark.gpu
-@pytest.mark.slow
-def test_body_frame_compiled_step_matches_eager(device):
-    """Catches a pose torch.compile cannot trace or traces differently (the ring's gather
-    with a per-token index)."""
-    policy = make_policy(body_frame=True)
-    obs = make_obs((2,), 4, fields=3)
-    carry = torch.randn(policy.initial_carry(2, 4, "cpu").shape)
-    policy, obs, carry = policy.to(device), to_device(obs, device), carry.to(device)
-    compiled = torch.compile(policy.step)
-    with torch.no_grad():
-        eager_logits, _, eager_carry = policy.step(obs, carry)
-        compiled_logits, _, compiled_carry = compiled(obs, carry)
-    live = obs.key_mask
-    assert torch.allclose(eager_logits[live], compiled_logits[live], atol=1e-4)
-    assert torch.allclose(eager_carry, compiled_carry, atol=1e-4)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("compiled", [False, pytest.param(True, marks=pytest.mark.gpu)])
-def test_body_frame_runs_under_vmap_over_stacked_weights(compiled, device):
-    """Catches a pose that does not batch over networks: three networks' weights stacked and
-    one vmapped step (as the league's, bnb.learn.rollout.league_networks: each network on
-    its own rows, eagerly with the math attention kernel, or compiled) equal each network's
-    own step in float32, and stay within bf16 rounding of it under bf16 autocast (measured
-    0.063 to 0.086 on logits of 3 to 5, the rotary attention's 0.059 to 0.077; the carry
-    0.057)."""
-    policies = []
-    for seed in range(3):
-        policy = make_policy(body_frame=True)
-        torch.manual_seed(10 + seed)
-        with torch.no_grad():
-            for parameter in policy.parameters():
-                parameter.add_(torch.randn_like(parameter) * 0.05)
-        policies.append(policy.to(device))
-    template = Stepper(policies[0])
-    weights = [split_weights(template, stepper_weights(policy)) for policy in policies]
-    parameters, buffers = (
-        {name: torch.stack([weight[part][name] for weight in weights]) for name in weights[0][part]}
-        for part in (0, 1)
-    )
-    obs = to_device(make_obs((3, 4), 6), device)
-    view = dict(vars(obs))
-    carry = torch.randn(3, *policies[0].initial_carry(4, 6, "cpu").shape).to(device)
-    offset = torch.randn(3, 4, 2).to(device) * 1000.0
-
-    def one(slot_parameters, slot_buffers, slot_view, slot_carry, slot_offset):
-        return torch.func.functional_call(
-            template,
-            (slot_parameters, slot_buffers),
-            (contract.Obs(**slot_view), slot_carry, slot_offset),
-        )
-
-    def batched(parameters, buffers, view, carry, offset):
-        return torch.func.vmap(one)(parameters, buffers, view, carry, offset)
-
-    def half(parameters, buffers, view, carry, offset):
-        with torch.autocast(device.type, dtype=torch.bfloat16):
-            return torch.func.vmap(one)(parameters, buffers, view, carry, offset)
-
-    if compiled:
-        batched, half = torch.compile(batched), torch.compile(half)
-    with torch.no_grad(), torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
-        logits, _, new_carry = batched(parameters, buffers, view, carry, offset)
-        half_logits, _, half_carry = half(parameters, buffers, view, carry, offset)
-        for index, policy in enumerate(policies):
-            own_logits, _, own_carry = policy.step(
-                index_obs(obs, index), carry[index], offset[index]
-            )
-            live = obs.key_mask[index]
-            assert torch.allclose(logits[index][live], own_logits[live], atol=1e-4), index
-            assert torch.allclose(new_carry[index], own_carry, atol=1e-4), index
-            assert (half_logits[index].float() - own_logits)[live].abs().max() < 0.15, index
-            assert (half_carry[index] - own_carry).abs().max() < 0.1, index
-    assert not torch.allclose(logits[0], logits[1], atol=0.05)

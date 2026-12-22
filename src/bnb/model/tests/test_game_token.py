@@ -1,6 +1,5 @@
 """ModelConfig.game_token and globals_in_ships. Each test names the assumption it guards."""
 
-import pickle
 from types import SimpleNamespace
 
 import pytest
@@ -30,19 +29,6 @@ def test_the_defaults():
     config = ModelConfig()
     assert config.game_token == "cross" and not config.globals_in_ships
     assert not config.game_token_in_trunk
-
-
-def test_a_config_pickled_before_the_settings_loads_as_todays_model():
-    """Catches a checkpoint whose pickled ModelConfig predates the two fields failing to load
-    or loading as another model (the "full" game token it was built with, not the default)."""
-    config = ModelConfig()
-    old = pickle.loads(pickle.dumps(config))
-    del old.__dict__["game_token"], old.__dict__["globals_in_ships"]
-    restored = pickle.loads(pickle.dumps(old))
-    assert restored.game_token == "full" and restored.globals_in_ships is False
-    state = make_policy().state_dict()
-    torch.manual_seed(1)
-    Policy(restored).load_state_dict(state, strict=True)
 
 
 def test_parameter_counts():
@@ -160,15 +146,3 @@ def test_the_cross_game_token_is_never_a_query():
         plain = policy.step(index_obs(obs, 0), carry)
         changed = policy.step(index_obs(obs, 0), noisy)
     assert torch.equal(plain[0], changed[0]) and torch.equal(plain[2], changed[2])
-
-
-@pytest.mark.parametrize("mode", GAME_TOKEN_MODES)
-def test_the_body_frame_and_key_scaling_run_in_every_mode(mode):
-    """Catches a mode that breaks the body frame's poses or the key count's logarithm (a
-    query with no key would give ln 0)."""
-    policy = make_policy(game_token=mode, body_frame=True, attention_scales_with_keys=True)
-    obs, reset = no_keys_batch()
-    ticks, envs, slots = obs.key_mask.shape
-    with torch.no_grad():
-        out = policy.sequence(obs, policy.initial_carry(envs, slots, "cpu"), reset)
-    assert torch.isfinite(out.logits).all() and torch.isfinite(out.value_logits).all()

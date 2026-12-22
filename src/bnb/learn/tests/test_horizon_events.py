@@ -376,7 +376,7 @@ def test_the_store_counts_the_event_rows_per_view():
 def loss_of(config, policy, rollout, parts=False):
     store = RolloutStore.of(rollout)
     index, _ = store.batch_index(torch.arange(store.views), store.views)
-    target_pass(config, policy, store, index, None)
+    target_pass(config, policy, store, index)
     (batch,) = list(store.batches(store.observation_names + LOSS_NAMES, index))
     support = value_support(config, policy.config.value_bins, store.device)
     weights = torch.tensor([1.0, config.entropy_coefficient, 0.5])

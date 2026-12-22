@@ -47,7 +47,6 @@ from bnb.model.policy import (
     next_state_change,
     seen_targets,
 )
-from bnb.model.privileged import privileged_record
 from bnb.model.state_critic import state_critic_record
 from bnb.model.value import decode_value
 from bnb.scripted import ScriptedConfig
@@ -83,9 +82,8 @@ class Decision(NamedTuple):
     every seat with each seat's `position_offset` (S, 2), its sampled `joint` actions (S, N),
     their `log_probability` and the decoded `value` (S, N, LEVELS) (zero outside `own`) on the
     critic's support `value_centres` (LEVELS, BINS), the policy's new carry `policy_carry`, and
-    the scripted agent's move for every ship (`scripted`). `privileged` (S, N, columns): the
-    critic's record the value was computed with (ModelConfig.critic_record: the privileged
-    critic's PRIVILEGED_COLUMNS or the state critic's STATE_COLUMNS), None with both off.
+    the scripted agent's move for every ship (`scripted`). `critic_record` (S, N,
+    STATE_COLUMNS): the state critic's record the value was computed with, None with it off.
     `opponent_win_rate` (S,): the opponent-win-rate critic's input the value was computed
     with (seat_win_rates), None with the option off. `aggression` (S, N): each seat's rows'
     aggression dials (CollectCarry.aggression), None with the dial off."""
@@ -100,7 +98,7 @@ class Decision(NamedTuple):
     policy_carry: Tensor
     scripted_rows: dict | None
     teacher_row: Tensor
-    privileged: Tensor | None = None
+    critic_record: Tensor | None = None
     opponent_win_rate: Tensor | None = None
     aggression: Tensor | None = None
 
@@ -255,9 +253,8 @@ class Rollout:
     (RolloutStore.end_segment); only the update's last segment keeps an unlabelled tail. The
     store then unlabels the rows whose bullet could not report a miss (store.unresolved_rows:
     before an episode end or the update's end); this record keeps them.
-    privileged: (T, S, N, columns) the critic's record on that tick's state
-    (ModelConfig.critic_record: bnb.model.privileged.privileged_record, or
-    bnb.model.state_critic.state_critic_record for the state critic); None with both off.
+    critic_record: (T, S, N, STATE_COLUMNS) the state critic's record on that tick's state
+    (bnb.model.state_critic.state_critic_record); None with ModelConfig.state_critic off.
     opponent_win_rate: (T, S) float32, the opponent-win-rate critic's input on that tick
     (seat_win_rates); None with the option off (ModelConfig.opponent_win_rate_critic).
     aggression: (T, S, N) float32, each row's ship's aggression dial on that tick (the
@@ -302,7 +299,7 @@ class Rollout:
     carry: CollectCarry
     # (bnb.learn.diagnostics.GAME_WIDTH,) the segment's game statistics (tick_game_sums).
     game_sums: Tensor | None = None
-    privileged: Tensor | None = None
+    critic_record: Tensor | None = None
     opponent_win_rate: Tensor | None = None
     # A packed run's layout (bnb.learn.packing.PackLayout): the seat axis is its packed rows.
     packing: object = None
@@ -326,7 +323,7 @@ class Rollout:
         "observed",
         "fallen",
         "deal_row",
-        "privileged",
+        "critic_record",
         "opponent_win_rate",
         "aggression",
     )
@@ -1073,7 +1070,7 @@ def _policy_chunk(
     carry: Tensor,
     offset: Tensor,
     reset: Tensor | None,
-    privileged: Tensor | None = None,
+    critic_record: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
     slot_game: Tensor | None = None,
 ):
@@ -1084,7 +1081,7 @@ def _policy_chunk(
         carry,
         offset,
         reset,
-        privileged,
+        critic_record,
         opponent_win_rate=opponent_win_rate,
         packing=None if slot_game is None else Packing(slot_game),
     )
@@ -1093,7 +1090,7 @@ def _policy_chunk(
 def chunked_step(
     policy,
     chunks: int,
-    privileged: Tensor | None = None,
+    critic_record: Tensor | None = None,
     opponent_win_rate: Tensor | None = None,
     packing: Packing | None = None,
 ):
@@ -1106,19 +1103,19 @@ def chunked_step(
     once and called per chunk, so the compile does not grow with the chunks. Under a dynamic
     compile the caller makes one call (act: compile_shapes "dynamic"): Dynamo (PyTorch 2.15)
     cannot trace the region with unspecialised sizes and numbers ("Freevar has no source").
-    `privileged` (rows, N, PRIVILEGED_COLUMNS), `opponent_win_rate` (rows,) and `packing`
+    `critic_record` (rows, N, STATE_COLUMNS), `opponent_win_rate` (rows,) and `packing`
     (bnb.model.Packing, slot_game (rows, N)), each or None: Policy.step's, chunked with the
     rows."""
     slot_game = None if packing is None else packing.slot_game
     if chunks <= 1:
-        if privileged is None and opponent_win_rate is None and packing is None:
+        if critic_record is None and opponent_win_rate is None and packing is None:
             return policy.step
         return lambda view, carry, offset, reset=None: policy.step(
             view,
             carry,
             offset,
             reset,
-            privileged,
+            critic_record,
             opponent_win_rate=opponent_win_rate,
             packing=packing,
         )
@@ -1137,7 +1134,7 @@ def chunked_step(
                     carry[:, part],
                     offset[part],
                     None if reset is None else reset[part],
-                    None if privileged is None else privileged[part],
+                    None if critic_record is None else critic_record[part],
                     None if opponent_win_rate is None else opponent_win_rate[part],
                     None if slot_game is None else slot_game[part],
                 )
@@ -1184,10 +1181,8 @@ def act(
     (bnb.model.agent.agent_step, the agent tick the league and evaluation share; its sampled
     joint action, log-probability and value) and the scripted agent's per-ship parameters
     (its moves are scripted_moves', after this). `support` (returns.value_support) the
-    critic's support on the device, else built here. With policy.config.privileged_critic the
-    seats' privileged record is built from `state` and the value includes its term; with
-    policy.config.state_critic the seats' state_critic_record is built (as `privileged`) and
-    the value is the state critic's; otherwise nothing of either runs. With
+    critic's support on the device, else built here. With policy.config.state_critic the
+    seats' state_critic_record is built from `state` and the value is the state critic's. With
     policy.config.opponent_win_rate_critic each seat's win rate (seat_win_rates) is read from
     carry.win_rate_table and the value includes its term. With carry.aggression (the
     aggression dial) every view carries each own ship's ln a (with_aggression), the league
@@ -1202,11 +1197,9 @@ def act(
         aggression = carry.aggression.index_select(0, seat_environment)
     observation = seat_view(views, seat_environment, seat_team)
     seat_offset = carry.position_offset.index_select(0, seat_environment)
-    privileged = None
-    if policy.config.critic_record == "privileged":
-        privileged = privileged_record(state, seat_environment, seat_team)
-    elif policy.config.critic_record == "state":
-        privileged = state_critic_record(state, seat_environment, seat_team)
+    critic_record = None
+    if policy.config.state_critic:
+        critic_record = state_critic_record(state, seat_environment, seat_team)
     opponent_win_rate = None
     if policy.config.opponent_win_rate_critic:
         opponent_win_rate = seat_win_rates(carry, self_play)
@@ -1214,7 +1207,7 @@ def act(
         chunked_step(
             policy,
             config.policy_step_chunks if config.compile_shapes == "static" else 1,
-            privileged,
+            critic_record,
             opponent_win_rate,
         ),
         config.bf16,
@@ -1240,7 +1233,7 @@ def act(
         policy_carry=step.carry,
         scripted_rows=scripted_rows(opponent, state, carry),
         teacher_row=seat_environment * 2 + seat_team,
-        privileged=privileged,
+        critic_record=critic_record,
         opponent_win_rate=opponent_win_rate,
         aggression=aggression,
     )
@@ -1432,8 +1425,8 @@ def collect(
     runs where it is used (scripted_moves): on the league environments every tick (the
     scripted members' moves), and with `teacher` on the self-play environments too, for the
     teacher's record on every seat (the BC target; without `teacher` Rollout.teacher is None:
-    RL once the teacher term is off, bnb.train). With policy.config.critic_record each
-    tick's record is kept too (Rollout.privileged); otherwise none is built or
+    RL once the teacher term is off, bnb.train). With policy.config.state_critic each
+    tick's record is kept too (Rollout.critic_record); otherwise none is built or
     stored. With policy.config.opponent_win_rate_critic the league's win rates are copied at
     the segment's start (CollectCarry.win_rate_table) and each tick's per-seat rate is kept
     (Rollout.opponent_win_rate). Finished environments are re-dealt at
@@ -1584,8 +1577,8 @@ def collect(
         }
         if teacher:
             tick_records["teacher"] = teacher_record
-        if decision.privileged is not None:
-            tick_records["privileged"] = decision.privileged
+        if decision.critic_record is not None:
+            tick_records["critic_record"] = decision.critic_record
         if decision.opponent_win_rate is not None:
             tick_records["opponent_win_rate"] = decision.opponent_win_rate
         if decision.aggression is not None:

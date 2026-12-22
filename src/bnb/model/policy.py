@@ -22,9 +22,8 @@ from bnb import contract
 from bnb.model.feedforward import MODEL_KINDS, SAME_TEAM, SlotTrunk
 from bnb.model.geometry import GeometryColumn, SupportTable, support_table
 from bnb.model.opponent import OpponentWinRateEncoder
-from bnb.model.position import BodyFrame, Frame, Rotary, make_position_code, ring_turn
+from bnb.model.position import Rotary, make_position_code
 from bnb.model.priors import column_log_prior, log_prior
-from bnb.model.privileged import PrivilegedEncoder
 from bnb.model.state_critic import StateCritic
 from bnb.model.temporal import Temporal
 from bnb.model.value import buffered_centres, hl_gauss_targets
@@ -425,10 +424,6 @@ class Packing(NamedTuple):
 ROTARY_REACH_ARENA_RADII = 4.0
 
 
-# ModelConfig fields a checkpoint may predate, with the value its policy was built with.
-CHECKPOINT_ABSENT = {"game_token": "full"}
-
-
 @dataclass
 class ModelConfig:
     """Sizes and constants of the policy (v2's defaults where v2 has one).
@@ -447,16 +442,6 @@ class ModelConfig:
     heading_harmonics: multiples of the heading angle used as rotary angles.
     rotate_values: also rotate the attention values by the key's angles and the attended sum
     back by the query's.
-    attention_scales_with_keys: every attention head's logits times key_scale x ln(n), n the
-    keys the query may attend (the live trunk tokens and the fields) and key_scale a learned
-    number per head and spatial sublayer, starting at 1 (the scalable softmax, Nakanishi
-    2025: the attention's sharpness does not fall as the keys grow in number). Off (the
-    default): the plain softmax, and no such parameter.
-    body_frame: attention in each receiver's body frame (bnb.model.position.BodyFrame) in
-    place of the rotary angles: headings snapped to a ring of ring_directions directions (an
-    even count), ring_bands position bands with periods spaced evenly in the logarithm from
-    rotary_finest to the coarsest rotary period. With rotate_values the attended values
-    arrive in the query's body frame.
     next_state_columns: the next-state head's columns (NextStateColumn, next_state_target's
     names; with angle_column the head has one more, `motion_columns`), each a categorical
     over `next_state_bins` bins; next_state_sigma: the HL-Gauss targets' standard deviation
@@ -478,20 +463,12 @@ class ModelConfig:
     bnb.train; the names pick the value head's priors). The default is LearnConfig's default
     (the objective levels off): 5.
     recurrence: the temporal sublayer's recurrent cell, "rg_lru" (Griffin's RG-LRU) or "gru"
-    (bnb.model.gru). recurrent_width: the recurrent branch's width (its projections,
-    convolution, state and carry rows); None is `width` (state_width).
-    privileged_critic: the value head also reads the true state of the seat's living enemies
-    through a separate encoder (bnb.model.privileged; hidden width privileged_hidden), given
-    to step and sequence as `privileged`. privileged_stop_gradient: the value head then reads
-    the trunk's tokens detached, so the value loss trains the value head and the privileged
-    encoder only.
+    (bnb.model.gru).
     state_critic: the value logits come from a separate FFN on the true state in each ship's
     body frame (bnb.model.state_critic, width state_critic_width, sized for teams of at most
     state_critic_team_size and state_critic_fields field slots) in place of the trunk's value
     head, so the value loss trains that network only and none of the trunk; its record is
-    given to step and sequence as `privileged` (state_critic_record). With
-    state_critic_trunk_features the network also reads the trunk's per-ship features,
-    detached. Not with privileged_critic.
+    given to step and sequence as `critic_record` (state_critic_record).
     opponent_win_rate_critic: the value head also reads, per seat, the league's estimate of the
     live policy's win probability against the game's opponent (bnb.model.opponent: its logit
     through one zero-initialised Linear), given to step and sequence as `opponent_win_rate`.
@@ -578,18 +555,14 @@ class ModelConfig:
     # 0.9792 / 0.0141 / 0.0067.
     hit_class_frequencies: tuple[float, ...] = (0.9863, 0.0109, 0.0028)
     recurrence: str = "rg_lru"
-    recurrent_width: int | None = None
     recurrence_exponent: float = 8.0
     retention_low: float = 0.9
     retention_high: float = 0.999
-    norm_epsilon: float | None = None  # torch's default: the dtype's machine epsilon (v2)
     position_code: str = "fourier"
     position_periods: tuple[float, ...] = _default_position_periods()
     grid_phases: int = (
         3  # 2 cannot tell a position from its point reflection (literature-model-choices.md)
     )
-    colour_period: float = 36.0 * 3.0**8
-    colour_levels: int = 9
     rotary_finest: float = 64.0
     rotary_ratio: float = 2.0
     # The default game's (bnb.game.GameConfig.arena_radius 4,200 m) reach; a run builds its
@@ -598,10 +571,6 @@ class ModelConfig:
     rotary_turn: float = 90.0 * (math.sqrt(5.0) - 1.0) / 2.0
     heading_harmonics: tuple[float, ...] = (1.0, 2.0)
     rotate_values: bool = True
-    attention_scales_with_keys: bool = False
-    body_frame: bool = False
-    ring_directions: int = 12
-    ring_bands: int = 4
     next_state_columns: tuple[NextStateColumn, ...] = NEXT_STATE_COLUMNS
     next_state_sigma: float = 0.75
     next_state_horizons: tuple[int, ...] = (1,)
@@ -609,14 +578,10 @@ class ModelConfig:
     incoming_class_frequencies: tuple[float, ...] = INCOMING_CLASS_FREQUENCIES
     damage_column: GeometryColumn = DAMAGE_COLUMN
     seen_rate: float = SEEN_RATE
-    privileged_critic: bool = False
-    privileged_hidden: int = 64
-    privileged_stop_gradient: bool = False
     state_critic: bool = False
     state_critic_width: int = 256
     state_critic_team_size: int = 4
     state_critic_fields: int = 13  # the default game's field slots (bnb.game.field_slots)
-    state_critic_trunk_features: bool = False
     opponent_win_rate_critic: bool = False
     game_token: str = "cross"
     globals_in_ships: bool = False
@@ -660,11 +625,6 @@ class ModelConfig:
                 "must not list it too"
             )
 
-    def __setstate__(self, state: dict) -> None:
-        """A pickled config (a checkpoint's model_config): the fields it lacks take
-        CHECKPOINT_ABSENT's value, the one its run was built with, not the current default."""
-        self.__dict__.update({**CHECKPOINT_ABSENT, **state})
-
     @property
     def carry_blocks(self) -> int:
         """The carry's leading size: one per temporal sublayer (`blocks`, or 0 without
@@ -682,27 +642,11 @@ class ModelConfig:
         game_token "full" or "register"."""
         return self.game_token in ("full", "register")
 
-    @property
-    def critic_record(self) -> str | None:
-        """The record the critic reads besides the observation (Policy.step's and sequence's
-        `privileged`): "privileged" (bnb.model.privileged.privileged_record), "state"
-        (bnb.model.state_critic.state_critic_record) or None."""
-        if self.privileged_critic:
-            return "privileged"
-        if self.state_critic:
-            return "state"
-        return None
-
     @classmethod
     def for_arena(cls, arena_radius: float, **fields) -> ModelConfig:
         """The config for a game with this arena radius (metres): rotary_reach
         ROTARY_REACH_ARENA_RADII x arena_radius; the other fields their defaults or `fields`."""
         return cls(rotary_reach=ROTARY_REACH_ARENA_RADII * arena_radius, **fields)
-
-    @property
-    def state_width(self) -> int:
-        """The recurrent branch's width: recurrent_width, or width when it is None."""
-        return self.width if self.recurrent_width is None else self.recurrent_width
 
     @property
     def rotary_periods(self) -> tuple[float, ...]:
@@ -713,30 +657,14 @@ class ModelConfig:
         return tuple(periods)
 
     @property
-    def ring_periods(self) -> tuple[float, ...]:
-        """The body frame's band periods in metres, finest first: ring_bands periods from
-        rotary_finest to the coarsest rotary period at a constant ratio (the coarsest alone
-        when ring_bands is 1)."""
-        finest, coarsest = self.rotary_finest, self.rotary_periods[-1]
-        if self.ring_bands == 1:
-            return (coarsest,)
-        ratio = (coarsest / finest) ** (1.0 / (self.ring_bands - 1))
-        return tuple(finest * ratio**band for band in range(self.ring_bands))
-
-    @property
     def rotary_pairs(self) -> int:
-        """Rotated dimension pairs in each attention head: two axes per band, then heading;
-        with body_frame, half the ring's directions per band."""
-        if self.body_frame:
-            return self.ring_bands * (self.ring_directions // 2)
+        """Rotated dimension pairs in each attention head: two axes per band, then heading."""
         return 2 * len(self.rotary_periods) + len(self.heading_harmonics)
 
     @property
     def offset_span(self) -> float:
         """The position offset's range in metres: the position code's coarsest period."""
-        return (
-            self.colour_period if self.position_code == "v2_codes" else max(self.position_periods)
-        )
+        return max(self.position_periods)
 
     @property
     def value_levels(self) -> int:
@@ -1004,23 +932,6 @@ def rotate(tensor: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return torch.cat([first * cos - second * sin, first * sin + second * cos, rest], dim=-1)
 
 
-def to_world(tensor: Tensor, frame: Frame, bands: int) -> Tensor:
-    """Apply each token's pose to its head dimensions: the ring turned by the heading step,
-    then the pairs rotated by the position phases. tensor (..., head_width); the frame's
-    fields broadcast against its leading axes; `bands` the ring's bands."""
-    half = frame.cos.shape[-1] // bands
-    return rotate(ring_turn(tensor, frame.step, frame.isotropic, bands, half), frame.cos, frame.sin)
-
-
-def to_body(tensor: Tensor, frame: Frame, bands: int) -> Tensor:
-    """The inverse of to_world: the pairs rotated back by the position phases, then the ring
-    turned back by the heading step."""
-    half = frame.cos.shape[-1] // bands
-    return ring_turn(
-        rotate(tensor, frame.cos, -frame.sin), -frame.step, frame.isotropic, bands, half
-    )
-
-
 class KindProjection(nn.Module):
     """One token kind's first projection: gelu(norm(W x + b)), to 2 * width (v2).
 
@@ -1036,7 +947,7 @@ class KindProjection(nn.Module):
     def __init__(self, inputs: int, config: ModelConfig, categories: int = 0):
         super().__init__()
         self.first = nn.Linear(inputs, 2 * config.width)
-        self.norm = nn.RMSNorm(2 * config.width, eps=config.norm_epsilon)
+        self.norm = nn.RMSNorm(2 * config.width)
         self.category = None
         if categories:
             self.category = nn.Embedding(categories + 1, 2 * config.width, padding_idx=categories)
@@ -1076,9 +987,9 @@ class Encoder(nn.Module):
         )
         self.field = KindProjection(field_inputs, config)
         self.shared = nn.Linear(2 * config.width, config.width)
-        self.shared_norm = nn.RMSNorm(config.width, eps=config.norm_epsilon)
+        self.shared_norm = nn.RMSNorm(config.width)
         self.map_memory = nn.Linear(config.width, config.map_width, bias=False)
-        self.map_memory_norm = nn.RMSNorm(config.map_width, eps=config.norm_epsilon)
+        self.map_memory_norm = nn.RMSNorm(config.map_width)
 
     def forward(
         self, ship: Tensor, pending: Tensor, game: Tensor, field: Tensor, ship_term=None
@@ -1133,18 +1044,14 @@ class Spatial(nn.Module):
         width, hidden = config.width, config.mlp_ratio * config.width
         self.heads = config.heads
         self.rotate_values = config.rotate_values
-        self.ring_bands = config.ring_bands if config.body_frame else 0
-        self.attention_norm = nn.RMSNorm(width, eps=config.norm_epsilon)
+        self.attention_norm = nn.RMSNorm(width)
         self.query_key_value_gate = nn.Linear(width, 4 * width, bias=False)
         self.output = nn.Linear(width, width, bias=False)
-        self.map_norm = nn.RMSNorm(config.map_width, eps=config.norm_epsilon)
+        self.map_norm = nn.RMSNorm(config.map_width)
         self.map_key_value = nn.Linear(config.map_width, 2 * width, bias=False)
-        self.mlp_norm = nn.RMSNorm(width, eps=config.norm_epsilon)
+        self.mlp_norm = nn.RMSNorm(width)
         self.mlp_input = nn.Linear(width, 2 * hidden, bias=False)  # gate rows, then up rows
         self.mlp_output = nn.Linear(hidden, width, bias=False)
-        self.key_scale = (
-            nn.Parameter(torch.ones(config.heads)) if config.attention_scales_with_keys else None
-        )
 
         final_scale = 2.0 / residual_layers
         with torch.no_grad():
@@ -1159,16 +1066,11 @@ class Spatial(nn.Module):
         memory: Tensor,
         key_mask: Tensor,
         rotary: tuple[Tensor, ...],
-        log_keys: Tensor | None = None,
     ) -> Tensor:
         """tokens (B, M, width); memory (B, F, map_width); key_mask (B, 1, 1, M + F) float,
         or (B, 1, M, M + F) per query (packed games, ship_attention_nearest),
         0 where a key may be attended and -inf elsewhere; rotary: cos and sin of the tokens (B, M,
-        1, 1,
-        pairs) and of the memory (B, F, 1, 1, pairs); with body_frame the tokens' Frame and
-        the memory's; log_keys (B, 1, 1, 1): ln of the keys that may be attended (read with
-        attention_scales_with_keys; (B, 1, M, 1) with a per-query key_mask). Returns (B, M,
-        width)."""
+        1, 1, pairs) and of the memory (B, F, 1, 1, pairs). Returns (B, M, width)."""
         batch, count, width = tokens.shape
         head_width = width // self.heads
         # (B, M, [query, key, value, gate], heads, head_width): one rotation for every part
@@ -1181,31 +1083,20 @@ class Spatial(nn.Module):
         )
         rotated = 3 if self.rotate_values else 2
         kept = rotated - 1  # the memory's key, and its value with rotate_values
-        if not self.ring_bands:
-            token_cos, token_sin, memory_cos, memory_sin = rotary
-            posed = rotate(projected[:, :, :rotated], token_cos, token_sin)
-            posed_memory = rotate(memory[:, :, :kept], memory_cos, memory_sin)
-        else:
-            token_frame, memory_frame = rotary
-            posed = to_world(projected[:, :, :rotated], token_frame, self.ring_bands)
-            posed_memory = to_world(memory[:, :, :kept], memory_frame, self.ring_bands)
+        token_cos, token_sin, memory_cos, memory_sin = rotary
+        posed = rotate(projected[:, :, :rotated], token_cos, token_sin)
+        posed_memory = rotate(memory[:, :, :kept], memory_cos, memory_sin)
         projected = torch.cat([posed, projected[:, :, rotated:]], 2)
         memory = torch.cat([posed_memory, memory[:, :, kept:]], 2)
         query, key, value, gate = projected.unbind(2)
         key = torch.cat([key, memory[:, :, 0]], 1).transpose(1, 2)
         value = torch.cat([value, memory[:, :, 1]], 1).transpose(1, 2)
         query = query.transpose(1, 2)
-        if self.key_scale is not None:
-            # Scaling the query scales its logits: (heads, 1, 1) x (B, 1, 1, 1).
-            query = query * (self.key_scale[:, None, None] * log_keys)
         attended = F.scaled_dot_product_attention(
             *autocast_inputs(query, key, value, key_mask)
         ).transpose(1, 2)
-        if self.rotate_values and not self.ring_bands:  # back from the keys' frames to the query's
+        if self.rotate_values:  # back from the keys' frames to the query's
             attended = rotate(attended, token_cos[:, :, 0], -token_sin[:, :, 0])
-        elif self.rotate_values:  # from the world frame to the query's body frame
-            frame = Frame(*(part[:, :, 0] for part in token_frame))
-            attended = to_body(attended, frame, self.ring_bands)
         attended = attended * torch.sigmoid(gate)
         tokens = tokens + self.output(attended.reshape(batch, count, width))
         gate, up = self.mlp_input(self.mlp_norm(tokens)).chunk(2, -1)
@@ -1236,7 +1127,7 @@ class HeadGroup(nn.Module):
         super().__init__()
         self.hidden = hidden
         self.first = nn.Linear(inputs, hidden * len(outputs))
-        self.norms = nn.ModuleList(nn.RMSNorm(hidden, eps=config.norm_epsilon) for _ in outputs)
+        self.norms = nn.ModuleList(nn.RMSNorm(hidden) for _ in outputs)
         self.lasts = nn.ModuleList(nn.Linear(hidden, size) for size in outputs)
         with torch.no_grad():
             for block in self.first.weight.split(hidden):
@@ -1279,7 +1170,7 @@ class Policy(nn.Module):
     """The policy and critic for one team's view (src/bnb/CONTRACT.md).
 
     Inputs are bnb.contract's (SHIP_FEATURES, GLOBAL_FEATURES, FIELD_FEATURES). The carry
-    is (blocks, E, 1 + N, 4, state_width) float32: token 0 is the game token (zero and
+    is (blocks, E, 1 + N, 4, width) float32: token 0 is the game token (zero and
     unused when ModelConfig.game_token is "cross" or "none"), token 1 + n ship slot n; per
     token row 0 is the recurrent state (RG-LRU or GRU) and rows 1..3 the convolution's last
     three inputs, oldest first. Field slots have no carry. With ModelConfig.temporal False the
@@ -1298,12 +1189,8 @@ class Policy(nn.Module):
         horizons = config.next_state_horizons
         if not horizons or horizons[0] < 1 or list(horizons) != sorted(set(horizons)):
             raise ValueError(f"next_state_horizons {horizons} are not rising ticks from 1 up")
-        if config.privileged_critic and config.state_critic:
-            raise ValueError("privileged_critic and state_critic are alternatives")
         if config.opponent_win_rate_critic and config.state_critic:
             raise ValueError("opponent_win_rate_critic and state_critic are alternatives")
-        if config.state_critic_trunk_features and not config.state_critic:
-            raise ValueError("state_critic_trunk_features needs state_critic")
         if config.blocks < 1 or (attention and config.sublayers_per_block < 1):
             raise ValueError("the trunk needs at least one block of at least one sublayer")
         horizon_heads = [
@@ -1318,10 +1205,8 @@ class Policy(nn.Module):
             )
         self.config = config
         if attention:
-            if config.body_frame and (config.ring_directions < 2 or config.ring_directions % 2):
-                raise ValueError("ring_directions must be even")
             self.position_code = make_position_code(config)
-            self.rotary = BodyFrame(config) if config.body_frame else Rotary(config)
+            self.rotary = Rotary(config)
             if config.game_token not in GAME_TOKEN_MODES:
                 raise ValueError(
                     f"game_token {config.game_token!r} is not one of {GAME_TOKEN_MODES}"
@@ -1357,12 +1242,6 @@ class Policy(nn.Module):
             2,
         )
         self.auxiliary_heads = HeadGroup(config.width, config.head_hidden, auxiliary, config)
-        # The privileged critic's encoder: absent (no parameters) unless the option is on.
-        self.privileged_encoder = (
-            PrivilegedEncoder(config.privileged_hidden, config.width)
-            if config.privileged_critic
-            else None
-        )
         # The state critic: absent (no parameters) unless the option is on.
         self.state_critic = (
             StateCritic(
@@ -1370,7 +1249,6 @@ class Policy(nn.Module):
                 config.value_levels * config.value_bins,
                 config.state_critic_team_size,
                 config.state_critic_fields,
-                config.width if config.state_critic_trunk_features else 0,
             )
             if config.state_critic
             else None
@@ -1532,13 +1410,11 @@ class Policy(nn.Module):
         return SupportTable(*(getattr(self, f"{family}_{part}") for part in SupportTable._fields))
 
     def initial_carry(self, envs: int, slots: int, device, games: int = 1) -> Tensor:
-        """The zero recurrent state, (carry_blocks, envs, games + slots, 4, state_width)
+        """The zero recurrent state, (carry_blocks, envs, games + slots, 4, width)
         float32 (no blocks, so no elements, without temporal sublayers); `games` the game
         tokens per row (more than 1 for packed games, Packing)."""
         config = self.config
-        return torch.zeros(
-            config.carry_blocks, envs, games + slots, 4, config.state_width, device=device
-        )
+        return torch.zeros(config.carry_blocks, envs, games + slots, 4, config.width, device=device)
 
     def step(
         self,
@@ -1546,7 +1422,7 @@ class Policy(nn.Module):
         carry: Tensor,
         position_offset: Tensor | None = None,
         reset: Tensor | None = None,
-        privileged: Tensor | None = None,
+        critic_record: Tensor | None = None,
         acting_only: bool = False,
         opponent_win_rate: Tensor | None = None,
         packing: Packing | None = None,
@@ -1556,14 +1432,13 @@ class Policy(nn.Module):
         obs: bnb.contract.Obs with fields shaped (E, ...). carry: from initial_carry or a
         previous call. position_offset: optional (E, 2) metres added to positions in the
         token code only (see draw_position_offset). reset: optional (E,) bool, zero the
-        carry of those environments before this tick. privileged: optional (E, N,
-        PRIVILEGED_COLUMNS), bnb.model.privileged.privileged_record: the value logits then
-        include the privileged encoder's term (config.privileged_critic). A privileged-critic
-        policy without it raises ValueError (its value would lack the term it was trained
-        with) unless `acting_only` (the caller reads the policy logits only: the value logits
-        are then the trunk's alone, not a calibrated value). opponent_win_rate: optional (E,)
+        carry of those environments before this tick. critic_record: the state critic's record
+        (config.state_critic), (E, N, STATE_COLUMNS), bnb.model.state_critic.state_critic_record.
+        A state-critic policy without it raises ValueError unless `acting_only` (the caller
+        reads the policy logits only: the value logits are then the trunk's untrained head's).
+        opponent_win_rate: optional (E,)
         probability (bnb.model.opponent), the opponent-win-rate critic's input
-        (config.opponent_win_rate_critic), required as `privileged` is. packing: several
+        (config.opponent_win_rate_critic), required as `critic_record` is. packing: several
         games per row (Packing; obs.globals (E, G, GLOBAL_FEATURES), reset (E, G)).
         Returns policy logits (E, N, 42), value logits (E, N, value_levels, BINS) and the new
         carry. Outputs of rows with key_mask False are meaningless and their carry is zero.
@@ -1574,7 +1449,7 @@ class Policy(nn.Module):
             None if reset is None else reset[None],
             None if position_offset is None else position_offset[None],
             with_auxiliary=False,
-            privileged=None if privileged is None else privileged[None],
+            critic_record=None if critic_record is None else critic_record[None],
             acting_only=acting_only,
             opponent_win_rate=None if opponent_win_rate is None else opponent_win_rate[None],
             packing=packing,
@@ -1587,7 +1462,7 @@ class Policy(nn.Module):
         carry: Tensor,
         reset: Tensor,
         position_offset: Tensor | None = None,
-        privileged: Tensor | None = None,
+        critic_record: Tensor | None = None,
         acting_only: bool = False,
         opponent_win_rate: Tensor | None = None,
         packing: Packing | None = None,
@@ -1596,8 +1471,8 @@ class Policy(nn.Module):
 
         obs: Obs whose fields carry a leading T, (T, E, ...). carry: the state before tick
         0. reset: (T, E) bool, zero the carry before that tick ((T, E, G) with `packing`, one
-        per game). position_offset: optional (E, 2) or (T, E, 2) metres. privileged: optional
-        (T, E, N, PRIVILEGED_COLUMNS), opponent_win_rate: optional (T, E), acting_only and
+        per game). position_offset: optional (E, 2) or (T, E, 2) metres. critic_record: optional
+        (T, E, N, STATE_COLUMNS), opponent_win_rate: optional (T, E), acting_only and
         packing, as step's.
         Returns a Sequence: policy logits (T, E, N, 42), value logits (T, E, N, value_levels,
         BINS), next-state logits (T, E, N, HORIZONS x NEXT_STATE, BINS) (a categorical per
@@ -1620,7 +1495,7 @@ class Policy(nn.Module):
             reset,
             position_offset,
             with_auxiliary=True,
-            privileged=privileged,
+            critic_record=critic_record,
             acting_only=acting_only,
             opponent_win_rate=opponent_win_rate,
             packing=packing,
@@ -1652,40 +1527,14 @@ class Policy(nn.Module):
         own_team = obs["ship"][..., SAME_TEAM, None] > 0.5
         return obs, torch.where(own_team, log_aggression, 0.0)
 
-    def _check_packing(self, privileged, opponent_win_rate) -> None:
+    def _check_packing(self, critic_record, opponent_win_rate) -> None:
         """Packed games (Packing) need no critic input beside the observation (one record per
         seat, not per game)."""
         config = self.config
-        if config.critic_record is not None or config.opponent_win_rate_critic:
-            raise ValueError(
-                "packed games do not support the privileged, state or opponent-win-rate critics"
-            )
-        if privileged is not None or opponent_win_rate is not None:
-            raise ValueError("packed games take no privileged or opponent_win_rate input")
-
-    def _frames(
-        self, pos: Tensor, heading: Tensor, field_pos: Tensor, games: int = 1
-    ) -> tuple[Frame, Frame]:
-        """The body-frame poses, the leading (T, E) flattened: the trunk tokens' (the `games`
-        game tokens isotropic at the origin when they are trunk tokens, then the ships at
-        their positions and headings) and the map memory's (the `games` game tokens isotropic at
-        the origin with game_token "cross", then each field at its centre, heading towards the
-        origin)."""
-        ships = (pos, heading, torch.zeros_like(heading, dtype=torch.bool))
-        fields = (
-            field_pos,
-            field_heading(field_pos),
-            torch.zeros_like(field_pos[..., 0], dtype=torch.bool),
-        )
-        if self.config.game_token_in_trunk:
-            ships = with_centre(*ships, games)
-        if self.config.game_token == "cross":
-            fields = with_centre(*fields, games)
-        tokens, fields = self.rotary.frame(*ships), self.rotary.frame(*fields)
-        return (
-            Frame(*(part.flatten(0, 1) for part in tokens)),
-            Frame(*(part.flatten(0, 1) for part in fields)),
-        )
+        if config.state_critic or config.opponent_win_rate_critic:
+            raise ValueError("packed games do not support the state or opponent-win-rate critics")
+        if critic_record is not None or opponent_win_rate is not None:
+            raise ValueError("packed games take no critic_record or opponent_win_rate input")
 
     def _forward(
         self,
@@ -1694,18 +1543,20 @@ class Policy(nn.Module):
         reset,
         position_offset,
         with_auxiliary,
-        privileged=None,
+        critic_record=None,
         acting_only=False,
         opponent_win_rate=None,
         packing=None,
     ):
         if packing is not None:
-            self._check_packing(privileged, opponent_win_rate)
-        if privileged is None and self.config.critic_record is not None and not acting_only:
+            self._check_packing(critic_record, opponent_win_rate)
+        if critic_record is None and self.config.state_critic and not acting_only:
             raise ValueError(
-                "a privileged-critic or state-critic policy needs its privileged input for a "
-                "value (or acting_only=True when only the policy logits are read)"
+                "a state-critic policy needs its critic_record for a value (or acting_only=True "
+                "when only the policy logits are read)"
             )
+        if critic_record is not None and self.state_critic is None:
+            raise ValueError("critic_record given to a policy without a state critic")
         if (
             opponent_win_rate is None
             and self.opponent_win_rate_encoder is not None
@@ -1719,7 +1570,6 @@ class Policy(nn.Module):
         log_aggression = None
         if self.aggression_columns:
             obs, log_aggression = self._split_aggression(obs)
-        pos, field_pos = obs["pos"], obs["field_pos"]
         if packing is not None and obs["field_mask"].shape[:-1] != obs["globals"].shape[:-1]:
             raise ValueError(
                 "packed games need the field mask per game, (..., G, F) as the globals are "
@@ -1732,39 +1582,28 @@ class Policy(nn.Module):
         else:
             slot_game = None if packing is None else packing.slot_game.expand(ticks, envs, slots)
             ships, new_carry = self.trunk(obs, slot_game), []
-        # The critic's own terms, added to the tokens the value head reads and nothing else.
-        critic_terms = []
-        if privileged is not None and self.state_critic is None:
-            if self.privileged_encoder is None:
-                raise ValueError("privileged inputs given to a policy without a privileged critic")
-            critic_terms.append(self.privileged_encoder(pos, obs["heading"], privileged))
-        if opponent_win_rate is not None:
-            if self.opponent_win_rate_encoder is None:
-                raise ValueError(
-                    "opponent_win_rate given to a policy without an opponent-win-rate critic"
-                )
-            critic_terms.append(self.opponent_win_rate_encoder(opponent_win_rate))
-        if self.state_critic is not None and privileged is not None:
-            # The policy head reads the tokens; the value logits are the state critic's, which
-            # reads the trunk only detached.
+        if opponent_win_rate is not None and self.opponent_win_rate_encoder is None:
+            raise ValueError(
+                "opponent_win_rate given to a policy without an opponent-win-rate critic"
+            )
+        if critic_record is not None:
+            # The policy head reads the tokens; the value logits are the state critic's.
             logits = self.heads.head(0, ships)
             value_logits = self.state_critic(
-                privileged,
+                critic_record,
                 obs["globals"],
                 obs["field"],
-                field_pos,
+                obs["field_pos"],
                 obs["field_mask"],
-                ships.detach() if self.config.state_critic_trunk_features else None,
             )
-        elif not critic_terms:
+        elif opponent_win_rate is None:
             logits, value_logits = self.heads(ships)
         else:
-            # The value head reads the tokens (detached under privileged_stop_gradient) plus
-            # the critic's terms; the policy head reads the tokens alone.
-            valued = ships.detach() if self.config.privileged_stop_gradient else ships
-            extra = sum(term.to(valued.dtype) for term in critic_terms)
+            # The value head reads the tokens plus the encoder's term; the policy head reads
+            # the tokens alone.
+            term = self.opponent_win_rate_encoder(opponent_win_rate)
             logits = self.heads.head(0, ships)
-            value_logits = self.heads.head(1, valued + extra)
+            value_logits = self.heads.head(1, ships + term.to(ships.dtype))
         value_logits = value_logits.view(
             ticks, envs, slots, self.config.value_levels, self.config.value_bins
         )
@@ -1861,26 +1700,23 @@ class Policy(nn.Module):
         # arena's rotational symmetry).
         in_trunk = self.config.game_token_in_trunk
         cross = self.config.game_token == "cross"
-        if self.config.body_frame:
-            rotary = self._frames(pos, obs["heading"], field_pos, games)
-        else:
-            ship_angles = self.rotary.angles(pos, obs["heading"])
-            pairs = ship_angles.shape[-1]
-            game_cos = ship_angles.new_ones((ticks, envs, games, pairs))
-            game_sin = ship_angles.new_zeros((ticks, envs, games, pairs))
-            field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
-            token_cos, token_sin = ship_angles.cos(), ship_angles.sin()
-            memory_cos, memory_sin = field_angles.cos(), field_angles.sin()
-            if in_trunk:
-                token_cos = torch.cat([game_cos, token_cos], -2)
-                token_sin = torch.cat([game_sin, token_sin], -2)
-            if cross:
-                memory_cos = torch.cat([game_cos, memory_cos], -2)
-                memory_sin = torch.cat([game_sin, memory_sin], -2)
-            rotary = tuple(
-                part.flatten(0, 1)[:, :, None, None, :]
-                for part in (token_cos, token_sin, memory_cos, memory_sin)
-            )
+        ship_angles = self.rotary.angles(pos, obs["heading"])
+        pairs = ship_angles.shape[-1]
+        game_cos = ship_angles.new_ones((ticks, envs, games, pairs))
+        game_sin = ship_angles.new_zeros((ticks, envs, games, pairs))
+        field_angles = self.rotary.angles(field_pos, field_heading(field_pos))
+        token_cos, token_sin = ship_angles.cos(), ship_angles.sin()
+        memory_cos, memory_sin = field_angles.cos(), field_angles.sin()
+        if in_trunk:
+            token_cos = torch.cat([game_cos, token_cos], -2)
+            token_sin = torch.cat([game_sin, token_sin], -2)
+        if cross:
+            memory_cos = torch.cat([game_cos, memory_cos], -2)
+            memory_sin = torch.cat([game_sin, memory_sin], -2)
+        rotary = tuple(
+            part.flatten(0, 1)[:, :, None, None, :]
+            for part in (token_cos, token_sin, memory_cos, memory_sin)
+        )
 
         # The game token (a trunk token or a map memory row) is always a key, so every query
         # has one even with no field in use. Without it ("none"), a game with no living ship
@@ -1954,9 +1790,6 @@ class Policy(nn.Module):
         attention_mask = torch.zeros(attendable.shape, device=attendable.device).masked_fill(
             ~attendable, -math.inf
         )
-        log_keys = None
-        if self.config.attention_scales_with_keys:
-            log_keys = attendable.sum(-1, keepdim=True).float().log()
         keep = live.unsqueeze(-1).float()
         if reset is None:
             fresh = keep.new_ones((ticks, envs, 1, 1))
@@ -1982,7 +1815,7 @@ class Policy(nn.Module):
                 new_carry.append(block_carry)
             tokens = tokens.flatten(0, 1)
             for spatial in block.spatial:
-                tokens = spatial(tokens, memory, attention_mask, rotary, log_keys)
+                tokens = spatial(tokens, memory, attention_mask, rotary)
             tokens = tokens.view(ticks, envs, lead + slots, -1)
 
         return tokens[:, :, lead:], new_carry
@@ -2065,19 +1898,6 @@ def field_heading(field_pos: Tensor) -> Tensor:
     """A field's rotary heading, (..., F) radians: from its centre towards the arena centre
     (the origin; atan2 gives -pi for a field at the origin, where every heading is as good)."""
     return torch.atan2(-field_pos[..., 1], -field_pos[..., 0])
-
-
-def with_centre(
-    positions: Tensor, heading: Tensor, isotropic: Tensor, games: int = 1
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Body-frame inputs (positions (..., K, 2), heading (..., K), isotropic (..., K) bool)
-    with the `games` game tokens' first: at the origin, heading 0, isotropic."""
-    lead = positions.shape[:-2]
-    return (
-        torch.cat([positions.new_zeros(lead + (games, 2)), positions], -2),
-        torch.cat([heading.new_zeros(lead + (games,)), heading], -1),
-        torch.cat([isotropic.new_ones(lead + (games,)), isotropic], -1),
-    )
 
 
 OBS_FIELDS = (

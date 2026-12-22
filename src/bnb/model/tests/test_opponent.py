@@ -10,8 +10,6 @@ import torch
 from bnb.model import ModelConfig, Policy
 from bnb.model.opponent import WIN_RATE_FLOOR, OpponentWinRateEncoder, win_rate_logit
 from bnb.model.tests.test_model import make_obs, make_policy
-from bnb.model.tests.test_privileged import live_encoder as live_privileged
-from bnb.model.tests.test_privileged import make_record
 
 
 def live_encoder(policy: Policy) -> Policy:
@@ -123,24 +121,3 @@ def test_the_input_is_required_unless_acting_only_and_refused_without_the_option
     plain = make_policy()
     with pytest.raises(ValueError, match="opponent-win-rate"):
         plain.step(step_obs, carry, opponent_win_rate=torch.full((2,), 0.5))
-
-
-def test_both_critic_options_add_their_terms():
-    """With the privileged critic too, the value head reads both terms: each moves the value,
-    and with both encoders at zero the values are the plain critic's."""
-    both = make_policy(privileged_critic=True, opponent_win_rate_critic=True)
-    obs = make_obs((3,), 6)
-    carry = torch.randn(both.initial_carry(3, 6, "cpu").shape)
-    record = make_record((3,), 6)
-    rate = torch.tensor([0.5, 0.2, 0.9])
-    _, fresh, _ = both.step(obs, carry, privileged=record, opponent_win_rate=rate)
-    _, plain, _ = both.step(obs, carry, acting_only=True)
-    torch.testing.assert_close(fresh, plain, rtol=1e-5, atol=1e-5)
-    live_privileged(live_encoder(both))
-    _, given, _ = both.step(obs, carry, privileged=record, opponent_win_rate=rate)
-    _, other_rate, _ = both.step(obs, carry, privileged=record, opponent_win_rate=1.0 - rate)
-    _, other_record, _ = both.step(
-        obs, carry, privileged=make_record((3,), 6, seed=5), opponent_win_rate=rate
-    )
-    assert (given - other_rate).abs().max() > 1e-3
-    assert (given - other_record).abs().max() > 1e-3

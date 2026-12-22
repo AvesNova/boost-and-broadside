@@ -11,7 +11,7 @@
 
 The BC stage clones the scripted teacher's full distribution on the student's own games
 (half self-play, half against the scripted agent) and trains every head and the critics;
-its averaged weights (LearnConfig.handoff, the EMA by default) start RL, with a fresh
+its averaged weights (the EMA) start RL, with a fresh
 optimiser and warm-up. RL is PPO with the teacher term shrinking every update until it
 switches off (bnb.learn.training.TeacherTerm), against the league (bnb.learn.pool.League,
 a pool of the yardstick scripted agent, its personas, the EMA and uniform averages and
@@ -39,7 +39,7 @@ settings and plan; `--updates` may extend RL. A resumed run gives the same updat
 that never stopped (on the CPU eagerly, to rounding; tests/test_train.py).
 `--start CKPT[:ema|live|uniform]` starts RL (a fresh RL stage: fresh optimiser, warm-up,
 teacher term and league) from a checkpoint's weights, a BC or an RL one: the named weights, or
-without a suffix LearnConfig.handoff's (the EMA by default).
+without a suffix the EMA.
 `--fork CKPT` is a resume of the checkpoint into a new run directory (`--out`, its
 snapshots copied in), with `--settings`' learn fields among FORK_FIELDS (the learning rate and
 its cool-down, the lopsided league's, the CUDA-graph switches) over the checkpoint's (any other
@@ -153,22 +153,19 @@ update boundary; torchrun sends SIGKILL TORCH_ELASTIC_SHUTDOWN_TIMEOUT seconds a
 (30 by default, `--shutdown-timeout` likewise), so set it above an update plus the checkpoint
 write (600 above), and the unit's TimeoutStopSec above that.
 
-`--recurrence rg_lru|gru` and `--recurrent-width N` set a fresh model's recurrent cell and
-recurrent branch width (ModelConfig; kept in the checkpoint, so `--resume` and `--start` take
-the checkpoint's). The trainer prints the model's parameter counts at the start.
+`--recurrence rg_lru|gru` sets a fresh model's recurrent cell (ModelConfig; kept in the checkpoint,
+so `--resume` and `--start` take the checkpoint's). The trainer prints the model's parameter counts
+at the start.
 
-`--privileged-critic` builds the policy with ModelConfig.privileged_critic: the value head also
-reads the true state of each seat's living enemies (bnb.model.privileged), collected and stored
-with the rollout; `--privileged-stop-gradient` with it sets ModelConfig.privileged_stop_gradient
-(the flags, or the same fields in `--settings`, the flags last). They apply to a fresh run and to
-one from `--start` (START_MODEL_FIELDS: a BC checkpoint without the encoder gets a fresh one; its
-other weights load as they are); `--resume` keeps its checkpoint's model, and `--exploit`
-without `--start` the target's. `--opponent-win-rate-critic` (ModelConfig.opponent_win_rate_critic,
-bnb.model.opponent) likewise: the value head also reads each seat's league win rate against
-its game's opponent (0.5 in self-play), collected and stored with the rollout.
+`--opponent-win-rate-critic` builds the policy with ModelConfig.opponent_win_rate_critic
+(bnb.model.opponent): the value head also reads each seat's league win rate against its game's
+opponent (0.5 in self-play), collected and stored with the rollout. The flag, or the same field in
+`--settings`, applies to a fresh run and to one from `--start` (START_MODEL_FIELDS: a BC checkpoint
+without the encoder gets a fresh one; its other weights load as they are); `--resume` keeps its
+checkpoint's model, and `--exploit` without `--start` the target's.
 
 ModelConfig.state_critic (no flag: `--settings` with {"model": {"state_critic": true}}, and
-`state_critic_width`, `state_critic_trunk_features`) gives the values from a separate FFN on
+`state_critic_width`) gives the values from a separate FFN on
 the true state in each ship's body frame (bnb.model.state_critic), sized for the run's
 team_size_maximum and field slots (run_sized); the same fields may change from `--start`, a
 checkpoint without the network (or with one shaped otherwise) getting a fresh one.
@@ -211,7 +208,7 @@ from bnb.learn import (
     update,
 )
 from bnb.learn import parallel as data_parallel
-from bnb.learn.config import LEARNING_RATE_DECAYS, check_size_mix
+from bnb.learn.config import check_size_mix
 from bnb.learn.diagnostics import game_metrics
 from bnb.learn.machine import MachineRecord, gpu_description
 from bnb.learn.packing import PackedGames, packed_layout, ships_per_environment
@@ -320,19 +317,8 @@ FORK_FIELDS = (
     "aggression_minimum",
     "aggression_maximum",
 )
-# LearnConfig fields a checkpoint may predate, with the value its run played under (the
-# lopsided league's games were dealt at their member's handicap itself, without a spread).
-CHECKPOINT_LEARN_ABSENT = {"lopsided_spread": 0.0}
-
-
-def checkpoint_learn_config(saved: dict) -> LearnConfig:
-    """The LearnConfig of a checkpoint's `learn_config`, CHECKPOINT_LEARN_ABSENT's value for a
-    field it lacks."""
-    return LearnConfig(**{**CHECKPOINT_LEARN_ABSENT, **saved})
-
-
-# The ModelConfig fields a run from --start may change from the checkpoint's: the privileged
-# critic's, the state critic's and the opponent-win-rate critic's (a checkpoint without the
+# The ModelConfig fields a run from --start may change from the checkpoint's: the
+# state critic's and the opponent-win-rate critic's (a checkpoint without the
 # module, or with it built otherwise, gets a fresh one: OPTIONAL_MODULES), the optional
 # heads' (bnb.model.policy.OPTIONAL_HEADS: one group of heads, fresh whenever its heads
 # change; the horizon heads need a checkpoint with a longer next-state horizon, and
@@ -340,14 +326,10 @@ def checkpoint_learn_config(saved: dict) -> LearnConfig:
 # inputs (set from LearnConfig.aggression_dial and aggression_mode: a dial checkpoint may start
 # a "levels" run, whose per-level encoder starts fresh and the dial's is dropped).
 START_MODEL_FIELDS = (
-    "privileged_critic",
-    "privileged_hidden",
-    "privileged_stop_gradient",
     "state_critic",
     "state_critic_width",
     "state_critic_team_size",
     "state_critic_fields",
-    "state_critic_trunk_features",
     "opponent_win_rate_critic",
     "enemy_action_head",
     "horizon_fate",
@@ -360,13 +342,11 @@ START_MODEL_FIELDS = (
 # module whose fields differ from the checkpoint's takes the new policy's fresh weights (or
 # none, when the new policy has no such module).
 OPTIONAL_MODULES = {
-    "privileged_encoder.": ("privileged_critic", "privileged_hidden"),
     "state_critic.": (
         "state_critic",
         "state_critic_width",
         "state_critic_team_size",
         "state_critic_fields",
-        "state_critic_trunk_features",
     ),
     "opponent_win_rate_encoder.": ("opponent_win_rate_critic",),
     "optional_heads.": ("enemy_action_head", "horizon_fate", "horizon_incoming", "horizon_shield"),
@@ -443,9 +423,6 @@ class Stage:
     teacher: TeacherTerm
     state: object
     carry: object
-    # The updates the learning rate's decay falls over: the plan at the stage's start, kept
-    # when a resume extends `updates`, so the rate never rises again (past it, the floor).
-    decay_updates: int
     # The cool-down's window (LearnConfig.learning_rate_cooldown): its first update and the
     # update after its last; a fresh stage's whole plan, or from a `--fork` that sets the
     # cool-down to the fork's planned total; kept by a resume (past it, the floor). None: none.
@@ -521,7 +498,6 @@ def save_run(
         adam_steps=stage.adam_steps,
         teacher=dataclasses.asdict(stage.teacher),
         planned=stage.updates,
-        decay_updates=stage.decay_updates,
         cooldown_updates=stage.cooldown_updates,
         optimiser=stage.optimiser.state_dict(),
         league=stage.league.state(),
@@ -590,7 +566,6 @@ def new_stage(
         TeacherTerm(off=target is not None),
         state,
         carry,
-        updates,
         (0, updates) if config.learning_rate_cooldown != "off" else None,
     )
 
@@ -621,15 +596,6 @@ def restored_stage(
         league.snapshot_directory = out / SNAPSHOTS
     league.load(checkpoint["league"], policy, averages, source)
     set_random_states(checkpoint["random"], generator, device, deals)
-    decay_updates = checkpoint.get("decay_updates", checkpoint["planned"])
-    if updates > decay_updates and config.learning_rate_decay != "constant":
-        print(
-            f"warning: {checkpoint['stage']} extended to {updates} updates; the "
-            f"{config.learning_rate_decay} learning-rate decay keeps its plan of "
-            f"{decay_updates} updates, so the extra updates run at the floor "
-            f"({config.learning_rate_floor} x the learning rate)",
-            flush=True,
-        )
     cooldown_updates = checkpoint.get("cooldown_updates")
     if cooldown_updates is not None:
         cooldown_updates = tuple(cooldown_updates)
@@ -653,7 +619,6 @@ def restored_stage(
         TeacherTerm(**checkpoint["teacher"]),
         checkpoint["game_state"],
         checkpoint["carry"],
-        decay_updates,
         cooldown_updates,
     )
 
@@ -772,7 +737,6 @@ def run_stage(
             stage.optimiser,
             store,
             step_index=stage.adam_steps,
-            total_steps=stage.decay_updates * config.epochs * config.minibatches,
             cooldown=None
             if stage.cooldown_updates is None
             else tuple(
@@ -1126,7 +1090,7 @@ def forked_run(arguments, parser, device, rank: int, processes: int):
     )
     source_game = resumed["plan"].get("settings", {}).get("game", {})
     own = {
-        "learn": checkpoint_learn_config(resumed["learn_config"]),
+        "learn": LearnConfig(**resumed["learn_config"]),
         "model": resumed["model_config"],
         "game": with_settings(game.GameConfig(training_spawn=True), source_game),
     }
@@ -1216,18 +1180,11 @@ def with_settings(config, changes: dict):
 
 
 def model_flags(arguments) -> dict:
-    """The ModelConfig fields the model flags set (--privileged-critic,
-    --privileged-stop-gradient, --opponent-win-rate-critic, --next-state-horizons,
-    --attention-scales-with-keys), applied after the model settings; none when not given."""
+    """The ModelConfig fields the model flags set (--opponent-win-rate-critic,
+    --next-state-horizons), applied after the model settings; none when not given."""
     flags = {}
     if arguments.next_state_horizons is not None:
         flags["next_state_horizons"] = tuple(arguments.next_state_horizons)
-    if arguments.attention_scales_with_keys:
-        flags["attention_scales_with_keys"] = True
-    if arguments.privileged_critic:
-        flags["privileged_critic"] = True
-    if arguments.privileged_stop_gradient:
-        flags["privileged_stop_gradient"] = True
     if arguments.opponent_win_rate_critic:
         flags["opponent_win_rate_critic"] = True
     return flags
@@ -1235,16 +1192,9 @@ def model_flags(arguments) -> dict:
 
 def fresh_model_config(arguments, game_config, config: LearnConfig, model_settings: dict):
     """A fresh model's ModelConfig: the arena's, the critic's levels the learner's
-    (LearnConfig.level_names), with --recurrence, --recurrent-width, the model settings and
-    then the model flags (model_flags)."""
-    architecture = {
-        name: value
-        for name, value in (
-            ("recurrence", arguments.recurrence),
-            ("recurrent_width", arguments.recurrent_width),
-        )
-        if value is not None
-    }
+    (LearnConfig.level_names), with --recurrence, the model settings and then the model
+    flags (model_flags)."""
+    architecture = {} if arguments.recurrence is None else {"recurrence": arguments.recurrence}
     fresh = with_settings(
         model.ModelConfig.for_arena(
             game_config.arena_radius,
@@ -1362,7 +1312,7 @@ def auto_layout(
 
 def start_source(text: str) -> tuple[Path, str | None]:
     """(checkpoint path, weights) of --start's `PATH[:ema|live|uniform]`; without a suffix the
-    weights are None (LearnConfig.handoff's)."""
+    weights are None (the EMA)."""
     path, separator, weights = text.rpartition(":")
     if separator and weights in exploit.WEIGHTS:
         return Path(path), weights
@@ -1454,10 +1404,7 @@ def main() -> None:
         "--start",
         default=None,
         metavar="CHECKPOINT.pt[:ema|live|uniform]",
-        help=(
-            "RL: start from this BC or RL checkpoint's weights (without a suffix "
-            "LearnConfig.handoff's)"
-        ),
+        help=("RL: start from this BC or RL checkpoint's weights (without a suffix the EMA)"),
     )
     parser.add_argument(
         "--out", type=Path, default=None, help="directory for the stages' checkpoints"
@@ -1541,23 +1488,12 @@ def main() -> None:
         help="default: LearnConfig.optimiser",
     )
     parser.add_argument(
-        "--learning-rate-decay",
-        choices=LEARNING_RATE_DECAYS,
-        default=None,
-        help="the learning rate after the warm-up (default: LearnConfig.learning_rate_decay)",
-    )
-    parser.add_argument(
         "--next-state-horizons",
         type=int,
         nargs="+",
         default=None,
         help="ticks ahead the next-state head predicts, e.g. 1 4 16 32 (a fresh model's; "
         "default: ModelConfig.next_state_horizons)",
-    )
-    parser.add_argument(
-        "--attention-scales-with-keys",
-        action="store_true",
-        help="ModelConfig.attention_scales_with_keys (a fresh model's; off by default)",
     )
     parser.add_argument(
         "--wandb",
@@ -1570,25 +1506,6 @@ def main() -> None:
         choices=RECURRENCES,
         default=None,
         help="a fresh model's recurrent cell (default: ModelConfig.recurrence)",
-    )
-    parser.add_argument(
-        "--recurrent-width",
-        type=int,
-        default=None,
-        help="a fresh model's recurrent branch width (default: ModelConfig.recurrent_width)",
-    )
-    parser.add_argument(
-        "--privileged-critic",
-        action="store_true",
-        help="the value head also reads the true enemy state (ModelConfig.privileged_critic)",
-    )
-    parser.add_argument(
-        "--privileged-stop-gradient",
-        action="store_true",
-        help=(
-            "with --privileged-critic: the value head reads the trunk detached "
-            "(ModelConfig.privileged_stop_gradient)"
-        ),
     )
     parser.add_argument(
         "--opponent-win-rate-critic",
@@ -1682,17 +1599,13 @@ def main() -> None:
             parser.error(f"{arguments.out} has checkpoints: continue it with --resume")
     if arguments.auto_size and arguments.resume is not None:
         parser.error("--auto-size is for a fresh run: a resumed run keeps its layout")
-    if arguments.privileged_critic and arguments.resume is not None:
-        parser.error("--privileged-critic: a resume keeps its checkpoint's model")
     if arguments.opponent_win_rate_critic and arguments.resume is not None:
         parser.error("--opponent-win-rate-critic: a resume keeps its checkpoint's model")
     fresh_only = [
         name
         for name, given in (
             ("--next-state-horizons", arguments.next_state_horizons is not None),
-            ("--attention-scales-with-keys", arguments.attention_scales_with_keys),
             ("--recurrence", arguments.recurrence is not None),
-            ("--recurrent-width", arguments.recurrent_width is not None),
         )
         if given
     ]
@@ -1758,7 +1671,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         # The run directory holds the checkpoints directory and the snapshots.
         run_directory = path.parent.parent
         snapshots = run_directory / SNAPSHOTS
-        config = checkpoint_learn_config(resumed["learn_config"])
+        config = LearnConfig(**resumed["learn_config"])
         plan = resumed_plan(resumed["plan"], run_directory)
         plan.setdefault("settings", {section: {} for section in SETTINGS_SECTIONS})
         if arguments.updates is not None:
@@ -1787,11 +1700,8 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
                 name
                 for name, value in (
                     ("--recurrence", arguments.recurrence),
-                    ("--recurrent-width", arguments.recurrent_width),
-                    ("--privileged-critic", arguments.privileged_critic or None),
                     ("--opponent-win-rate-critic", arguments.opponent_win_rate_critic or None),
                     ("--next-state-horizons", arguments.next_state_horizons),
-                    ("--attention-scales-with-keys", arguments.attention_scales_with_keys or None),
                     ("model settings", settings["model"] or None),
                 )
                 if value is not None
@@ -1853,8 +1763,6 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             config = exploit.exploit_config(config)
         if arguments.optimiser is not None:
             config = dataclasses.replace(config, optimiser=arguments.optimiser)
-        if arguments.learning_rate_decay is not None:
-            config = dataclasses.replace(config, learning_rate_decay=arguments.learning_rate_decay)
         envs = arguments.envs or (4 if arguments.smoke else config.environments)
         if envs % processes:
             parser.error(f"--envs {envs} does not split evenly over {processes} processes")
@@ -1965,15 +1873,11 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
         )
         policy = model.Policy(start_config).to(device)
         weights = fresh_optional_modules(
-            policy_weights(checkpoint, start_weights or config.handoff),
+            policy_weights(checkpoint, start_weights or "ema"),
             checkpoint["model_config"],
             policy,
         )
         policy.load_state_dict(weights)
-    if policy.config.privileged_stop_gradient and not policy.config.privileged_critic:
-        parser.error(
-            "privileged_stop_gradient (--privileged-stop-gradient) needs the privileged critic"
-        )
     config, speed_entry = applied_speed_profile(
         arguments, config, policy.config, game_config, plan, plan["envs"] // processes, device
     )
@@ -2009,8 +1913,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             score = exploit.Scoring(exploiting, out, device, plan["seed"], compiled, game_config)
     if main:
         print(
-            f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, state "
-            f"width {policy.config.state_width}, "
+            f"model: recurrence {policy.config.recurrence}, width {policy.config.width}, "
             f"parameters {model.parameter_counts(policy.config)}",
             flush=True,
         )
@@ -2084,7 +1987,7 @@ def train(arguments, parser, parallel: DataParallel | None, device) -> None:
             if averages is None:
                 break
             if name == "bc":
-                policy.load_state_dict(averages.weights(config.handoff, policy))
+                policy.load_state_dict(averages.weights("ema", policy))
     finally:
         stop.restore()
 

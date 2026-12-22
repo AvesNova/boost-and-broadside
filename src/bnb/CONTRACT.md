@@ -87,7 +87,7 @@ the pair), `boundary_damage (E, N)`, `shield_restored (E, N)`.
 | `ship` | `(E, N, SHIP_FEATURES)` | scaled scalars and flags (no position) |
 | `pos`, `heading` | `(E, N, 2)`, `(E, N)` | metres, arena centre at 0; radians |
 | `key_mask`, `own` | `(E, N)` bool | row may be attended (exists, alive); rows this view controls |
-| `globals` | `(E, GLOBAL_FEATURES)` | `GLOBAL_COLUMNS` (2026-11-28): the zone now and at its stage's end (centre x, y, radius over 1,000 m), seconds to the stage's end over 60 s, the own and enemy alive counts (enemies not seen dead) as fractions of their teams' sizes (`GameConfig.count_encoding` "fractions"; ln of the counts under "logs") and ln of their ratio |
+| `globals` | `(E, GLOBAL_FEATURES)` | `GLOBAL_COLUMNS` (2026-11-28): the zone now and at its stage's end (centre x, y, radius over 1,000 m), seconds to the stage's end over 60 s, the own and enemy alive counts (enemies not seen dead) as fractions of their teams' sizes and ln of their ratio |
 | `field`, `field_pos` | `(E, F, FIELD_FEATURES)`, `(E, F, 2)` | F may be 0; zero on a slot not in use |
 | `visible`, `since_seen` | `(E, N)` | seen this tick; symlog seconds since seen |
 | `pending` | `(E, N)` long | own living ships' joint pending action, else `NO_PENDING` |
@@ -135,7 +135,7 @@ chaser_act(state, team, chaser=None) -> Tensor   # the memoryless floor
 
 ```python
 ModelConfig(); Policy(config)
-Policy.initial_carry(envs, slots, device) -> Tensor        # (blocks, E, 1 + N, 4, state_width)
+Policy.initial_carry(envs, slots, device) -> Tensor        # (blocks, E, 1 + N, 4, width)
 Policy.step(obs, carry, position_offset=None, reset=None) -> (logits, value_logits, carry)
     # logits (E, N, 42), value_logits (E, N, value_levels, BINS)
 Policy.sequence(obs, carry, reset, position_offset=None) -> Sequence

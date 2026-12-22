@@ -394,8 +394,8 @@ def test_calls_split_by_ship_bucket():
 
 
 def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_path, monkeypatch):
-    """Review C7: a default network, a GRU network with one block and a narrower state, a
-    body-frame network, a privileged-critic, multi-horizon network, a network with no
+    """Review C7: a default network, a GRU network with one block, a
+    state-critic network, a multi-horizon network, a network with no
     temporal sublayer (an empty carry) and the two feed-forward baselines share one runner
     call; every pairing among them plays and is stored."""
     from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
@@ -403,9 +403,9 @@ def test_networks_of_different_architectures_play_each_other_in_one_call(tmp_pat
     torch.manual_seed(0)
     configs = [
         model.ModelConfig(),
-        model.ModelConfig(recurrence="gru", blocks=1, recurrent_width=64),
-        model.ModelConfig(body_frame=True),
-        model.ModelConfig(privileged_critic=True, next_state_horizons=(1, 4)),
+        model.ModelConfig(recurrence="gru", blocks=1),
+        model.ModelConfig(state_critic=True),
+        model.ModelConfig(next_state_horizons=(1, 4)),
         model.ModelConfig(temporal=False, blocks=1, spatial_per_block=6),
         model.ModelConfig(kind="ffn", width=256),
         model.ModelConfig(kind="simba", width=296),

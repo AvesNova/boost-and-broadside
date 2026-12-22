@@ -99,20 +99,6 @@ def test_the_game_token_reads_alive_fractions_and_their_log_ratio():
         assert 0.0 <= own <= 1.0 and 0.0 <= enemy <= 1.0
 
 
-def test_the_logs_count_encoding_reads_log_counts():
-    """The "logs" arm: ln of the alive counts on the game token, ln(1 + n) local counts."""
-    config = core.GameConfig(field_count=0, fog=False, count_encoding="logs")
-    names = GLOBAL_COLUMNS
-    state = placed(config, (3, 4), [100.0 * slot for slot in range(7)])
-    row = core.observe(config, state, 0).globals[0]
-    assert float(row[names.index("own_alive")]) == pytest.approx(math.log(3), abs=1e-6)
-    assert float(row[names.index("enemy_alive")]) == pytest.approx(math.log(4), abs=1e-6)
-    state = placed(config, (2, 2), [0.0, 500.0, 600.0, 1500.0])
-    counts = core.observe(config, state, 0).ship[0, 0, LOCAL]
-    log = math.log
-    assert torch.allclose(counts, torch.tensor([log(2), log(2), log(2), log(3)]), atol=1e-6)
-
-
 def test_each_ship_reads_its_local_counts():
     """Rule: each ship row holds its allies and its enemies within 697 m, then within
     2,000 m, itself left out, as fractions of the alive counts of the teams they count."""

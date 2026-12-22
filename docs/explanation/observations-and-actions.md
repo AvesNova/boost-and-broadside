@@ -111,10 +111,9 @@ With fog off every row is current and visible.
 The zone appears twice, as it is now and as it will be at the end of its one stage
 (`bnb.game.core.zone_stage_end`), with the time left until then.
 
-The two alive counts are fractions of each team's size under the default
-`GameConfig.count_encoding`, which keeps them in range at every team size. The enemy
-count is the enemies not seen dead. The last column is the log of the ratio of the two
-counts and is the same under both encodings.
+The two alive counts are fractions of each team's size, which keeps them in range at every
+team size. The enemy count is the enemies not seen dead. The last column is the log of the
+ratio of the two counts.
 
 ## Fields
 

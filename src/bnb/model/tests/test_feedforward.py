@@ -333,7 +333,7 @@ def test_the_league_s_batched_call_gives_each_network_s_own_outputs(kind):
     buffers = {name: torch.stack([w[1][name] for w in weights]) for name in weights[0][1]}
     obs = make_obs((2,), 8, fields=5)
     views = {name: getattr(obs, name) for name in OBS_FIELDS}
-    carry = torch.zeros(0, 2, 1, 9, 4, policies[0].config.state_width)
+    carry = torch.zeros(0, 2, 1, 9, 4, policies[0].config.width)
     offset = torch.zeros(2, 1, 2)
 
     def one(slot_parameters, slot_buffers, view, slot_carry, slot_offset):

@@ -102,9 +102,9 @@ UNIT_SPAN = _UnitSpan()
 
 
 def carry_shape(config) -> tuple[int, int]:
-    """(carry blocks, state_width): the parts of a network's recurrent carry that vary between
+    """(carry blocks, width): the parts of a network's recurrent carry that vary between
     architectures (bnb.model.Policy.initial_carry; no blocks without temporal sublayers)."""
-    return config.carry_blocks, config.state_width
+    return config.carry_blocks, config.width
 
 
 def play_key(config) -> str:

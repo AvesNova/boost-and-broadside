@@ -8,7 +8,7 @@ micro-batch, so every micro-batch has one shape. The initial carries are (V + 1,
 view axis first.
 
 Where. The large records (the observation's per-tick fields, actions, old
-log-probabilities, stored values, rewards, next-state targets, the privileged critic's
+log-probabilities, stored values, rewards, next-state targets, the state critic's
 record and the opponent-win-rate critic's input when the rollout has them) and the
 initial carries are in pinned host memory on a GPU. The masks and labels the update counts
 and indexes on the device (`RESIDENT`: own, observed, done, reset, next_valid, horizon_valid,
@@ -92,7 +92,7 @@ RESIDENT = (
     "deal_row",
 )
 # Floats kept in float32: positions and headings (the position code and the rotary angles
-# read them), the privileged critic's record (it holds positions), the opponent-win-rate
+# read them), the state critic's record (it holds positions), the opponent-win-rate
 # critic's input (the value must see the rate the rollout saw), each row's aggression dial (the
 # advantages' scales) and the PPO numbers.
 FLOAT32 = frozenset(
@@ -100,7 +100,7 @@ FLOAT32 = frozenset(
         "pos",
         "heading",
         "field_pos",
-        "privileged",
+        "critic_record",
         "opponent_win_rate",
         "aggression",
         "position_offset",

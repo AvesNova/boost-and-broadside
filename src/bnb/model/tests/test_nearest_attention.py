@@ -3,7 +3,6 @@ living allies and enemies."""
 
 import dataclasses
 import math
-import pickle
 
 import pytest
 import torch
@@ -45,14 +44,8 @@ def run_both(policy, obs, ticks, envs, slots):
     return out, steps
 
 
-def test_the_default_is_off_and_an_old_config_reads_it_as_off():
+def test_the_default_is_off_and_the_counts_are_checked():
     assert ModelConfig().ship_attention_nearest is None
-    config = ModelConfig()
-    state = dict(config.__dict__)
-    del state["ship_attention_nearest"]
-    restored = ModelConfig.__new__(ModelConfig)
-    restored.__setstate__(pickle.loads(pickle.dumps(state)))
-    assert restored.ship_attention_nearest is None
     assert ModelConfig(ship_attention_nearest=[3, 4]).ship_attention_nearest == (3, 4)
     with pytest.raises(ValueError):
         ModelConfig(ship_attention_nearest=(-1, 4))

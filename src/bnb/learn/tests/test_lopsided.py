@@ -365,19 +365,6 @@ def test_the_wide_deal_pool_has_fixed_shapes_and_redeals_near_the_top_rung():
     assert set(other[league_games].tolist()) <= {4, 5, 6}
 
 
-def test_a_checkpoint_without_the_spread_resumes_without_it():
-    """A checkpoint saved before the field resumes at train.CHECKPOINT_LEARN_ABSENT's spread
-    (none), not at today's default; one saved with the field keeps its own."""
-    absent = train.CHECKPOINT_LEARN_ABSENT["lopsided_spread"]
-    config = wide_config()
-    assert config.lopsided_spread == LearnConfig().lopsided_spread != absent
-    saved = dataclasses.asdict(lopsided_config())
-    del saved["lopsided_spread"]
-    assert train.checkpoint_learn_config(saved).lopsided_spread == absent
-    kept = train.checkpoint_learn_config(dataclasses.asdict(config)).lopsided_spread
-    assert kept == config.lopsided_spread
-
-
 def test_a_fork_may_add_rungs_on_top_of_its_checkpoints():
     _, _, policy, *_ = small(2)
     narrow = open_league(lopsided_config(), policy)
