@@ -14,7 +14,7 @@ import numpy as np
 from imgui_bundle import imgui
 
 from bnb.game import card, core
-from bnb.tool import hit_model
+from bnb.tool import hit_model, units
 
 from .interface import sliders
 from .interface.controls import tooltip
@@ -145,12 +145,12 @@ class HitTest:
         for entry in core.HIT_MODEL:
             if entry.name not in self.deflector:
                 continue
-            kind = "length" if entry.unit == "m" else None
+            kind = units.BY_UNIT[entry.unit]
             factor = panel.factor(kind)
             changed, value = sliders.number(
                 controls, f"ships/hits/{entry.name}", entry.label,
                 self.deflector[entry.name] * factor, entry.low * factor, entry.high * factor,
-                help=f"{entry.label}\n{DEFLECTOR_HELP}", unit=panel.unit(kind) or entry.unit,
+                help=f"{entry.label}\n{DEFLECTOR_HELP}", unit=panel.unit(kind),
             )  # fmt: skip
             if changed and math.isfinite(value):
                 self.deflector[entry.name] = min(max(value / factor, entry.low), entry.high)

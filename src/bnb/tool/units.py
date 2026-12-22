@@ -3,9 +3,9 @@ readouts; it gets `descriptors()` from /api/presets) both convert through this.
 
 Three systems: "game" (metric at the game's time scale), "real_metric" (real time: the game's
 speeds, rates and Ps divided by the time factor k, seconds times k) and "real_imperial" (real
-time, mph, ft, ft/min for Ps as the energy-manoeuvrability charts show it). Turn rates are deg/s
-and loads g in all three. The solve and the saved presets stay in game units; only the display
-converts. A value shows as game_value * scale * k**-time_power.
+time, mph, ft, ft/min for Ps as the energy-manoeuvrability charts show it). Turn rates are
+deg/s, angles deg and loads g in all three. The solve and the saved presets stay in game units;
+only the display converts. A value shows as game_value * scale * k**-time_power.
 """
 
 import math
@@ -18,6 +18,7 @@ NAMES = {
 }
 FEET, MILES_PER_HOUR, FEET_PER_MINUTE = 3.280839895, 2.236936292, 196.8503937
 HORSEPOWER = 745.7  # W
+BY_UNIT = {"m": "length", "rad": "angle"}  # the kind of a game value whose unit alone is known
 DEGREES = 180.0 / math.pi
 
 # kind: (time power, metric label, imperial label, metric scale, imperial scale); the game system
@@ -27,6 +28,7 @@ KINDS = {
     "speed": (1, "m/s", "mph", 1.0, MILES_PER_HOUR),
     "acceleration": (2, "m/s2", "ft/s2", 1.0, FEET),
     "angular_rate": (1, "deg/s", "deg/s", DEGREES, DEGREES),
+    "angle": (0, "deg", "deg", DEGREES, DEGREES),
     "frequency": (1, "1/s", "1/s", 1.0, 1.0),
     "time": (-1, "s", "s", 1.0, 1.0),
     "inverse_length": (0, "1/m", "1/ft", 1.0, 1.0 / FEET),

@@ -8,6 +8,11 @@ paused, x1/4 to x8), and left of them, when it is on, the frame-rate readout
 second).
 
 The middle shows the ships each team has left and the shrinking boundary.
+
+In a window too narrow for all of it the grid and contours buttons lose their setting's name
+(the tooltip has it), the frame rate goes, and then the middle its least needed words, down
+to the score and the clock. Narrower still, New map and Restart are on the Map / mode panel
+only.
 """
 
 import math
@@ -34,6 +39,8 @@ CONTOUR_LABELS = {
     "edge": "Edge",
     "fields+edge": "Fields + edge",
 }
+FULL_WIDTH = 1560.0  # pixels at scale 1: from here on the row holds every word
+MATCH_BUTTONS_WIDTH = 1200.0  # and from here on the buttons New map and Restart
 CONTOUR_HELP = (
     "Faint lines at equal distances from the map's shapes, inside and outside them: the "
     "fields, the map edge, or both"
@@ -83,6 +90,8 @@ def draw(interface: Interface, layout: Layout) -> None:
     _begin(rect, theme)
     row = imgui.get_frame_height()
     top = 0.5 * (rect.height - row)
+    grid, contours = GRID_LABELS[session.grid], CONTOUR_LABELS[session.contours]
+    named = rect.width >= FULL_WIDTH * scale
 
     # Left: the menu and the view selector.
     imgui.set_cursor_pos(imgui.ImVec2(8.0 * scale, top))
@@ -125,9 +134,9 @@ def draw(interface: Interface, layout: Layout) -> None:
     if button(
         controls,
         "grid",
-        f"Grid: {GRID_LABELS[session.grid]}###grid",  # one ID whatever the pattern
+        f"Grid: {grid}###grid" if named else "Grid###grid",  # one ID whatever the pattern
         "Faint dots fixed to the map, so movement shows where nothing else is near: "
-        "off, square, triangle or hex (click for the next)",
+        f"off, square, triangle or hex (click for the next). Now: {grid.lower()}",
         shortcut("cycle_grid"),
         active=session.grid != "off",
     ):
@@ -136,8 +145,8 @@ def draw(interface: Interface, layout: Layout) -> None:
     if button(
         controls,
         "contours",
-        f"Contours: {CONTOUR_LABELS[session.contours]}###contours",
-        CONTOUR_HELP + " (click for the next)",
+        f"Contours: {contours}###contours" if named else "Contours###contours",
+        f"{CONTOUR_HELP} (click for the next). Now: {contours.lower()}",
         shortcut("cycle_contours"),
         active=session.contours != "off",
     ):
@@ -164,7 +173,7 @@ def draw(interface: Interface, layout: Layout) -> None:
         active=session.ships_panel.open,
     ):
         session.toggle_tuning()
-    if not loop.replaying:
+    if not loop.replaying and rect.width >= MATCH_BUTTONS_WIDTH * scale:
         imgui.same_line(0.0, 14.0 * scale)
         if button(
             controls,
@@ -222,7 +231,7 @@ def draw(interface: Interface, layout: Layout) -> None:
         ):
             session.set_time_scale(value)
 
-    if session.show_fps:
+    if session.show_fps and named:
         right_start = _frame_rate(interface, rect, right_start)
     _objective(interface, rect, left_end, right_start)
     imgui.end()
@@ -253,7 +262,7 @@ def boundary_label(frame) -> str:
 
 def _objective(interface: Interface, rect, left: float, right: float) -> None:
     """The ships each team has left, the boundary and the clock, centred between the two
-    groups."""
+    groups; without room for all of it, the parts marked to go first are left out."""
     session = interface.session
     frame, theme, scale = session.frame, session.theme, session.scale
     draw = imgui.get_window_draw_list()
@@ -266,26 +275,32 @@ def _objective(interface: Interface, rect, left: float, right: float) -> None:
     big = small * 1.35
     alive = [int(frame.ships.alive[frame.ships.team == side].sum()) for side in range(2)]
     boundary = boundary_label(frame)
-    # Each part: the gap before it (pixels at scale 1), its text, colour, size and font.
+    # Each part: the gap before it (pixels at scale 1), its text, colour, size and font, and
+    # its place in the order the parts go in (0: it stays).
     parts = [
-        (0.0, f"{alive[0]}", team[0], big, bold),
-        (0.0, "  :  ", text, big, bold),
-        (0.0, f"{alive[1]}", team[1], big, bold),
-        (10.0, "ships left", muted, small, None),
-        (16.0, boundary, text, small, None),
-        (22.0, clock(frame.clock), text, big, bold),
-        (0.0, f"  / {clock(frame.episode_length)}", muted, small, None),
+        (0.0, f"{alive[0]}", team[0], big, bold, 0),
+        (0.0, "  :  ", text, big, bold, 0),
+        (0.0, f"{alive[1]}", team[1], big, bold, 0),
+        (10.0, "ships left", muted, small, None, 2),
+        (16.0, boundary, text, small, None, 3),
+        (22.0, clock(frame.clock), text, big, bold, 0),
+        (0.0, f"  / {clock(frame.episode_length)}", muted, small, None, 1),
     ]
     widths = []
-    for _, line, _, size, font in parts:
+    for _, line, _, size, font, _ in parts:
         imgui.push_font(font, size)
         widths.append(imgui.calc_text_size(line).x)
         imgui.pop_font()
-    total = sum(widths) + scale * sum(part[0] for part in parts)
+    room = right - left - 16.0 * scale
+    for goes in range(4):
+        shown = [(part, width) for part, width in zip(parts, widths) if not 0 < part[-1] <= goes]
+        total = sum(width + scale * part[0] for part, width in shown)
+        if total <= room:
+            break
     x = max(0.5 * (rect.x + rect.right - total), left + 16.0 * scale)
     if x + total > right - 16.0 * scale:
         x = 0.5 * (left + right - total)
-    for (gap, line, colour, size, font), width in zip(parts, widths, strict=True):
+    for (gap, line, colour, size, font, _), width in shown:
         x += gap * scale
         imgui.push_font(font, size)
         height = imgui.get_text_line_height()
