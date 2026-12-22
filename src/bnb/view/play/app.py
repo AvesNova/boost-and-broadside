@@ -515,11 +515,6 @@ class Session:
         self.notice, self.notice_until = text, self.clock + NOTICE_SECONDS
 
     @property
-    def view_name(self) -> str:
-        """The current view's name ("spectator", "team0" or "team1")."""
-        return VIEWS[self.view]
-
-    @property
     def view_team(self) -> int:
         """The view as the renderer takes it: SPECTATOR or a team."""
         return SPECTATOR if self.view == 0 else self.view - 1

@@ -437,19 +437,6 @@ class Store:
             ]
         return rows
 
-    def sizes_played(self, game_config) -> list[tuple[int, int]]:
-        """The seats' team sizes of every stored conditions of the game config under
-        GAME_VERSION."""
-        game_description = json.loads(json.dumps(dataclasses.asdict(game_config)))
-        sizes = []
-        for (description,) in self.connection.execute(
-            "SELECT description FROM conditions WHERE version = ?", (GAME_VERSION,)
-        ):
-            description = json.loads(description)
-            if description["game"] == game_description:
-                sizes.append(tuple(description["sizes"]))
-        return sorted(set(sizes))
-
     def total_games(self) -> int:
         return self.connection.execute("SELECT COUNT(*) FROM games").fetchone()[0]
 

@@ -1,6 +1,9 @@
 # src/bnb/view
 
-Watching matches: offscreen MP4 replays and the live window.
+Watching matches: the live window and offscreen videos. How it fits together is
+`docs/explanation/viewer.md`; how to use it, with every flag, `docs/guides/viewer.md` and
+`docs/guides/video.md`; what each module holds, its docstring. These notes keep the decisions,
+the edge cases and the numbers.
 
 ## One match description
 
@@ -21,75 +24,13 @@ panel and the Ships panel all read and write it, and `Session.new_match(settings
 solve belongs to the Ships panel's solver process) nor the web tool's server
 (`tests/test_imports.py` holds this in a fresh interpreter).
 
-| Module | What it is |
-|---|---|
-| `match.py` | `MatchSettings`, `map_game`, `map_card`, `checked_agent`, `checked_temperatures`, `side_name`, and `Match` (batch 1, CPU; each team the scripted yardstick or a network side; `pilot`, one ship flown; `moment` / `restore` / `change`, the match kept at a tick, played on from it, its agents, their temperatures, its ship card and its pilot changed; `warnings`, what differs from the game a network side was trained on; `close`, the game's own card back), `place` (the process's ship card for one match), `record`. |
-| `runs.py` | The local runs a network side is picked from: `local_runs` (the folders of `data/runs` beside the checkout, newest first, each with its latest checkpoint and that checkpoint's `net:` spec). Network sides, below. |
-| `trained.py` | What a network was trained on against the match: `recorded_game` (the game a checkpoint's plan records) and `differences` (each setting that differs, and a tuned card). Network sides, below. |
-| `maps.py` | `Map` (with its ship card), `DEFAULT` (the game's own), `Maps` (saved maps by name). |
-| `replays.py` | A match saved as its frames: `save`, `load`, `Replays` (the directory of saved replays). The format is in its docstring; Replays, below. |
-| `snapshot.py` | `snapshot(config, state, ...)`: one environment as numpy (ships with the sight egg's reaches and the action each chose on the tick, the bullet ring by owner then slot (real bullets drawn; ghosts and contacted ones not), the fields in use, the zone's current radius, the tick's deaths, kills and collisions, the result). The only place, with `index_map` and `match`, that reads the game's `State`. The window, the videos and the replays all read this one format. |
-| `predictions.py` | What each side knows and predicts, made where the game runs and put on every frame as numpy (`snapshot.Predictions`): a network side's full pass (`network_decision`), its joint action sampled at the side's temperature (`sampled_joint`), and its heads decoded with the model's own supports, each team's last sighting of the enemies it does not see, a scripted side's dead reckoning of them. Prediction overlays, below. |
-| `index_map.py` | The one field texture builder: ln n on a grid from `bnb.game.core.medium`, the whole grid at once, built where the game runs (`Match.index`). The live window's game process sends it with the deal and the renderer uploads it whole. |
-| `marks.py` | Sight egg outlines, tracking circles, death crosses, collision rings, drawn after the renderer. |
-| `video.py` | Offscreen MP4 + PNG stills: the window's `Session` on the recorded frames, stepped a tick at a time with a camera on the living ships (`camera_path`) and a video's interface (`play/interface/presentation.py`: the bar without its controls, the minimap, the kill feed, collision labels, the result card), and ffmpeg. |
-| `live.py` | The entry point of the live window: `play.app.Options`, `Session`, `play.window.Window`; `--offscreen DIR --frames N` renders the session's frames to PNG (a check without a display). |
-| `play/loop.py` | `Playback`: the frames kept and played back (pause, step, x1/4 to x8, scrubber, seek, kill markers), with no game process. `MatchLoop` is the live match on it: the game runs in a child process ahead of the screen. `fly(ship)`, `play(agents)`, `temper(temperatures)` and `retune(card)` branch the match at the tick on screen; a flown ship's ticks are asked for one input at a time. A match that cannot be dealt (an agent that does not load) fails with the game process's error. `ReplayLoop` is a saved match on it: its frames, whole from the start. |
-| `play/game_process.py` | The game process: `Game` (the match with its bounded history of moments; `branch(tick, settings, pilot)`: the description to play on as, its agents, their temperatures and its card) and `produce` (the messages both ways, in its docstring). |
-| `play/flight.py` | The pilot's inputs as an action (`INPUTS`, `action`), and the names an action is written with (`stick_name`, `POWER_NAMES`). |
-| `play/overlays.py` | The prediction overlays on the window's side: the table of them (`OVERLAYS`), the viewer's choices, and `Reading`, what they read from the frames with a tick on screen (which are offered, whose arrays, the bullet paths ahead, the ghosts). `render/predictions.py` turns the arrays into drawing tables, `interface/overlays.py` is the top bar's popup, and the selection card (`interface/inspector.py`) has the readouts. |
-| `play/app.py` | `Options` and `Session`: `start`, `new_match`, `restart`, `new_map` (the next seed), `take_control`, `release`, `set_side`, `set_temperature`, `retune`, `warn` (the notice for a network trained on another game), views, themes, camera, selection. |
-| `play/map_panel.py` | The Map / mode panel: New map, Restart match, Save map and the map form on the session's settings; an edit plays from the next match. |
-| `play/ships_panel.py` | The Ships panel: the design inputs' rows generated from the solver's "ready" message, the profile and the units, Reset, Restart match, the Live switch, Save design / Load design; `Solver`, the solver process (`bnb.tool.worker`) as the panel talks to it. The ships' tuning, below. |
-| `play/interface/` | The cards and the menu. `agents.py` is a team's agent control (scripted, or a `net:` spec typed or picked from the local runs' dropdown, and a network's temperature slider), shared by the New match page and the fleets card; `flying.py` the flying HUD; `shortcuts.py` the shortcuts and the flight keys. `map_form.py` is the form the New match page, the Maps page and the panel share: ships per team and a row per name of `MAP_SETTINGS`, each row's widget from the type of its value in `GameConfig()`, so a setting added to `MAP_SETTINGS` shows by itself; the map's ship card is carried, shown as one line ("Ships: tuned, N values differ") with Clear. `sliders.py` has the rows of numbers (label, slider, number box, unit) the Ships panel draws. `menus.py` (New match: its `Draft` is a `MatchSettings` being edited), `map_editor.py` (the Maps page: save, rename, delete, play). |
-| `play/render/`, `play/camera.py`, `play/themes.py`, ... | The renderer and its passes, as copied, reading numpy snapshots only. |
-
 The fog's sight test is the game's sight egg (bnb.game.core.sight_pairs: the front half the
 ellipse of semi-axes ahead along the nose and side across, the rear half behind along): the
 observers' fourth value is the heading and the three reaches a uniform `egg` (`render/fog.py`,
 `render/sight.frag.glsl`, `render/renderer.py`, `render/minimap.py`).
 
-Commands (from the repository root, `PYTHONPATH=src`, `uv run --no-sync`):
-
-    python -m bnb.view.video --ships-per-team 4 --seeds 0 --out DIR [--no-fields]
-        [--agent0 SPEC] [--agent1 SPEC] [--temperature0 T] [--temperature1 T]
-        [--name STEM] [--threads 4]
-        [--view spectator|0|1] [--tracking on|off] [--draw-vision] [--theme NAME]
-        [--stills 0.25 0.5 1.0]
-    python -m bnb.view.live [--map NAME] [--ships-per-team 4 | --ships-per-team 2 3]
-        [--seed 0] [--fields 0] [--agent0 SPEC] [--agent1 SPEC]
-        [--temperature0 T] [--temperature1 T] [--no-tracking]
-        [--draw-vision] [--view team0] [--theme NAME] [--threads 2] [--fly SHIP]
-        [--offscreen DIR --frames N]
-        [--replay FILE] [--replays DIR] [--record] [--runs DIR]
-    python -m bnb.view.video --replay FILE --out DIR [--name STEM] [the drawing flags]
-    python -m pytest src/bnb/view -q
-
-`--map` is a map's name (`default`, the game's own, or a saved one); the other match flags go
-over the map: `--ships-per-team` (one number for both teams, or two), `--fields N` (the map's
-`field_count`; 0 plays without fields), `--no-tracking` (no tracking circle). `--fly SHIP`
-starts the match with that ship flown (its index, team 0's ships first). `--replay FILE`
-opens a saved match instead of starting one (also with `--offscreen`), `--replays DIR` is
-where replays are kept (the user's data directory when not given) and `--record` saves every
-live match there by itself (Replays, below). The video's `--replay FILE` draws a saved match
-instead of simulating one. `--temperature0` / `--temperature1` are the temperatures the
-teams' networks sample at and `--runs DIR` is where the agent controls list the local runs
-from (Network sides, below).
-`--overlays NAME ...` turns prediction overlays on at the start (the names of
-`play.overlays.OVERLAYS`), `--overlay-side 0|1` picks whose arrays they draw and `--truth`
-draws the truth beside them.
-
-A self-play video of a checkpoint's averaged weights at 16v16 (`--name B16CR35C` writes
-`B16CR35C-16v16-seed0.mp4` and its stills):
-
-    CUDA_VISIBLE_DEVICES= PYTHONPATH=src uv run --no-sync python -m bnb.view.video \
-        --ships-per-team 16 --seeds 0 --agent0 net:RUN/rl.pt:ema --agent1 net:RUN/rl.pt:ema \
-        --name B16CR35C --out DIR
-
-Dependencies: the `view` extra (moderngl, imgui-bundle, glfw, pillow; also core dependencies
-today) and the ffmpeg command line tool. On a Wayland session the `glfw` package loads its
-Wayland library, which imgui-bundle cannot link against (`undefined symbol: glfwGetX11Window`):
-set `PYGLFW_LIBRARY_VARIANT=x11`.
+On a Wayland session the `glfw` package loads its Wayland library, which imgui-bundle cannot
+link against (`undefined symbol: glfwGetX11Window`): set `PYGLFW_LIBRARY_VARIANT=x11`.
 
 ## Network sides
 
@@ -160,34 +101,6 @@ sides (4:0 as team 0, 3:0 as team 1), as rated games say they should.
 
 The video prints a one-line summary per match (result and time, ships left, deaths by a ship
 or by the boundary, collisions, shots).
-
-## What works
-
-The video: the sky, hatched boundary, fields (topographic fill, contours, band edges), the
-distance contours (the theme's default), Komet silhouettes with shield and energy rings, trails
-and wingtip vortices, tracers, fog per team (the sight egg), the minimap, the three themes;
-sight eggs and tracking circles (`--draw-vision`), death and collision marks with the collision
-damage.
-
-The live window: views, theme switch and theme editor, true size, grid, contours, follow and
-zoom, the fleets card (each team's agent in its heading, changed there during a match, with a
-network's temperature slider and the mark of one trained on another game; teams of unequal
-size), the selection card (with the stick and the power the ship chose, in the
-game's level names), the kill feed, the minimap, pause, step, x1/4 to x8, the scrubber with
-kill markers and seek, flying a ship (below), and the three screens on the one match description: the menu's New match
-page (map, ships per team, field count, spawn rule, fog and tracking, lineup, seed, each
-team's agent: scripted or a `net:` spec, typed or picked from the local runs, with its
-sampling temperature), the menu's Maps page (every map setting;
-Save, Rename, Delete, Play) and the Map / mode panel (New map, Restart match, Save map, every
-map setting; a change plays from the next match). The Ships panel (F2, or the top bar's
-Ships): the ships' design inputs, solved to a card that plays from the next match or live
-(The ships' tuning, below). Network sides play in the live window as
-in the video (`--agent0`, `--agent1`, or the New match page). The prediction overlays (the
-top bar's Overlays button, or `--overlays`; their own section below).
-
-Replays: a match saved from the menu or recorded by itself (`--record`), listed, opened and
-deleted on the menu's Replays page, played back in the same window, and drawn as a video
-(Replays, below).
 
 ## The ships' tuning (the Ships panel)
 
@@ -396,7 +309,7 @@ sigma circles, the density cells (and the triangle pass that only drew them), th
 outcome meters.
 
 The critic's values need the checkpoint's value range, which `bnb.eval.evaluator.load_policy`
-does not return: `predictions.checkpoint_value_support` reads the checkpoint's `learn_config`
+does not return: `predictions.learned_value_support` reads the checkpoint's `learn_config`
 through `bnb.train.checkpoint_learn_config` (the trainer's own reading of a saved learn
 config) and builds `bnb.learn.returns.value_support` on the model's bins. That loads the
 checkpoint file a second time when a side is seated. When the learn config does not rebuild,

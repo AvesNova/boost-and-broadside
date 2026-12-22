@@ -167,7 +167,6 @@ def test_migration_gives_the_new_ids_to_the_current_hashes_rows_only(tmp_path):
         (new_conditions, network.id, scripted.id),
     ).fetchone()
     assert row == (2,)
-    assert store.sizes_played(GAME) == [(2, 2)]
     assert store.connection.execute(
         "SELECT COUNT(*) FROM games WHERE conditions = ?", (other_conditions,)
     ).fetchone() == (1,)

@@ -42,7 +42,6 @@ from torch import Tensor
 from bnb import contract
 from bnb.contract import State
 from bnb.game import core
-from bnb.learn import load_checkpoint
 from bnb.learn.returns import ValueSupport, value_support
 from bnb.model.agent import AgentStep, precision, sample_joint
 from bnb.model.policy import Sequence, motion_before
@@ -69,11 +68,6 @@ def learned_value_support(learn_config: dict, config) -> ValueSupport | None:
     if tuple(learned.level_names) != tuple(config.value_level_names):
         return None
     return value_support(learned, config.value_bins, "cpu")
-
-
-def checkpoint_value_support(checkpoint: str, config) -> ValueSupport | None:
-    """`learned_value_support` of a checkpoint file's learn config."""
-    return learned_value_support(load_checkpoint(checkpoint, "cpu")["learn_config"], config)
 
 
 def critic_inputs(config, state: State, team: int, field_slots: int) -> tuple[Tensor | None, bool]:

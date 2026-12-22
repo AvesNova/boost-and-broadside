@@ -10,7 +10,14 @@ import torch
 
 from bnb import contract, game, model, scripted
 from bnb.game import core
-from bnb.learn import LearnConfig, WeightAverages, save_checkpoint, value_centres, value_knees
+from bnb.learn import (
+    LearnConfig,
+    WeightAverages,
+    load_checkpoint,
+    save_checkpoint,
+    value_centres,
+    value_knees,
+)
 from bnb.model.agent import network, network_step, sample_joint
 from bnb.model.policy import motion_after, motion_before, next_state_change
 from bnb.model.privileged import privileged_record
@@ -348,7 +355,8 @@ def test_a_checkpoint_with_other_levels_than_its_model_shows_no_value(tmp_path):
     other = saved(tmp_path, LearnConfig(single_critic=True))
     config = model.ModelConfig()
     path = other.removeprefix("net:").removesuffix(":ema")
-    assert predictions.checkpoint_value_support(path, config) is None
+    learned = load_checkpoint(path, "cpu")["learn_config"]
+    assert predictions.learned_value_support(learned, config) is None
     match = Match(MatchSettings(SIZES, SEED, (other, SCRIPTED), {"field_count": 0}))
     assert match.sides[0].support is None
     assert match.step().predictions.team0.heads.value is None

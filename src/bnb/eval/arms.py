@@ -469,12 +469,9 @@ def recipe(run: Run, runs: list[Run], settings: dict[str, dict], depth: int = 0)
 
 @dataclass
 class Configuration:
-    """An arm configuration against its control at the two steps, with its seeds' pairs."""
+    """An arm configuration against its control, each at its step, with its seeds' pairs."""
 
-    arm_recipe: str
-    control_recipe: str
     arm_steps: int
-    control_steps: int
     pairs: list[Pair] = field(default_factory=list)
     gaps: dict[int, list[tuple[float, float]]] = field(default_factory=dict)
     averages: dict[int, Average | None] = field(default_factory=dict)
@@ -493,7 +490,7 @@ def group_pairs(pairs: list[Pair], runs: list[Run], settings: dict[str, dict]):
             pair.control.steps,
         )
         if key not in groups:
-            groups[key] = Configuration(*key)
+            groups[key] = Configuration(pair.arm.steps)
         groups[key].pairs.append(pair)
     configurations = list(groups.values())
     for configuration in configurations:

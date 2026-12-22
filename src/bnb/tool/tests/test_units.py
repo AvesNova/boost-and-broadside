@@ -14,9 +14,9 @@ from bnb.tool.app import app
 @pytest.mark.parametrize("time_scale", [1.0, 2.0, 3.0])
 def test_conversions_round_trip(system, time_scale):
     for kind in units.KINDS:
-        game = 123.456
-        shown = units.to_display(kind, game, system, time_scale)
-        assert units.from_display(kind, shown, system, time_scale) == pytest.approx(game, rel=1e-12)
+        shown = units.to_display(kind, 123.456, system, time_scale)
+        back = shown / units.factor(kind, system, time_scale)  # as the page converts
+        assert back == pytest.approx(123.456, rel=1e-12)
 
 
 def test_the_known_factors():

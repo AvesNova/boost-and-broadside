@@ -29,13 +29,8 @@ def slot_of(team: np.ndarray, index: int) -> int:
 
 def ship_name(team: np.ndarray, ship_type: np.ndarray, index: int) -> str:
     """A ship by its type and its slot counted from 1 ("Heavy 2"); its team shows by
-    colour, or by `ship_title`."""
+    colour."""
     return f"{type_name(int(ship_type[index]))} {slot_of(team, index) + 1}"
-
-
-def ship_title(team: np.ndarray, ship_type: np.ndarray, index: int) -> str:
-    """A ship with its team ("Team 1 Heavy 2")."""
-    return f"{TEAM_NAMES[int(team[index])]} {ship_name(team, ship_type, index)}"
 
 
 def clock(seconds: float) -> str:

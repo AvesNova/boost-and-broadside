@@ -266,24 +266,11 @@ and 80M and B14DR14D at 50M at the bound).
 share. On the 835k-game pool (2026-12-06) a cold fit takes about 5 s and a warm one about
 2.6 s, within 0.02 Elo of the cold optimum. The design matrix is built in one vectorised pass.
 
-## Files
+## Style counters
 
-- `runner.py`: `play(game_config, queue, scripted_table, policies, bf16=...)`. E environments
-  are slots; a slot whose game ends takes the next game of the `Queue` at once. At the cutoff
-  (the queue's end, or `seconds`) no game starts and every started game plays to its end (the
-  drain), so the results are a prefix of the queue with each game whole. Each game's seat A
-  and seat B is a scripted vector (`a`, `b`) or a network (`net_a`, `net_b`, an index into
-  `policies`, of any architectures: each reads and writes its own part of the carry and
-  scales its seats' unit position offsets by its own span; only networks of one config and
-  precision are stacked), so one queue holds many pairings. Deals are drawn once
-  per 32-tick segment (at most ceil(E / 8) games start in a segment); each seat draws its own
-  position offset per game, as in training. A network acts through
-  `bnb.model.agent.network_step` (the agent step training's live policy and the league
-  share) and the game steps through `bnb.game.tick` (shared with the rollout and the
-  sandbox). See "Routing".
-- `store.py`: the store (agents, conditions, games, a `counts` view, a `styles` view, Sobol
-  streams), `ScriptedAgent`, `NetworkAgent`; `versions.py` (the version numbers and their guard), `migrate.py`.
-- `style.py`: style counters, summed per slot and seat inside the compiled tick (no host read),
+What each module holds is its docstring. The style counters' definitions:
+
+- Style counters (`style.py`) are summed per slot and seat inside the compiled tick (no host read),
   zeroed at each deal, written to the game's record. Per game and seat (columns `a_...`, `b_...`
   of `games`): ship-minutes; share of time in a turning fight (the ship and its nearest living
   enemy both turning at least 0.25 sustained rates, `style.TURNING_FLOOR`) and the share of
@@ -308,19 +295,6 @@ share. On the 835k-game pool (2026-12-06) a cold fit takes about 5 s and a warm 
   made again. `python -m bnb.eval styles STORE [AGENT ...]` prints the
   view: per agent and conditions, means weighted by ship-minutes (two-circle by turning-fight
   time, hit range by hits). Games stored before the counters have NULL style.
-- `rating.py`: `standard_error`, `bradley_terry` (Newton, a 1000-Elo Gaussian prior
-  about the anchor). `evaluator.py`: `Evaluator` (`ensure` plays only the missing games with
-  sides balanced; `report`, `elo`, `sobol_candidates`).
-- `planner.py`: the shared planner (`SizePlanner`: roster, opponents, seeding, lots by
-  expected information, refit and stop at each refill; `ArmTest`, `Leaderboard`; `run_size`,
-  `play_call`; `store_name`). `rate.py`: the `rate` command, its report and the arm verdict.
-  See "Rating jobs: the planner and `rate`".
-- `leaderboard.py`: per-size Elo from the pool (`fit_size`, `SizeFit` with `rating` and `gap`),
-  the published tables (`publish`, `stamp`) and the `leaderboard` and `gap` commands. See "The
-  pool and per-size Elo".
-- `sd_elo.py`: the pool reader and the fit, both models. `sd_report.py`: the `sd-elo` command.
-- `rating.py` also: `bradley_terry_fit` (ratings and covariance in nats), `rank_one`,
-  `lot_gains` and `plan_contrasts` (the planner's choice of pairings).
 - Margins: every game stores `margin`, seat A's surviving-ship fraction minus seat B's at the
   end (NULL for games stored before it), for a margin model later; no rating uses it.
 - The random agent (`RandomAgent`, `random`; runner seat code `RANDOM`): a uniform joint action

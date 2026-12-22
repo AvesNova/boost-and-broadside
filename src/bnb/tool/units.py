@@ -81,10 +81,6 @@ def to_display(kind: str, value, system: str, time_scale: float):
     return value * factor(kind, system, time_scale)
 
 
-def from_display(kind: str, value, system: str, time_scale: float):
-    return value / factor(kind, system, time_scale)
-
-
 def describe(system: str, time_scale: float) -> str:
     """One line for a chart's note."""
     system = system_of(system)
