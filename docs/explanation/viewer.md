@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/view/match.py, src/bnb/view/snapshot.py, src/bnb/view/predictions.py, src/bnb/view/play/game_process.py, src/bnb/view/play/loop.py, src/bnb/view/play/overlays.py, src/bnb/view/play/ships_panel.py, src/bnb/view/replays.py, src/bnb/view/maps.py, src/bnb/view/video.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-22 18:16
 ---
 
 # The viewer
