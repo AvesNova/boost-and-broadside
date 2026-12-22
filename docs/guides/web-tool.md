@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/tool/__main__.py, src/bnb/tool/app.py, src/bnb/tool/index.html, src/bnb/tool/saved.py]
-reviewed: 2026-12-22 18:06
+reviewed: 2026-12-22 18:20
 ---
 
 # Tune a ship in the web tool
