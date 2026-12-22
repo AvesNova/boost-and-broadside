@@ -1,6 +1,6 @@
 ---
 covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
-reviewed: 2026-12-22 20:55
+reviewed: 2026-12-22 21:24
 ---
 
 # Run the tests and the CI checks locally
@@ -52,8 +52,8 @@ uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_
     src/bnb/tool/tests/test_worker.py -m slow -n 0 -q
 ```
 
-CI runs the first command when you start it by hand: on GitHub, Actions, CI, Run workflow,
-and pick the branch. A break that only these tests catch can therefore sit until the next
+CI runs the first command when you start it by hand, with
+`gh workflow run ci.yml --ref BRANCH`{.plain}. A break that only these tests catch can therefore sit until the next
 milestone.
 
 The second command, the web tool's server and the solver process, runs on every push, in a

@@ -3,9 +3,9 @@
 # lint:  ruff check and ruff format --check, at the versions in uv.lock.
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
 # slow:  pytest -m "slow and not gpu": training runs and full games. Not on a push: started by
-#        hand (Actions, CI, Run workflow, or `gh workflow run ci.yml --ref BRANCH`), before a
-#        review and before a merge into main. The tests that compile a network are marked gpu
-#        and run on a GPU machine, at the same times (docs/guides/tests.md).
+#        hand (`gh workflow run ci.yml --ref BRANCH`; the web page's button needs this file on
+#        main), before a review and before a merge into main. The tests that compile a network
+#        are marked gpu and run on a GPU machine, at the same times (docs/guides/tests.md).
 # tool:  the slow tests of the web tool's server and of the solver process, alone and in one
 #        process. A solve gives up after BNB_SOLVE_TIME_LIMIT seconds (4 by default, a
 #        laptop's pace) and several tests time one, so beside other work on a shared runner
