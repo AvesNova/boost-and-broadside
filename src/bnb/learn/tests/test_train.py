@@ -333,8 +333,7 @@ def test_a_checkpoint_write_that_fails_leaves_the_previous_file_whole(monkeypatc
     save = torch.save
 
     def dies_part_way(_, file):
-        with open(file, "wb") as handle:
-            handle.write(b"partial")
+        file.write(b"partial")
         raise OSError("no space left on device")
 
     monkeypatch.setattr(torch, "save", dies_part_way)
