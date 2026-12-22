@@ -158,10 +158,10 @@ def test_a_dealt_match_flies_its_card_and_leaves_the_games_own_behind():
 
 def test_a_recorded_tuned_match_plays_its_card_to_the_end_and_restores_the_games_own():
     own = card.CARD
-    frames, _ = record(short(card=tuned()))
+    frames = record(short(card=tuned()))
     assert card.CARD is own
     assert frames[-1].result >= 0
-    plain, _ = record(short())
+    plain = record(short())
     assert len(frames) > len(plain)  # the larger shield outlasts the boundary longer
     with pytest.raises(Exception):  # noqa: B017 (whatever the game raises at the deal)
         record(short(card={TYPE: {"max_lift_coefficient": -1.0}}))

@@ -174,8 +174,10 @@ class Session:
         height: int,
         library: themes.Library | None = None,
         maps: Maps | None = None,
+        loop: Playback | None = None,
     ) -> None:
-        """Start the options' match; fails saying why when it does not start."""
+        """Start the options' match, or show `loop`; fails saying why when the match does not
+        start."""
         self.options = options
         self.maps = Maps() if maps is None else maps  # the saved maps (`bnb.view.maps`)
         self.context = context
@@ -219,7 +221,9 @@ class Session:
         self.replays = replays.Replays(options.replays)  # the saved replays
         self.recorded = None  # the last frame of the loop on screen that --record has saved
         try:
-            if not self.begin():
+            if loop is not None:
+                self.show(loop)
+            elif not self.begin():
                 raise ValueError(self.notice)
         except BaseException:
             imgui.destroy_context(self.imgui_context)

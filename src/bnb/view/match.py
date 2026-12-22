@@ -683,11 +683,11 @@ class Match:
         self.pilot = pilot
 
 
-def record(settings: MatchSettings) -> tuple[list[Snapshot], IndexGrid]:
-    """A whole match's snapshots and its index texture. The process's ship card is the
+def record(settings: MatchSettings) -> list[Snapshot]:
+    """A whole match's snapshots. The process's ship card is the
     game's own again afterwards, also when the match fails."""
     match = Match(settings)
     try:
-        return list(match.snapshots()), match.index
+        return list(match.snapshots())
     finally:
         match.close()

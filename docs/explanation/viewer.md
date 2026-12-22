@@ -124,5 +124,6 @@ is a branch of the match at the tick on screen.
 ## The video
 
 `bnb.view.video` simulates the same match on the CPU, or reads a replay, and draws each
-tick offscreen with the live window's renderer in a standalone OpenGL context. It encodes
+tick offscreen as the live window does: the same session plays the frames back, with a
+camera that keeps the living ships in view and an interface without controls. It encodes
 one frame per tick with ffmpeg.

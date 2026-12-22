@@ -65,10 +65,7 @@ def tab(interface: Interface, card: str, rect: Rect) -> None:
     imgui.push_style_var(imgui.StyleVar_.window_padding, imgui.ImVec2(0.0, 0.0))
     window(f"###{card} tab", rect)
     imgui.pop_style_var()
-    arrow = "› " if card in LEFT_CARDS else "‹ "
-    label = arrow + TITLES[card] if card in LEFT_CARDS else TITLES[card] + " ‹"
-    if card not in LEFT_CARDS:
-        label = "‹ " + TITLES[card]
+    label = ("› " if card in LEFT_CARDS else "‹ ") + TITLES[card]
     if imgui.button(f"{label}###{card} open", imgui.ImVec2(rect.width, rect.height)):
         interface.toggle(card)
     interface.controls.record(f"{card}/open")

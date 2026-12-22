@@ -15,7 +15,7 @@ from imgui_bundle import imgui
 
 from .. import flight
 from ..selection import hit_test
-from . import fleets, flying, inspector, kill_feed, menus, minimap, scrubber, top_bar
+from . import fleets, flying, inspector, kill_feed, menus, minimap, presentation, scrubber, top_bar
 from .agents import LocalRuns
 from .controls import Controls
 from .layout import CARDS, Layout
@@ -46,6 +46,9 @@ class Interface:
         # A team's temperature while its slider is dragged there (None: the match's shows).
         self.dragged_temperatures: list[float | None] = [None, None]
         self.runs = LocalRuns(session.options.runs)  # the runs an agent control offers
+        # A video's title: its interface (`presentation`) draws in place of the window's.
+        self.title: str | None = None
+        self.show_result = False  # the video's result card shows
         self.styled = None  # the theme and scale the style was last set from
 
     # Cards ------------------------------------------------------------------------------------
@@ -103,6 +106,9 @@ class Interface:
         if self.styled != (session.theme, session.scale):
             self.restyle()
         self.controls.begin_frame()
+        if self.title is not None:
+            presentation.draw(self, self.title, self.show_result)
+            return
         layout = self.layout()
         top_bar.draw(self, layout)
         fleets.draw(self, layout)

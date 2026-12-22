@@ -24,7 +24,7 @@ from .text import clock
 
 if TYPE_CHECKING:
     from .interface import Interface
-    from .layout import Layout
+    from .layout import Layout, Rect
 
 VIEW_BUTTONS = ("Spectator", "Team 0", "Team 1")
 GRID_LABELS = {"off": "Off", "square": "Square", "triangle": "Triangle", "hex": "Hex"}
@@ -40,11 +40,8 @@ CONTOUR_HELP = (
 )
 
 
-def draw(interface: Interface, layout: Layout) -> None:
-    """The top bar, in the current ImGui frame."""
-    session, controls = interface.session, interface.controls
-    loop, theme, scale = session.loop, session.theme, session.scale
-    rect = layout.top_bar
+def _begin(rect: Rect, theme) -> None:
+    """Begin the bar's window (the caller ends it), with the line along its bottom."""
     imgui.push_style_var(imgui.StyleVar_.window_rounding, 0.0)
     imgui.push_style_var(imgui.StyleVar_.window_border_size, 0.0)
     window("###top bar", rect)
@@ -55,6 +52,35 @@ def draw(interface: Interface, layout: Layout) -> None:
         imgui.ImVec2(rect.right, rect.bottom - 1),
         u32(theme.panel_line),
     )
+
+
+def draw_title(interface: Interface, layout: Layout, title: str) -> None:
+    """A video's top bar: the view it shows, the objective and the clock, and the match's
+    title; no controls (`presentation`)."""
+    session = interface.session
+    theme, scale = session.theme, session.scale
+    rect = layout.top_bar
+    _begin(rect, theme)
+    line = imgui.get_text_line_height()
+    y = 0.5 * (rect.height - line)
+    imgui.set_cursor_pos(imgui.ImVec2(14.0 * scale, y))
+    view = session.view
+    colour = theme.text if view == 0 else theme.team[view - 1]
+    imgui.text_colored(imgui.ImVec4(*colour.floats()), VIEW_BUTTONS[view])
+    left = imgui.get_item_rect_max().x
+    right = rect.width - 14.0 * scale - imgui.calc_text_size(title).x
+    imgui.set_cursor_pos(imgui.ImVec2(right, y))
+    imgui.text_disabled(title)
+    _objective(interface, rect, left, right)
+    imgui.end()
+
+
+def draw(interface: Interface, layout: Layout) -> None:
+    """The top bar, in the current ImGui frame."""
+    session, controls = interface.session, interface.controls
+    loop, theme, scale = session.loop, session.theme, session.scale
+    rect = layout.top_bar
+    _begin(rect, theme)
     row = imgui.get_frame_height()
     top = 0.5 * (rect.height - row)
 

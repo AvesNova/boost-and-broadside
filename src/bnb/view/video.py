@@ -1,6 +1,6 @@
 """Replay videos of a match: simulate on the CPU (bnb.view.match), draw each tick offscreen
-with the window's renderer (bnb.view.play.render) in a standalone
-OpenGL context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One frame per tick
+as the live window does (bnb.view.play), in a standalone OpenGL
+context (EGL), and encode with ffmpeg (H.264, yuv420p, faststart). One frame per tick
 (30 Hz), the last held with the result.
 
     CUDA_VISIBLE_DEVICES="" PYTHONPATH=src uv run --no-sync python -m bnb.view.video \
@@ -30,38 +30,24 @@ import subprocess
 import time
 from pathlib import Path
 
-import moderngl
 import numpy as np
 import torch
-from imgui_bundle import imgui
 
-from . import marks as frame_marks
 from . import replays
-from .index_map import IndexGrid, build
-from .interface import Interface, Shown, start
 from .match import OWN_TEMPERATURE, SCRIPTED, MatchSettings, record, side_name
 from .play import themes
-from .play.camera import Camera
-from .play.render.arcs import arcs
-from .play.render.renderer import Renderer
-from .play.selection import shown_ships
-from .play.trails import Trails
-from .snapshot import SPECTATOR, Snapshot, sight_egg
+from .play.app import VIEWS, Options, Session, offscreen_context, read_pixels
+from .play.interface.kill_feed import FEED_SECONDS
+from .play.loop import ReplayLoop
+from .play.png import write_png
+from .snapshot import SPECTATOR, Snapshot
 
 FPS = 30
 HOLD_SECONDS = 3.0
 WIDTH, HEIGHT = 1920, 1080
-SCALE = 1.5  # the interface scale at 1080 lines (v2's screenshots: 1 at 720)
+SCALE = 1.5  # the interface scale at 1080 lines
 MARGIN = 450.0  # m around the living ships
 SMALLEST_HALF = 1100.0  # m: the camera's smallest half height
-
-
-def context() -> moderngl.Context:
-    """A standalone OpenGL 3.3 context: EGL (no display needed), else the default backend."""
-    try:
-        return moderngl.create_standalone_context(backend="egl")
-    except Exception:  # noqa: BLE001 (any EGL failure falls back)
-        return moderngl.create_standalone_context()
 
 
 def camera_path(frames: list[Snapshot], arena: float, aspect: float) -> np.ndarray:
@@ -106,103 +92,61 @@ def camera_path(frames: list[Snapshot], arena: float, aspect: float) -> np.ndarr
 
 
 class VideoRenderer:
-    """The renderer, the video's interface and the game's marks, offscreen at WIDTH x HEIGHT.
-    frames: the match's snapshots; grid: its index texture (bnb.view.index_map)."""
+    """A recorded match drawn offscreen at WIDTH x HEIGHT: a session of the window
+    (`play.app.Session`) that plays the frames back one tick at a time, with a video's
+    interface (`play.interface.presentation`) and a camera that keeps the living ships in
+    view (`camera_path`). settings: the match's description."""
 
     def __init__(
         self,
         frames: list[Snapshot],
-        grid: IndexGrid,
+        settings: MatchSettings,
         view: int,
         theme: str,
         title: str,
         draw_vision: bool,
     ) -> None:
-        self.frames, self.view, self.title, self.draw_vision = frames, view, title, draw_vision
-        self.context = context()
-        self.fonts = start(WIDTH, HEIGHT)
-        self.interface = Interface(self.fonts, SCALE)
-        self.renderer = Renderer(self.context, WIDTH, HEIGHT)
-        self.renderer.set_map(frames[0], grid)
-        self.renderer.fog.egg = self.renderer.minimap.fog.egg = sight_egg(frames[0])
-        self.colour = self.context.texture((WIDTH, HEIGHT), 4)
-        self.target = self.context.framebuffer(color_attachments=[self.colour])
-        self.theme = themes.load(theme)
-        self.camera = Camera(WIDTH, HEIGHT)
-        self.camera.fit(frames[0].arena_radius)
-        side = int(round(210 * SCALE))
-        self.minimap_camera = Camera(side, side)
-        self.minimap_camera.fit(frames[0].arena_radius)
+        self.frames = frames
+        self.context = offscreen_context()
+        self.target = self.context.framebuffer(
+            color_attachments=[self.context.texture((WIDTH, HEIGHT), 4)]
+        )
+        options = Options(
+            view=VIEWS[view + 1],
+            theme=theme,
+            draw_vision=draw_vision,
+            scale=SCALE,
+            width=WIDTH,
+            height=HEIGHT,
+        )
+        loop = ReplayLoop(frames, settings)
+        loop.paused = True  # `frame` steps it
+        self.session = Session(options, self.context, WIDTH, HEIGHT, loop=loop)
+        self.session.interface.title = title
         self.path = camera_path(frames, frames[0].arena_radius, WIDTH / HEIGHT)
-        self.trails = Trails(len(frames[0].ships.x), frames[0].stall_angle)
-        self.recorded = -1
 
     def frame(self, t: int, final: bool = False) -> bytes:
-        """The RGB bytes of tick t (top row first)."""
-        frame = self.frames[t]
-        if t < self.recorded:  # a still out of order: rebuild the trails
-            self.trails = Trails(len(frame.ships.x), frame.stall_angle)
-            self.recorded = -1
-        for k in range(max(self.recorded + 1, t - 60), t + 1):
-            earlier = self.frames[k]
-            self.trails.record(earlier, earlier.clock, np.zeros(len(frame.ships.x), bool))
-        self.recorded = t
+        """The RGB bytes of tick t (top row first). final: with the result card."""
+        session, loop = self.session, self.session.loop
+        if (
+            not loop.position <= t <= loop.position + 1
+        ):  # out of order: play the trails and the feed up to it
+            session.seek(max(t - round(FEED_SECONDS / loop.tick_length), 0))
+            session.update(0.0)
+        while loop.position < t:
+            loop.single_step()
+            session.update(0.0)
         centre_x, centre_y, half = self.path[t]
-        self.camera.follow(centre_x, centre_y)
-        self.camera.metres_per_pixel = 2.0 * half / HEIGHT
-        theme = self.theme
-        marks = frame_marks.marks_at(self.frames, t)
-        self.renderer.draw(
-            frame,
-            self.view,
-            self.camera,
-            theme,
-            self.trails,
-            frame.clock,
-            self.target,
-            grid=theme.grid_pattern,
-            contours=theme.contour_shapes,
-        )
-        frame_marks.draw(
-            self.renderer,
-            self.camera,
-            theme,
-            frame,
-            marks,
-            self.view,
-            self.draw_vision,
-            self.target,
-        )
-        shown = shown_ships(frame, self.view)
-        texture = self.renderer.draw_minimap(
-            frame, self.view, self.minimap_camera, theme, shown, arcs(0)
-        )
-        self.target.use()
-        self.context.viewport = (0, 0, WIDTH, HEIGHT)
-        io = imgui.get_io()
-        io.display_size = imgui.ImVec2(WIDTH, HEIGHT)
-        io.delta_time = 1.0 / FPS
-        imgui.new_frame()
-        self.interface.draw(
-            Shown(
-                frames=self.frames,
-                index=t,
-                view=self.view,
-                theme=theme,
-                camera=self.camera,
-                minimap_camera=self.minimap_camera,
-                minimap_texture=texture,
-                marks=marks,
-                title=self.title,
-                draw_vision=self.draw_vision,
-                show_result=final,
-            )
-        )
-        imgui.render()
-        self.target.use()
-        self.renderer.draw_imgui(imgui.get_draw_data())
-        pixels = np.frombuffer(self.target.read(components=3), np.uint8)
-        return pixels.reshape(HEIGHT, WIDTH, 3)[::-1].tobytes()
+        session.camera.follow(centre_x, centre_y)
+        session.camera.metres_per_pixel = 2.0 * half / HEIGHT
+        session.interface.show_result = final
+        session.draw(self.target)
+        return read_pixels(self.target).tobytes()
+
+    def close(self) -> None:
+        """Release the session and its OpenGL context."""
+        self.session.close()
+        self.context.release()
 
 
 def encode(video: VideoRenderer, path: Path) -> None:
@@ -243,12 +187,6 @@ def encode(video: VideoRenderer, path: Path) -> None:
     process.stdin.close()
     if process.wait() != 0:
         raise RuntimeError(f"ffmpeg failed for {path}")
-
-
-def save_png(rgb: bytes, path: Path) -> None:
-    from PIL import Image
-
-    Image.frombytes("RGB", (WIDTH, HEIGHT), rgb).save(path)
 
 
 def summary(frames: list[Snapshot]) -> str:
@@ -335,7 +273,7 @@ def main() -> None:
             game=game,
             temperatures=(arguments.temperature0, arguments.temperature1),
         )
-        frames, index = record(settings)
+        frames = record(settings)
         if arguments.name is not None:
             stem = f"{arguments.name}-{size}v{size}-seed{seed}"
         else:
@@ -346,7 +284,7 @@ def main() -> None:
             f"{arguments.name or side_name(agents[0]) + ' vs ' + side_name(agents[1])}"
             f" {size}v{size}, seed {seed}" + (", no fields" if arguments.no_fields else "")
         )
-        video = VideoRenderer(frames, index, view, arguments.theme, title, draw_vision)
+        video = VideoRenderer(frames, settings, view, arguments.theme, title, draw_vision)
         print(
             f"seed {seed}: {len(frames)} frames, simulated in "
             f"{time.perf_counter() - started:.0f} s",
@@ -363,9 +301,11 @@ def write(arguments: argparse.Namespace, video: VideoRenderer, stem: str, starte
     print("  " + summary(frames), flush=True)
     for fraction in arguments.stills:
         t = min(int(fraction * (len(frames) - 1)), len(frames) - 1)
-        save_png(video.frame(t, final=fraction >= 1.0), arguments.out / f"{stem}_t{t:04d}.png")
+        video.frame(t, final=fraction >= 1.0)
+        write_png(arguments.out / f"{stem}_t{t:04d}.png", read_pixels(video.target))
     path = arguments.out / f"{stem}.mp4"
     encode(video, path)
+    video.close()
     print(f"  wrote {path} in {time.perf_counter() - started:.0f} s", flush=True)
 
 
@@ -377,12 +317,11 @@ def replay_video(arguments: argparse.Namespace, view: int) -> None:
         frames, settings, _ = replays.load(arguments.replay)
     except replays.ReplayError as error:
         raise SystemExit(str(error)) from error
-    index = build(frames[0].fields, frames[0].arena_radius)
     first, second = settings.ships_per_team
     sides = " vs ".join(side_name(spec) for spec in settings.agents)
     stem = arguments.name or arguments.replay.stem
     title = f"{arguments.name or sides} {first}v{second}, seed {settings.seed}"
-    video = VideoRenderer(frames, index, view, arguments.theme, title, arguments.draw_vision)
+    video = VideoRenderer(frames, settings, view, arguments.theme, title, arguments.draw_vision)
     print(
         f"{arguments.replay.name}: {len(frames)} frames, read in "
         f"{time.perf_counter() - started:.0f} s",

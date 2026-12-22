@@ -65,7 +65,8 @@ class Layout:
     """The rectangles of one frame's interface. open: which cards are open (the others
     show their tab); flying: the flying HUD shows; selected:
     the selection card has something to show; fleets_width: the fleets card's width at
-    scale 1 (wider than FLEETS_WIDTH when long ship names need it)."""
+    scale 1 (wider than FLEETS_WIDTH when long ship names need it); scrubbed: the scrubber's
+    strip shows (a video has none)."""
 
     width: float
     height: float
@@ -74,6 +75,7 @@ class Layout:
     flying: bool = False
     selected: bool = True
     fleets_width: float = FLEETS_WIDTH
+    scrubbed: bool = True
 
     def _size(self, value: float) -> float:
         return value * self.scale
@@ -85,8 +87,8 @@ class Layout:
 
     @property
     def scrubber(self) -> Rect:
-        """The bottom strip."""
-        height = self._size(SCRUBBER)
+        """The bottom strip (no height without a scrubber)."""
+        height = self._size(SCRUBBER) if self.scrubbed else 0.0
         return Rect(0.0, self.height - height, self.width, height)
 
     @property

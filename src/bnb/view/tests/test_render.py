@@ -15,9 +15,11 @@ def test_renders_a_frame(tmp_path):
         pytest.skip(f"no EGL context: {error}")
     from bnb.view import video
 
-    match = Match(MatchSettings(ships_per_team=(1, 1), seed=0))
+    settings = MatchSettings(ships_per_team=(1, 1), seed=0)
+    match = Match(settings)
     frames = [frame for frame, _ in zip(match.snapshots(), range(20), strict=False)]
-    renderer = video.VideoRenderer(frames, match.index, -1, "mint-pink", "test", True)
+    renderer = video.VideoRenderer(frames, settings, -1, "mint-pink", "test", True)
     pixels = np.frombuffer(renderer.frame(len(frames) - 1), np.uint8)
+    renderer.close()
     assert pixels.size == video.WIDTH * video.HEIGHT * 3
     assert len(np.unique(pixels.reshape(-1, 3), axis=0)) > 50  # drawn, not one colour

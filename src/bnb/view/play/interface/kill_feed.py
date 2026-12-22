@@ -33,9 +33,9 @@ def lines(session) -> list[tuple[float, list[tuple[str, int]]]]:
                 ship_name(ships.team, ships.ship_type, event.other),
                 int(ships.team[event.other]),
             )
-            parts = [killer, ("  →  ", -1), victim]
+            parts = [killer, ("  ›  ", -1), victim]
         else:
-            parts = [("the boundary  →  ", -1), victim]
+            parts = [("the boundary  ›  ", -1), victim]
         found.append((opacity, parts))
     return found
 

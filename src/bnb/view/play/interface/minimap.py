@@ -39,9 +39,9 @@ def view_rect(map_rect: Rect, minimap: Camera, camera: Camera) -> Rect:
     return Rect(left, top, right - left, bottom - top)
 
 
-def draw(interface: Interface, layout: Layout) -> None:
-    """The minimap card, or its tab."""
-    session, controls = interface.session, interface.controls
+def draw(interface: Interface, layout: Layout, controls: bool = True) -> None:
+    """The minimap card, or its tab. controls: with the collapse control (a video has none)."""
+    session = interface.session
     if "minimap" not in interface.open:
         cards.tab(interface, "minimap", layout.minimap)
         return
@@ -62,7 +62,7 @@ def draw(interface: Interface, layout: Layout) -> None:
     imgui.set_cursor_screen_pos(imgui.ImVec2(square.x, square.y))
     imgui.set_next_item_allow_overlap()
     imgui.invisible_button("minimap", imgui.ImVec2(side, side))
-    controls.record("minimap/map")
+    interface.controls.record("minimap/map")
     if imgui.is_item_active():
         mouse = imgui.get_io().mouse_pos
         x, y = to_world(square, session.minimap_camera, mouse.x, mouse.y)
@@ -83,10 +83,12 @@ def draw(interface: Interface, layout: Layout) -> None:
         1.5 * session.scale,
     )
     draw_list.pop_clip_rect()
-    button = imgui.get_frame_height() * 0.8
-    imgui.set_cursor_screen_pos(imgui.ImVec2(square.right - button - 2.0, square.y + 2.0))
-    imgui.push_style_var(imgui.StyleVar_.frame_padding, imgui.ImVec2(0.0, 0.0))
-    if icon_button(controls, "minimap/collapse", collapse_icon(False), "Collapse the map card"):
-        interface.toggle("minimap")
-    imgui.pop_style_var()
+    if controls:
+        button = imgui.get_frame_height() * 0.8
+        imgui.set_cursor_screen_pos(imgui.ImVec2(square.right - button - 2.0, square.y + 2.0))
+        imgui.push_style_var(imgui.StyleVar_.frame_padding, imgui.ImVec2(0.0, 0.0))
+        icon, name = collapse_icon(False), "minimap/collapse"
+        if icon_button(interface.controls, name, icon, "Collapse the map card"):
+            interface.toggle("minimap")
+        imgui.pop_style_var()
     imgui.end()

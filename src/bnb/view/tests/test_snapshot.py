@@ -100,7 +100,7 @@ def test_index_grid_is_the_games_medium():
 
 @pytest.mark.slow
 def test_a_whole_match_records_its_deaths():
-    frames, _ = record(MatchSettings(ships_per_team=(1, 1), seed=0, game={"field_count": 0}))
+    frames = record(MatchSettings(ships_per_team=(1, 1), seed=0, game={"field_count": 0}))
     deaths = sum(int(frame.events.died.sum()) for frame in frames)
     left = int(frames[-1].ships.alive.sum())
     assert deaths == 2 - left
