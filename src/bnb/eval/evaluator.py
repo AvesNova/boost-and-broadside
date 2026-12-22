@@ -1,4 +1,4 @@
-"""Evaluation jobs on the store: play what is missing, allocate adaptively, report, rate.
+"""Evaluation jobs on the store: play what is missing, report, rate.
 
 A pairing is (agent A, agent B, (A's ships, B's ships)) under the evaluator's game config.
 A job reads what the store holds for its pairings and plays only the missing games, sides
@@ -23,7 +23,7 @@ import torch
 
 from bnb import model
 from bnb.eval import runner, style
-from bnb.eval.rating import allocate, bradley_terry, standard_error
+from bnb.eval.rating import bradley_terry, standard_error
 from bnb.eval.store import NetworkAgent, RandomAgent, ScriptedAgent, SobolStream, Store
 from bnb.learn import load_checkpoint, policy_weights
 from bnb.scripted import ScriptedConfig
@@ -233,51 +233,6 @@ class Evaluator:
                 margins[start:end],
             )
             start = end
-
-    def adaptive(
-        self,
-        pairings: list[tuple],
-        *,
-        target_error: float | None = None,
-        budget: int | None = None,
-        round_games: int | None = None,
-    ) -> list[dict]:
-        """Play rounds until every pairing's standard error (rating.standard_error) is at most
-        `target_error` or `budget` new games are spent (at least one of the two). Each round
-        (`round_games`, default 16 x envs) goes where the error is largest (rating.allocate),
-        stored games counted first. Returns `report(pairings)`."""
-        if target_error is None and budget is None:
-            raise ValueError("give a target standard error, a game budget or both")
-        round_games = round_games or 16 * self.envs
-        spent = 0
-        while True:
-            rows = self.report(pairings)
-            if target_error is not None and all(row["error"] <= target_error for row in rows):
-                return rows
-            if budget is not None and spent >= budget:
-                return rows
-            lot = round_games if budget is None else min(round_games, budget - spent)
-            # (wins plus half the draws, games): a pairing without games has no score rate.
-            stats = [(row["wins"] + 0.5 * row["draws"], row["games"]) for row in rows]
-            if target_error is not None:
-                # No pairing already within the target takes games.
-                open_rows = [index for index, row in enumerate(rows) if row["error"] > target_error]
-                added_open = allocate([stats[index] for index in open_rows], lot)
-                added = [0] * len(rows)
-                for index, extra in zip(open_rows, added_open, strict=True):
-                    added[index] = extra
-            else:
-                added = allocate(stats, lot)
-            if sum(added) == 0:
-                return rows
-            self.ensure(
-                [
-                    (a, b, sizes, row["games"] + extra)
-                    for (a, b, sizes), row, extra in zip(pairings, rows, added, strict=True)
-                    if extra > 0
-                ]
-            )
-            spent += sum(added)
 
     def report(self, pairings: list[tuple]) -> list[dict]:
         """Per pairing (agent A, agent B, sizes): games, wins, draws, losses (A's), A's score

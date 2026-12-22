@@ -6,14 +6,11 @@ import torch
 
 from bnb import game, model, scripted
 from bnb.contract import FIRES, POWERS, STICKS
-from bnb.eval import Evaluator, Queue, ScriptedAgent, Store, crossover, play, runner
-from bnb.eval.ladder import Ladder, write_table
+from bnb.eval import Evaluator, Queue, ScriptedAgent, Store, play, runner
 from bnb.eval.rating import (
     ELO_PER_NAT,
     bradley_terry,
     bradley_terry_fit,
-    break_even,
-    plan_pairings,
 )
 from bnb.eval.runner import RANDOM, SCRIPTED
 from bnb.eval.store import RandomAgent
@@ -125,58 +122,6 @@ def test_bradley_terry_fit_and_the_elo_errors_agree():
     assert math.isclose(errors[2], math.sqrt(float(covariance[2, 2])) * ELO_PER_NAT)
 
 
-def test_plan_prefers_near_rated_pairings_and_stops_at_the_target():
-    # Agent 0 the anchor; agents 1 and 2 near each other, agent 3 far below; agent 2's
-    # error large. A game between 1 and 2 (p near one half) informs more than one with 3.
-    rating = torch.tensor([0.0, 0.2, 0.3, -4.0], dtype=torch.float64)
-    covariance = torch.diag(torch.tensor([0.0, 0.01, 0.5, 0.01], dtype=torch.float64))
-    pairs = [(1, 2), (2, 3)]
-    added = plan_pairings(rating, covariance, pairs, 0.02, 64, lot=8)
-    assert added[0] > added[1]
-    assert plan_pairings(rating, covariance * 0.0, pairs, 0.02, 64) == [0, 0]
-
-
-def test_break_even_recovers_a_known_ratio():
-    # A beats B evenly at 1.5 B ships per A ship: score = sigmoid(-3 (x - ln 1.5)).
-    rows = []
-    for size_a, size_b in [(4, 3), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8)]:
-        x = math.log(size_b / size_a)
-        rows.append((size_a, size_b, 4000, 4000 / (1 + math.exp(3 * (x - math.log(1.5))))))
-    fit = break_even(rows)
-    assert math.isclose(fit["ratio"], 1.5, rel_tol=1e-4)
-    assert fit["low"] < 1.5 < fit["high"]
-
-
-def test_crossover_counts_a_draw_as_half_a_win():
-    # Every game drawn at parity and below: a score of one half beats the scripted size.
-    report = crossover(lambda wanted: [(g / 2 if s <= n else 0, g) for n, s, g in wanted], [4], 8)
-    assert report["sizes"][4]["beats_up_to"] == 4
-
-
-def test_ladder_plays_to_the_target_and_writes_its_table(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
-    other = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
-    ladder = Ladder(
-        evaluator, [RandomAgent(), other, ScriptedAgent.of()], 2, target_elo=400.0, lot=4
-    )
-    assert ladder.members[0] == ScriptedAgent.of()  # the anchor first, wherever it was given
-    rows = ladder.run(budget=400)
-    assert {row.agent for row in rows} == {ScriptedAgent.of(), other, RandomAgent()}
-    assert ladder.played > 0
-    assert store.total_games() == ladder.played
-    anchor = next(row for row in rows if row.agent == ScriptedAgent.of())
-    assert anchor.rating == 1000.0 and anchor.error == 0.0
-    # The stored games count from the start: a second ladder on the store plays none.
-    again = Ladder(evaluator, [other, RandomAgent()], 2, target_elo=400.0, lot=4)
-    assert again.stored == ladder.played
-    if all(row.error <= 400.0 for row in rows):
-        again.run(budget=400)
-        assert again.played == 0
-    write_table(tmp_path / "ladder.csv", 2, rows)
-    assert (tmp_path / "ladder.csv").read_text().count("\n") == 4
-
-
 def test_batched_calls_take_power_of_two_widths():
     """The batched call runs the whole stack on W rows, W a power of two (a few static
     graphs), however unequally the networks are played; every game is played whole."""
@@ -212,54 +157,3 @@ def test_batched_calls_take_power_of_two_widths():
         )  # fmt: skip
     assert (outcome.result >= 0).all()
     assert calls and all(count == 3 and width & (width - 1) == 0 for count, width in calls)
-
-
-def test_a_member_that_never_scores_is_unbounded_and_takes_no_more_games(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
-    other = ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=1.1))
-    ladder = Ladder(evaluator, [other, RandomAgent()], 2, settle_games=8)
-    anchor, second, lowest = 0, 1, 2
-    ladder.games[anchor, lowest] = 16  # the random agent lost all 16 games
-    ladder.games[anchor, second], ladder.score[anchor, second] = 40, 20
-    assert ladder.unbounded().tolist() == [False, False, True]
-    planned = ladder.plan(64, torch.zeros(3, 3, dtype=torch.float64))
-    assert planned and all(lowest not in (a, b) for a, b, _ in planned)
-    assert any(row.unbounded for row in ladder.table())
-
-
-def test_ladder_rates_networks_of_different_architectures(tmp_path):
-    """Review C7: a default network and a GRU network in one ladder: both play and are rated."""
-    from bnb.eval import NetworkAgent
-    from bnb.learn import LearnConfig, WeightAverages, save_checkpoint
-
-    torch.manual_seed(0)
-    nets = []
-    for index, config in enumerate([model.ModelConfig(), model.ModelConfig(recurrence="gru")]):
-        policy = model.Policy(config)
-        path = tmp_path / f"net{index}.pt"
-        save_checkpoint(path, policy, WeightAverages(policy, LearnConfig()), LearnConfig())
-        nets.append(NetworkAgent(str(path), "live"))
-    store = Store(tmp_path / "s.sqlite")
-    evaluator = Evaluator(store, GAME, device="cpu", envs=8, segment=8)
-    ladder = Ladder(evaluator, [ScriptedAgent.of(), *nets], 1, target_elo=400.0, lot=4)
-    rows = ladder.run(budget=48)
-    assert {row.agent for row in rows} == {ScriptedAgent.of(), *nets}
-    assert ladder.played > 0 and store.total_games() == ladder.played
-
-
-def test_evaluator_round_scores_a_draw_as_half_a_win():
-    """Review C11: the crossover's evaluator round scores wins plus half the draws, so an
-    all-drawn match at parity reaches one half and the walk counts it as beaten."""
-    from bnb.eval.matches import evaluator_round
-
-    class Drawing:
-        def ensure(self, requests):
-            return [{"wins": 0, "draws": games, "losses": 0, "games": games}
-                    for _, _, _, games in requests]  # fmt: skip
-
-    play_round = evaluator_round(Drawing(), object(), ScriptedAgent.of())
-    assert play_round([(4, 4, 8), (4, 5, 6)]) == [(4.0, 8), (3.0, 6)]
-    report = crossover(play_round, [4], 8, spread=1)
-    assert report["sizes"][4]["beats_up_to"] >= 4
-    assert all(match["score_rate"] == 0.5 for match in report["sizes"][4]["matches"].values())

@@ -1,8 +1,6 @@
-"""Win rates, their standard errors, the adaptive allocation of games, a Bradley-Terry (Elo)
-fit, the choice of pairings by expected information (for any objective of contrasts), and the
-break-even team ratio."""
+"""Win rates and their standard errors, a Bradley-Terry (Elo) fit, and the choice of pairings by
+expected information (for any objective of contrasts)."""
 
-import heapq
 import math
 
 import torch
@@ -18,29 +16,6 @@ def standard_error(score: float, games: int) -> float:
         return math.inf
     rate = (score + 0.5) / (games + 1.0)
     return math.sqrt(rate * (1.0 - rate) / games)
-
-
-def allocate(pairings: list[tuple[float, int]], games: int, step: int = 2) -> list[int]:
-    """New games per pairing, `games` in all, in lots of `step` (a lot keeps the two sides
-    level), each lot to the pairing whose standard error is the largest at that point.
-    `pairings` holds each pairing's (score, games) so far; as games are added a pairing's
-    error is projected with its current shrunk rate."""
-
-    def projected(index: int, total: int) -> float:
-        score, played = pairings[index]
-        if total == 0:
-            return math.inf
-        rate = (score + 0.5) / (played + 1.0)
-        return math.sqrt(rate * (1.0 - rate) / total)
-
-    added = [0] * len(pairings)
-    heap = [(-projected(index, played), index) for index, (_, played) in enumerate(pairings)]
-    heapq.heapify(heap)
-    for _ in range(games // step):
-        _, index = heapq.heappop(heap)
-        added[index] += step
-        heapq.heappush(heap, (-projected(index, pairings[index][1] + added[index]), index))
-    return added
 
 
 def bradley_terry_fit(
@@ -193,55 +168,3 @@ def plan_contrasts(
         added[best] += lot
         covariance = rank_one(covariance, a, b, lot * expected * (1.0 - expected))
     return added, covariance
-
-
-def plan_pairings(
-    rating: torch.Tensor,
-    covariance: torch.Tensor,
-    pairs: list[tuple[int, int]],
-    target_variance: float | torch.Tensor,
-    games: int,
-    lot: int = 8,
-) -> list[int]:
-    """plan_contrasts with one contrast per agent (its own rating): each lot to the pairing
-    that most reduces the agents' variances in excess of `target_variance` (one number or one
-    per agent; infinite: the agent's variance does not count)."""
-    contrasts = torch.eye(len(rating), dtype=torch.float64)
-    target = torch.as_tensor(target_variance, dtype=torch.float64).expand(len(rating))
-    return plan_contrasts(rating, covariance, pairs, contrasts, target, games, lot)[0]
-
-
-def break_even(rows: list[tuple[int, int, float, float]]) -> dict:
-    """A logistic fit of A's score against x = ln(B's ships / A's ships), from `rows` (A's
-    ships, B's ships, games, A's score): score = sigmoid(a + b x). Returns {"ratio": the
-    break-even ratio exp(-a / b) (B's ships per ship of A at a score of one half), "low",
-    "high": its 95% interval (the delta method on x), "slope": b, "games"}; ratio None when
-    the fit has no falling slope."""
-    x = torch.tensor([math.log(row[1] / row[0]) for row in rows], dtype=torch.float64)
-    games = torch.tensor([float(row[2]) for row in rows], dtype=torch.float64)
-    score = torch.tensor([float(row[3]) for row in rows], dtype=torch.float64)
-    design = torch.stack([torch.ones_like(x), x], -1)
-    weights = torch.zeros(2, dtype=torch.float64)
-    ridge = 1e-6 * torch.eye(2, dtype=torch.float64)
-    for _ in range(100):
-        expected = torch.sigmoid(design @ weights)
-        gradient = design.T @ (score - games * expected)
-        hessian = (design.T * (games * expected * (1.0 - expected))) @ design + ridge
-        step = torch.linalg.solve(hessian, gradient)
-        weights += step
-        if step.abs().max() < 1e-10:
-            break
-    covariance = torch.linalg.inv(hessian)
-    intercept, slope = weights.tolist()
-    result = {"slope": slope, "games": float(games.sum()), "ratio": None, "low": None, "high": None}
-    if slope >= 0.0:
-        return result
-    crossing = -intercept / slope
-    gradient = torch.tensor([-1.0 / slope, intercept / slope**2], dtype=torch.float64)
-    error = math.sqrt(max(0.0, float(gradient @ covariance @ gradient)))
-    result.update(
-        ratio=math.exp(crossing),
-        low=math.exp(crossing - 1.96 * error),
-        high=math.exp(crossing + 1.96 * error),
-    )
-    return result

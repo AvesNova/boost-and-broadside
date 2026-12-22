@@ -49,10 +49,12 @@ from bnb.eval import runner, style
 from bnb.eval.leaderboard import SizeFit, fit_size
 from bnb.eval.rating import ELO_PER_NAT, lot_gains, plan_contrasts, rank_one
 from bnb.eval.sd_elo import ANCHOR, ANCHOR_ELO, Pool, canonical
-from bnb.eval.sd_sample import SEEDING_RATIO
 from bnb.eval.store import PARAMETERS, NetworkAgent, RandomAgent, ScriptedAgent
 
 LOT = 8
+# Games of an agent the fit has not placed use only sizes with larger side : smaller side at most
+# this (even sizes always qualify), so they stay informative (size_allowed).
+SEEDING_RATIO = 1.15
 # The leaderboard's target: every member's standard error in Elo.
 TARGET_ELO = 50.0
 # The arm test's target per size: the standard error in Elo of the decision gap, about the

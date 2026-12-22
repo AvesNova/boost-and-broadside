@@ -14,9 +14,7 @@ from bnb.eval import (
     ScriptedAgent,
     SobolStream,
     Store,
-    allocate,
     bradley_terry,
-    crossover,
     play,
     runner,
     standard_error,
@@ -26,45 +24,6 @@ from bnb.eval.store import conditions_of
 from bnb.scripted.parameters import PARAMETERS, rows_of, vector
 
 GAME = game.GameConfig(clock_ticks=20)  # short games
-
-
-def stand_in(match):
-    """A crossover round from a per-match rule (network size, scripted size, games) -> wins."""
-    return lambda wanted: [(match(n, s, g), g) for n, s, g in wanted]
-
-
-def test_crossover_returns_the_known_break_even_of_a_stand_in():
-    # The network beats a scripted team of up to 1.5 times its own size, and no larger.
-    report = crossover(stand_in(lambda n, s, g: g if s <= 1.5 * n else 0), [8, 2, 4], 10)["sizes"]
-    assert [report[size]["beats_up_to"] for size in (2, 4, 8)] == [3, 6, 12]
-    assert [report[size]["crossover"] for size in (2, 4, 8)] == [4, 7, 13]
-    assert report[4]["ratio"] == 1.5
-    assert report[4]["matches"][7] == {"score": 0, "games": 10, "score_rate": 0.0}
-
-
-def test_crossover_walks_down_and_counts_exact_half_as_beaten():
-    report = crossover(stand_in(lambda n, s, g: g // 2 if s < n else g // 2 - 1), [4], 10)["sizes"]
-    assert report[4]["beats_up_to"] == 3 and report[4]["crossover"] == 4
-
-
-def test_crossover_plays_every_size_in_rounds_of_batched_matches():
-    # Every round is one call: a walk ending near parity needs one round, a far one more.
-    far = stand_in(lambda n, s, g: g if s <= 1.5 * n else 0)
-    report = crossover(far, [2, 4, 8], 10)
-    assert report["rounds"] == 2
-    near = crossover(stand_in(lambda n, s, g: g if s <= n else 0), [2, 4, 8], 10)
-    assert near["rounds"] == 1 and [near["sizes"][n]["beats_up_to"] for n in (2, 4, 8)] == [2, 4, 8]
-    # The start's neighbours are played and kept: `spread` (2) sizes either side of parity.
-    assert sorted(near["sizes"][4]["matches"]) == [2, 3, 4, 5, 6]
-    # Started from the previous evaluation's ratios: the same answer in one round.
-    ratios = {n: entry["ratio"] for n, entry in report["sizes"].items()}
-    again = crossover(far, [2, 4, 8], 10, start_ratio=ratios)
-    assert again["rounds"] == 1
-    assert [again["sizes"][n]["beats_up_to"] for n in (2, 4, 8)] == [
-        report["sizes"][n]["beats_up_to"] for n in (2, 4, 8)
-    ]
-    losing = crossover(stand_in(lambda n, s, g: 0), [4], 10, start_ratio={4: 0.0})
-    assert losing["rounds"] == 1 and losing["sizes"][4]["beats_up_to"] == 0
 
 
 def test_full_rows_at_the_defaults_decide_as_the_yardstick():
@@ -298,12 +257,8 @@ def test_sobol_resumes_and_keeps_its_first_points(tmp_path):
     assert SobolStream(store, "screen", 5).used == 16
 
 
-def test_allocation_goes_where_the_error_is_largest():
-    # A new pairing first, then the one with fewer games; lots of two.
-    added = allocate([(50.0, 100), (5.0, 10), (0.0, 0)], 10)
-    assert sum(added) == 10 and all(extra % 2 == 0 for extra in added)
-    assert added[2] >= added[1] >= added[0]
-    assert standard_error(0.0, 0) == math.inf and standard_error(10.0, 10) > 0
+def test_the_standard_error_is_finite_at_a_perfect_score():
+    assert standard_error(0.0, 0) == math.inf and 0 < standard_error(10.0, 10) < math.inf
 
 
 def test_bradley_terry_recovers_a_known_gap():
@@ -312,22 +267,6 @@ def test_bradley_terry_recovers_a_known_gap():
     assert ratings[0] == 1000.0 and errors[0] == 0.0
     assert abs((ratings[0] - ratings[1]) - 200.0) < 5.0
     assert ratings[2] < ratings[1] and math.isfinite(ratings[2])
-
-
-def test_adaptive_allocation_spreads_over_pairings_without_games(tmp_path, monkeypatch):
-    """Review B2: a pairing with no games has no score rate (NaN); its allocation must come
-    from its wins and draws, not the rate times the games. Five new pairings share a round
-    evenly."""
-    evaluator = Evaluator(Store(tmp_path / "s.sqlite"), GAME, device="cpu", envs=8)
-    agents = [
-        ScriptedAgent.of(scripted.ScriptedConfig().replace(preferred_speed=0.8 + 0.05 * index))
-        for index in range(6)
-    ]
-    pairings = [(agents[0], agent, (2, 2)) for agent in agents[1:]]
-    asked = []
-    monkeypatch.setattr(evaluator, "ensure", lambda requests: asked.extend(requests))
-    evaluator.adaptive(pairings, budget=100, round_games=100)
-    assert sorted(games for _, _, _, games in asked) == [20] * 5
 
 
 def test_the_runner_keeps_the_callers_random_state():

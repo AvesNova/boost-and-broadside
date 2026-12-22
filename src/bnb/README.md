@@ -11,8 +11,8 @@ results. Plain eager code that also compiles.
 | `scripted/` | The scripted opponent (yardstick, BC teacher, personas) and a weaker chaser | `scripted/NOTES.md` |
 | `model/` | The policy: gated rotary attention, a Griffin recurrent block per token, categorical heads | `model/NOTES.md` |
 | `learn/`, `train.py` | Rollout, the BC stage, PPO with a shrinking teacher term, the league, checkpoints | `learn/NOTES.md` |
-| `eval/` | The evaluation runner, the game store, Elo, the crossover | `eval/NOTES.md` |
-| `sandbox/`, `tool/` | The flight sandbox's world and the local web tool (tuning charts, fly the game) | `sandbox/NOTES.md`, `tool/NOTES.md` |
+| `eval/` | The evaluation runner, the game store, Elo, the arms' ratings | `eval/NOTES.md` |
+| `tool/` | The local web tool (tuning charts, a hit range) and the commands around training | `tool/NOTES.md` |
 
 Where things are written down:
 
@@ -44,7 +44,6 @@ Run from the repository root, each with `uv run --no-sync` in front and `PYTHONP
     python -m bnb.eval play STORE yardstick net:DIR/rl.pt:ema --games 512   # agents: src/bnb/eval/NOTES.md
     python -m bnb.eval report STORE yardstick net:DIR/rl.pt
     python -m bnb.eval elo STORE --sizes 4 4
-    python -m bnb.eval crossover STORE DIR/rl.pt --sizes 4 8 --games 64
 
     uv sync --extra tools                           # once: fastapi, uvicorn, websockets
     python -m bnb.tool [--port 8000]               # web tool at http://127.0.0.1:8000/

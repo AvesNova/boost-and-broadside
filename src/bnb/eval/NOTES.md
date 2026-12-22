@@ -1,21 +1,16 @@
 # src/bnb/eval
 
 Evaluation: play agents against each other in the default game, keep every game in one SQLite
-store, rate with Bradley-Terry Elo, and run v1's crossover (how many scripted ships a network
-beats). Decisions: `docs/rewrite/core-decisions.md` ("Evaluation runner and scripted search");
+store, and rate them with Bradley-Terry Elo, per team size (the arms) or scale-dependent. Decisions: `docs/rewrite/core-decisions.md` ("Evaluation runner and scripted search");
 judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/core-worklog.md`.
 
 ## Entry points
 
     python -m bnb.eval play STORE yardstick net:DIR/rl.pt:ema --games 512
     python -m bnb.eval play STORE yardstick --sobol screen --count 256 --games 64
-    python -m bnb.eval play STORE A B C --target-error 0.02 --budget 100000
     python -m bnb.eval report STORE yardstick net:DIR/rl.pt
     python -m bnb.eval elo STORE --sizes 4 4
-    python -m bnb.eval crossover STORE DIR/rl.pt --sizes 4 8 --games 64
-    python -m bnb.eval ladder STORE random yardstick net:DIR/rl.pt:live,ema \
-        net:DIR/checkpoints/rl_*.pt --sizes 1 4 16 64 --target-elo 30 --out DIR/ladder
-    python -m bnb.eval ratio STORE net:DIR/rl.pt yardstick
+    python -m bnb.eval sd-elo POOL_DIR [--pair A B --crossover-size 8] [--output FILE]
     python -m bnb.eval leaderboard POOL_DIR [--sizes 1 4 16 64] [--out DIR]
     python -m bnb.eval gap POOL_DIR net:DIR/rl.pt:live net:OTHER/rl.pt --size 64
     python -m bnb.eval rate POOL_DIR --arm net:A.pt:ema,live --control net:B.pt:ema,live
@@ -45,7 +40,7 @@ other. Game options
 (`--zone-shrink-speed`, `--arena-radius`, `--spawn`, `--fields`, `--no-fog`) change the conditions
 (`--fields N`: exactly N fields in every game; without it the training game's range of
 counts); evaluation always uses the standard spawn. In Python: `Evaluator(Store(path), GameConfig())`,
-then `ensure([(a, b, (4, 4), games)])`, `adaptive(pairings, target_error=0.02)`, `report`, `elo`.
+then `ensure([(a, b, (4, 4), games)])`, `report`, `elo`.
 
 ## The pool and per-size Elo
 
@@ -99,8 +94,7 @@ is the agents being rated, the anchor (the yardstick, always in) and each rated 
 informative pool opponents in turn, up to `--roster` networks (default 8; scripted and random
 agents need no load); the games are lots of 8 (sides alternating), each to the pairing whose
 expected Fisher information (lot x p (1 - p) at the fitted ratings) most reduces the objective,
-the covariance updated after each lot (rank one, `rating.plan_contrasts`, of which the
-ladder's `plan_pairings` is the one-contrast-per-member case) with the games scheduled but not
+the covariance updated after each lot (rank one, `rating.plan_contrasts`) with the games scheduled but not
 finished counted as expected information. Finished games go to the size's store after every
 segment and into the in-memory pool; when the waiting games run low (a quarter of the
 environments) the size is refitted from the whole pool (`leaderboard.fit_size`, the same fit
@@ -203,16 +197,13 @@ The queue's replacement for `rate.sh OUT "1 4 16 64" net:ARM:ema,live net:CONTRO
 
 ## Full-store SD-Elo
 
-Use the project's `tools` extra for SD-Elo. Run from the project root with
-`OPENBLAS_NUM_THREADS=1` to keep the small matrix operations on one BLAS thread.
+Scale-dependent Elo: one fit over the pool's games of every size, equal or not. It plays
+nothing (`rate` plays the games). `OPENBLAS_NUM_THREADS=1` keeps the small matrix operations on
+one thread.
 
 ```bash
-python -m bnb.eval sd-elo fit ../data/ratings --output /tmp/sd-elo-fit.json
-python -m bnb.eval sd-elo fit ../data/ratings --pair A B --sizes 10 22 \
-    --crossover-size 32 --surface --output /tmp/sd-elo-matchup.json
-python -m bnb.eval sd-elo collect ../data/ratings --batches 8
-python -m bnb.eval sd-elo collect ../data/ratings --strategy crossover --batches 8
-python -m bnb.eval sd-elo validate ../data/ratings
+python -m bnb.eval sd-elo ../data/ratings --output /tmp/sd-elo.json
+python -m bnb.eval sd-elo ../data/ratings --pair A B --sizes 10 22 --crossover-size 32 --surface
 ```
 
 `A` and `B` are policy IDs in the fit. The fit reads the pool (above): every game of learned
@@ -236,11 +227,9 @@ with a slope at its bound reports `slope_at_boundary` and is not used. A policy 
 estimate (a linear program finds the cells that one side swept and that some parameter direction
 pushes to certainty; the policies that direction moves are the ones whose parameters the other
 cells leave unidentified) is left out of the fit with its games and listed under `unratable` with
-its game count; the rest are refitted. The collector keeps steering crossover by the ratable
-policies and gives every fourth batch to the coverage sampler while a playable policy is unratable.
+its game count; the rest are refitted.
 
-Seeding: games involving a policy the fit has not pinned down (no games, unratable, or
-unidentified in a rank-deficient fit) are drawn only at sizes with larger : smaller side at most
+Seeding: the planner plays an agent the fit has not placed only at sizes with larger : smaller side at most
 `SEEDING_RATIO` = 1.15, until it is fitted. Even sizes always qualify; the first unequal size
 that does is 8v7, so totals below 15 seed at even sizes only. From the store on 2026-12-07
 (about 850k games), pairs within 50 Elo at 8v8 under a fit of the well-played policies plus
@@ -258,9 +247,7 @@ Why quadratic: on 834k games, a 5-fold held-out log loss by cell was 0.3374 per 
 earlier line in log size, 0.3179 for the quadratic, 0.3178 for the quadratic with a shared
 scale temperature and 0.3180 for a 7-knot spline with the temperature. The fitted equal-size
 gaps follow the raw head-to-heads far better: B4DR10D@100M against B4DR13D@600M at 1v1 is
-−66 Elo raw, −230 under the line and −95 under the quadratic. The collector steers by the
-latest fit (bucket information, crossover targets, follow-up probes and frozen forecasts), so
-batches collected after a switch to this model sample under it.
+−66 Elo raw, −230 under the line and −95 under the quadratic.
 
 The yardstick in the fit (pool of 2026-12-09, 1.03M eligible games, 71k of them the
 yardstick's): a 5-fold held-out log loss by cell (4 folds usable; the fifth is
@@ -275,57 +262,9 @@ Its games move network gaps at 64v64 by 34 Elo on average (at most 170). The ful
 already `slope_at_boundary` before the yardstick entered (low-end slopes of B15DR15D at 20M
 and 80M and B14DR14D at 50M at the bound).
 
-Collection writes to `store-sd-elo.sqlite`. The same store holds equal-size and unequal-size
-games. Use immutable checkpoint snapshots. The collector discovers accessible checkpoint
-paths from the pool and accepts additional checkpoints through repeated `--checkpoint PATH`
-arguments (the EMA weights; `PATH:live` or `PATH:uniform` names other weights, so the live and
-averaged weights of one checkpoint are two agents). It runs one total-ship bucket per batch. Seven of every eight completed batches cover
-the seven ship buckets. The eighth compares expected information gain per second from observed
-batch costs. Within each roster and bucket, the sampler draws games in small lots and updates
-the expected information for scheduled games. The default coverage share is 25%.
-`--coverage-share 0.5` gives underplayed regions half the sampling weight when validation
-shows the model's forecasts need more coverage. Game conditions use each side's actual size.
-
-`--strategy crossover` treats one doubling of the geometric mean fleet size as a band. It
-selects a center near 50% and attainable flanks near 25% and 75% for each policy pair in each
-band. The initial floors are 16 games at the center and eight at each flank. Existing repeats
-at an exact target cell count toward its floor. The least covered scale gets first choice of
-bucket and roster. An unused part of a crossover batch stays at nearby crossover targets.
-The batch log gives the planned coverage and the purposes of games actually completed.
-Every fourth crossover batch checks frozen pregame forecasts from the most recent 512 completed
-collection batches. It considers comparable forecasts close to 50%, with at least 16 games,
-a material signed error and agreement across at least two batches. The current forecast must
-still agree with the old forecast within ten percentage points. The scheduler probes the
-missing side of an observed bracket, or its midpoint if the bracket is wide. Each probe adds
-at most eight games per selection and at most 32 games per exact cell in this follow-up mode.
-A finite queue runs the probes and available coverage work in the same bucket. When the
-checks find no actionable error, the batch goes to the coverage floor.
-
-The worker commits outcomes and their per-batch IDs at segment boundaries, including during
-the drain. A restart keeps committed games, marks the old batch interrupted, and starts a new
-batch with a fresh seed. `--batches 0` collects continuously. SIGINT or SIGTERM tells collection
-to stop after the current batch. Collection and validation share a worker lock in the pool.
-Batch progress goes to stdout as JSON lines. The latest full-store fit goes to
-`POOL/sd-elo/latest-fit.json` after each collection batch.
-Each refit after a batch starts from the previous fit's parameters for the policies both
-fits share. On the 835k-game pool (2026-12-06) a cold fit takes about 5 s and a warm one about
+`Fit.solve(start=...)` starts from an earlier fit's parameters for the policies both fits
+share. On the 835k-game pool (2026-12-06) a cold fit takes about 5 s and a warm one about
 2.6 s, within 0.02 Elo of the cold optimum. The design matrix is built in one vectorised pass.
-
-Validation saves frozen predictions and the eventual comparison in `POOL/sd-elo`. Its new
-games also enter the master pool. The predictive interval check measures future empirical
-scores under the fitted model. Read it alongside the held-out comparison with per-size Elo
-and the signed residuals before using the SD-Elo intervals for decisions.
-
-The live handoff on 2026-12-06 drained all 392 games in batch 1055. A row-by-row check
-against a consistent SQLite backup verified that the handoff preserved every previously
-saved game and its metadata. The crossover worker appended 655 games in batches 1056–1059
-to the same store. All 655 entered the full-store refit, which reached 830,533 eligible games.
-
-In the 128-ship bucket, 290 of the first 399 crossover games had frozen pregame scores
-between 25% and 75%, compared with 1,254 of 4,048 in the preceding 24 batches in that bucket.
-The first forecast-error batch, 1059, saved eight probe games and 248 coverage games in
-the 32-ship bucket. These checks measure the sampling mix and confirm that both kinds of
-games reach the pool.
 
 ## Files
 
@@ -369,12 +308,9 @@ games reach the pool.
   made again. `python -m bnb.eval styles STORE [AGENT ...]` prints the
   view: per agent and conditions, means weighted by ship-minutes (two-circle by turning-fight
   time, hit range by hits). Games stored before the counters have NULL style.
-- `rating.py`: `standard_error`, `allocate`, `bradley_terry` (Newton, a 1000-Elo Gaussian prior
+- `rating.py`: `standard_error`, `bradley_terry` (Newton, a 1000-Elo Gaussian prior
   about the anchor). `evaluator.py`: `Evaluator` (`ensure` plays only the missing games with
-  sides balanced; `adaptive` rounds to a target error or a budget; `sobol_candidates`).
-- `matches.py`: v1's crossover walk (`walk`, `crossover`, `evaluator_round`), every network size
-  at once in rounds; a draw is half a win (the walk compares the score, wins plus half the
-  draws, with one half).
+  sides balanced; `report`, `elo`, `sobol_candidates`).
 - `planner.py`: the shared planner (`SizePlanner`: roster, opponents, seeding, lots by
   expected information, refit and stop at each refill; `ArmTest`, `Leaderboard`; `run_size`,
   `play_call`; `store_name`). `rate.py`: the `rate` command, its report and the arm verdict.
@@ -382,29 +318,13 @@ games reach the pool.
 - `leaderboard.py`: per-size Elo from the pool (`fit_size`, `SizeFit` with `rating` and `gap`),
   the published tables (`publish`, `stamp`) and the `leaderboard` and `gap` commands. See "The
   pool and per-size Elo".
-- `ladder.py`: `Ladder(evaluator, members, size)`, one Bradley-Terry ladder per team size (n
-  against n). The anchor (the yardstick) is 1000 Elo, 400 Elo per factor 10 in the odds, a
-  draw half a win; ratings of different sizes are not compared. `run` plays one size in one
-  runner call that grows as results come in (the runner's `refill`): after every segment the
-  finished games go to the store (and the in-memory counts), and when fewer than
-  `refill_below` scheduled games wait to start, the next E / 2 games are planned
-  (`rating.plan_pairings`): lot by lot (8 games, sides alternating) to the pairing whose
-  expected Fisher information (lot x p (1 - p) at the fitted ratings) most reduces the
-  members' variances above the target, the covariance updated after each lot (rank one) and
-  the scheduled-but-unfinished games counted as expected information. A game near p = 1/2
-  carries about 0.25 nats^-2, one at 0.99 about 0.01, so the plan links near-rated members to
-  each other rather than everything to the anchor. It stops scheduling when every standard
-  error is within `target_elo` or the budget is spent, then drains. Stored games of the
-  members under the same conditions count from the start. `write_table` writes the CSV
-  (size, agent, name, rating, error, games).
+- `sd_elo.py`: the pool reader and the fit, both models. `sd_report.py`: the `sd-elo` command.
 - `rating.py` also: `bradley_terry_fit` (ratings and covariance in nats), `rank_one`,
-  `plan_pairings`, `break_even` (a logistic fit of the score against ln(B's ships / A's
-  ships); the break-even ratio exp(-a / b) with a delta-method 95% interval; the `ratio`
-  command reads every stored size pairing of two agents).
+  `lot_gains` and `plan_contrasts` (the planner's choice of pairings).
 - Margins: every game stores `margin`, seat A's surviving-ship fraction minus seat B's at the
-  end (NULL for games stored before it), for a margin model later; the ladder does not use it.
+  end (NULL for games stored before it), for a margin model later; no rating uses it.
 - The random agent (`RandomAgent`, `random`; runner seat code `RANDOM`): a uniform joint action
-  per ship and tick, a low rung of the ladder.
+  per ship and tick, a weak opponent for unplaced agents.
 
 ## Identity and reuse
 
@@ -444,13 +364,11 @@ games reach the pool.
 ## Shared game counts
 
 Every command reads and writes the same rows: a game is (agent A, agent B, side, conditions),
-the conditions being the game config, the seats' sizes and `GAME_VERSION`. `play` and
-`adaptive` (through `ensure`) write; `report` and `crossover` (through `ensure`, which plays
-only what is missing) read the `counts` view; `elo` reads every pairing under the conditions;
-`styles` reads each agent's games from both seats. So a crossover match (network on 8 against
-the yardstick on 6) is the `elo --sizes 8 6` pairing and the `report yardstick net:... --sizes
-6 8` pairing turned round, and its games' styles are the agent's `styles --sizes 8 6`. A Sobol
-screen against the yardstick and a ladder share their yardstick games likewise. A network's id
+the conditions being the game config, the seats' sizes and `GAME_VERSION`. `play`
+(through `Evaluator.ensure`, which plays only what is missing) and `rate` write; `report` reads
+the `counts` view; `elo` reads every pairing under the conditions; `styles` reads each agent's
+games from both seats. A Sobol
+screen against the yardstick and a rating share their yardstick games. A network's id
 covers its inference code (src/bnb/model, src/bnb/eval/runner.py): a runner edit starts new network
 ids, so network games from before it are not reused (scripted games are).
 
@@ -541,31 +459,14 @@ after the 6,144 call in the same process). Per size, network cost grows about as
 opponents and the anchor in the roster; seeding; the arm verdict; the store rule; a CPU run
 into the size's store; the dry run writes nothing), the pool reader (versions, scripted agents), the per-size fit (anchor, a
 known gap, draws, unratable members), the leaderboard stamp and the gap command; the rolling queue, the drain, store reuse and identity, Bradley-Terry and
-allocation, the crossover walk; many networks and scripted agents in one queue, each seat
+the SD-Elo fit and report; many networks and scripted agents in one queue, each seat
 getting its own network's step (the routing), one call per job and ship bucket, unequal
 sizes read in both orientations (counts, Elo, styles).
 
-## Ladder cost
-
-Games: a simulated ladder of 34 members (the anchor, the random agent, two scripted variants,
-30 networks from 700 to 1,600 Elo) needs about 11,000 to 12,500 games to bring every member
-to a standard error of 30 Elo with the information plan (lots planned E / 2 at a time,
-E 512 to 2,048), against about 557,000 for a round robin and more than 1,000,000 without
-reaching it for anchor-only games (the random agent is 1,200 Elo below the anchor and needs
-near-rated opponents). `data/ladder40/simulate.py`. The random agent never scores, so its
-rating is only a bound: after 64 games it is flagged `unbounded` and left out of the target
-and the plan.
-
-Speed: see `data/ladder40/progress.md` (laptop RTX 4070, shared machine; games/s at a mean
-length of 1,800 ticks, 8 networks and the yardstick in a round robin).
-
 ## Open
 
-- The upward crossover walk with a real network (needs a trained checkpoint; the downward walk
-  ran with an untrained network on 2026-11-25, docs/rewrite/sections/eval-scale/crossover/).
 - The speed numbers above predate the ghost-only bullets, the deflector, collisions at first
   touch and the look-ahead scripted agent.
-- The batched crossover's GPU gain over v1's walk is not shown.
 - A call pads to its largest game, at most twice a game's ships within a bucket; a finer
   split (more calls, more drains) is not measured.
 - Network against network games run the scripted agent on every ship when the queue also has
@@ -575,8 +476,6 @@ length of 1,800 ticks, 8 networks and the yardstick in a round robin).
   than the others pads every member to the busiest one's rows. Grouping networks by width
   recompiled per group size under dynamic shapes; a fixed set of group sizes is not tried.
 - The margin is stored but no margin model uses it.
-- `ratio` fits what the store holds; it does not schedule the sizes it needs (the crossover
-  does).
 
 ## The arms results page
 

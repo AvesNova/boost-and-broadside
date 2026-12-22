@@ -1,19 +1,22 @@
 import dataclasses
+import json
+import math
 from itertools import combinations, product
 
 import numpy as np
 import pytest
 from scipy.special import expit
 
+from bnb.eval import sd_report
 from bnb.eval.rating import ELO_PER_NAT
 from bnb.eval.sd_elo import (
     MIN_SLOPE,
     REFERENCE_SIZE,
+    Z95,
     Design,
     Fit,
     Pool,
     size_basis,
-    size_features,
     slope_basis,
 )
 from bnb.eval.store import Store
@@ -254,188 +257,85 @@ def test_runner_cutoff_streams_completions_during_drain():
     assert (outcome.result[cutoff_started:] < 0).all()
 
 
-def test_archive_flush_is_atomic_repeatable_and_resumable(tmp_path):
-    import sqlite3
+def known_fit(beta, covariance):
+    design = Design("ab", "a")
+    counts = {("a", "b", n, n): (1, 1, 0) for n in (1, 64)}
+    return Fit(design, counts, design.width, "identified", np.array(beta), covariance)
 
-    import torch
 
-    from bnb.eval import runner, style
-    from bnb.eval.sd_batch import Archive, Game
-
-    archive = Archive(Store(tmp_path / "store-sd-elo.sqlite"))
-    condition = archive.store.add_conditions(GameConfig(), (2, 3))
-    batch, seed = archive.start("collect", 8, ["a", "b"], 2, 32, 1234)
-    games = [Game(("a", "b", 2, 3), 0, "crossover_coverage"), Game(("a", "b", 2, 3), 1)]
-    records = runner.Records(
-        torch.tensor([0, 1]),
-        torch.tensor([0, 1]),
-        torch.tensor([12, 17]),
-        torch.zeros(2, 2, len(style.SUMS)),
-        torch.tensor([0.5, -0.5]),
+def test_crossover_root_solves_the_quadratic_and_continues_past_the_range():
+    # b's intercept, the slopes at one ship (a, b), then the slopes at 64 ships (a, b).
+    fit = known_fit([-1.0, 2.0, 1.0, 2.0, 2.0], np.eye(5) * 1e-4)
+    cross = fit.crossover("a", "b", 32)
+    t = math.log2(cross["equivalent_ships"] / REFERENCE_SIZE)
+    # a is linear with slope 2; b's slope is 1 at one ship and 2 at 64 ships.
+    b_at_32 = -1.0 + 1.5 * 2 + (1 / 12) * 4
+    assert cross["stronger"] == "a"
+    assert 2 * t == pytest.approx(b_at_32)
+    assert fit.prediction("a", "b", cross["equivalent_ships"], 32)["expected_score"] == (
+        pytest.approx(0.5)
     )
-    args = (batch, games, records, {(2, 3): condition}, {games[0].cell: 0.4}, 1 / 60)
-    archive.db.execute(
-        """CREATE TRIGGER injected_error BEFORE INSERT ON games WHEN new.side = 1
-           BEGIN SELECT RAISE(ABORT, 'simulated interrupted flush'); END"""
-    )
-    with pytest.raises(sqlite3.IntegrityError):
-        archive.save(*args)
-    assert archive.store.total_games() == 0
-    assert archive.db.execute("SELECT count(*) FROM sd_games").fetchone() == (0,)
-    archive.db.execute("DROP TRIGGER injected_error")
-    assert archive.save(*args) == 2
-    assert archive.save(*args) == 0
-    assert archive.store.total_games() == 2
-    assert archive.db.execute("SELECT purpose FROM sd_games ORDER BY game_index").fetchall() == [
-        ("crossover_coverage",),
-        (None,),
-    ]
-    archive.db.close()
-
-    resumed = Archive(Store(tmp_path / "store-sd-elo.sqlite"))
-    assert resumed.interrupt_incomplete() == 1
-    assert resumed.interrupt_incomplete() == 0
-    next_batch, next_seed = resumed.start("collect", 8, ["a", "b"], 2, 32, 1234)
-    assert next_batch > batch and next_seed != seed
-    assert resumed.store.total_games() == 2
-    assert not resumed.history()
-    resumed.db.close()
+    # Matching a at 2 ships needs b below one ship, on the continued end slope.
+    beyond = known_fit([6.0, 2.0, 1.0, 2.0, 2.0], np.eye(5) * 1e-4).crossover("a", "b", 2)
+    assert beyond["stronger"] == "b" and beyond["weaker"] == "a"
+    t = math.log2(beyond["equivalent_ships"] / REFERENCE_SIZE)
+    a_at_2 = 2 * -2.0
+    b_at_one_ship = 6.0 + 1.5 * -3 + (1 / 12) * 9
+    assert t < -3
+    assert b_at_one_ship + 1.0 * (t + 3) == pytest.approx(a_at_2)
+    assert not beyond["feasible"]
+    json.dumps(beyond, allow_nan=False)
 
 
-def test_sampler_floor_rotation_full_band_and_pending_covariance():
-    from bnb.eval.sd_batch import DEFAULT_BUCKETS
-    from bnb.eval.sd_sample import SEEDING_RATIO, Sampler, fisher_gain, update
+def test_crossover_band_matches_a_dense_scan_and_flags_an_unbounded_side():
+    rng = np.random.default_rng(3)
+    root = rng.normal(size=(5, 5)) * 0.1
+    fit = known_fit([-0.6, 1.2, 0.8, 1.6, 2.4], root @ root.T + np.eye(5) * 0.01)
+    cross = fit.crossover("a", "b", 8)
+    stronger, weaker = cross["stronger"], cross["weaker"]
+    grid = np.linspace(-8, 8, 160001)
+    rows = fit.design.ratings(stronger, grid) - fit.design.rating(weaker, 8)
+    spread = np.einsum("ij,jk,ik->i", rows, fit.covariance, rows)
+    inside = np.abs(rows @ fit.beta) <= Z95 * np.sqrt(spread)
+    low, high = np.log2(np.array(cross["ships_ci95"]) / REFERENCE_SIZE)
+    assert grid[inside].min() == pytest.approx(low, abs=1e-3)
+    assert grid[inside].max() == pytest.approx(high, abs=1e-3)
+    assert not cross["interval_unbounded"] and not cross["interval_disjoint"]
 
+    # An imprecise slope at 64 ships leaves the upper side unbounded.
+    covariance = np.eye(5) * 1e-4
+    covariance[4, 4] = covariance[3, 3] = 4.0
+    wide = known_fit([-0.6, 1.2, 0.8, 1.6, 0.2], covariance).crossover("a", "b", 32)
+    assert wide["interval_unbounded"]
+    assert wide["ships_ci95"][1] is None
+
+
+def test_the_report_holds_the_fit_and_a_pairs_matchup(tmp_path):
+    """The `sd-elo` command on a pool: the fit's Elo and, with a pair, its crossover and
+    surface, all valid JSON."""
     counts, _ = synthetic_counts()
-    fit = Fit.solve(counts, "a")
-    history = []
-    sampler = Sampler(fit, "abcd", counts, history)
-    buckets = list(DEFAULT_BUCKETS)
-    for expected in buckets:
-        bucket, roster, reason, _ = sampler.choose(buckets, 3, {})
-        assert (bucket, reason) == (expected, "floor")
-        assert len(roster) == 3 and "d" in roster
-        history.append(dict(bucket=bucket, roster=roster))
-    bucket, roster, reason, _ = sampler.choose(buckets, 3, {128: 1e-9})
-    assert (bucket, reason) == (128, "information_per_second")
-    history.append(dict(bucket=bucket, roster=roster))
-    _, new_roster, reason, _ = sampler.choose(buckets, 3, {})
-    assert reason == "floor"
-    assert set(new_roster) - set(history[0]["roster"])
-
-    draw = sampler.games(32, ["a", "b", "d"], 1234)
-    games = draw.draw(160)
-    assert games == sampler.games(32, ["a", "b", "d"], 1234).draw(160)
-    broader = Sampler(fit, "abcd", counts, history, coverage_share=0.5)
-    assert games != broader.games(32, ["a", "b", "d"], 1234).draw(160)
-    assert all(16 < n + m <= 32 for _, _, n, m in (game.cell for game in games))
-    assert len({game.cell for game in games}) > 60
-    assert any("d" in game.cell[:2] for game in games)
-    assert any(game.cell[0] == game.cell[1] for game in games)
-    # d has no fitted parameters, so its games stay near even; fitted pairs use every ratio.
-    ratios = {True: [], False: []}
-    for a, b, n, m in (game.cell for game in games):
-        ratios["d" in (a, b)].append(max(n, m) / min(n, m))
-    assert max(ratios[True]) <= SEEDING_RATIO < 2 < max(ratios[False])
-    assert np.trace(sampler.target @ draw.covariance) < np.trace(sampler.target @ fit.covariance)
-
-    pair = fit.design.pair("a", "b")
-    feature = size_features(4, 8)[None]
-    weight = np.array([0.2])
-    gain = fisher_gain(pair, feature, weight, fit.covariance, sampler.target)
-    after = update(fit.covariance, feature @ pair, weight)
-    assert gain[0] == pytest.approx(np.trace(sampler.target @ (fit.covariance - after)))
-
-
-def test_frozen_validation_pairs_scores_and_detects_bad_unequal_calibration():
-    from bnb.eval.sd_validate import predictive_range, queues, summarize
-
-    cells = [
-        dict(
-            a="a",
-            b="b",
-            n=1,
-            m=1,
-            kind="equal",
-            games=32,
-            bucket=2,
-            expected_score=0.5,
-            per_size_score=0.5,
-            predictive95=predictive_range(0, 0.05, 32),
-        ),
-        dict(
-            a="a",
-            b="a",
-            n=1,
-            m=2,
-            kind="unequal_self_play",
-            games=32,
-            bucket=4,
-            expected_score=0.1,
-            per_size_score=None,
-            predictive95=predictive_range(-2.2, 0.1, 32),
-        ),
-        dict(
-            a="a",
-            b="b",
-            n=4,
-            m=3,
-            kind="unequal_ratio",
-            games=32,
-            bucket=8,
-            expected_score=0.9,
-            per_size_score=None,
-            predictive95=predictive_range(2.2, 0.1, 32),
-        ),
-    ]
-    for bucket, games in queues(cells, 123):
-        assert all(bucket // 2 < n + m <= bucket for *_, n, m in (g.cell for g in games))
-        assert sum(g.side for g in games) == 16
-    scored = summarize(
-        cells,
-        {
-            ("a", "b", 1, 1): [0, 1] * 16,
-            ("a", "a", 1, 2): [0, 1] * 16,
-            ("a", "b", 4, 3): [0, 1] * 16,
-        },
-    )
-    assert scored["equal_loss_delta"] == 0
-    assert scored["unequal_covered"] == 0
-    assert scored["larger_side_score_residual"] == pytest.approx(-0.4)
-    assert scored["status"] == "provisional"
-
-
-def test_a_checkpoint_argument_names_its_weights(tmp_path):
-    """Catches `--checkpoint PATH` no longer meaning the EMA weights, or PATH:live not adding
-    the live weights as their own agent."""
-    from types import SimpleNamespace
-
-    from bnb.eval.sd_batch import checkpoints
-    from bnb.eval.sd_cli import checkpoint_argument, make_parser
-    from bnb.eval.store import NetworkAgent
-
-    path = tmp_path / "run:1.pt"
-    path.write_bytes(b"weights")
-    assert checkpoint_argument(str(path)) == (path, "ema")
-    assert checkpoint_argument(f"{path}:live") == (path, "live")
-    assert checkpoint_argument(f"{path}:uniform") == (path, "uniform")
-    arguments = make_parser().parse_args(
-        ["collect", str(tmp_path), "--checkpoint", str(path), "--checkpoint", f"{path}:live"]
-    )
-    agents = checkpoints(SimpleNamespace(agents={}), arguments.checkpoint)
-    expected = {NetworkAgent(str(path), weights) for weights in ("ema", "live")}
-    assert set(agents.values()) == expected and len(agents) == 2
-    arguments = make_parser().parse_args(
-        [
-            "collect",
-            str(tmp_path),
-            "--checkpoint",
-            str(path),
-            "--checkpoint",
-            f"{path}:live",
-            "--exclude",
-            str(path),
-        ]
-    )
-    agents = checkpoints(SimpleNamespace(agents={}), arguments.checkpoint, arguments.exclude)
-    assert set(agents.values()) == {NetworkAgent(str(path), "live")}
+    names = {member for pairing in counts for member in pairing[:2]}
+    store = Store(tmp_path / "store-sd-elo.sqlite")
+    with store.connection:
+        for name in names:
+            store.connection.execute(
+                "INSERT INTO agents VALUES (?, 'network', ?)",
+                (name, json.dumps(dict(inference_version=INFERENCE_VERSION, checkpoint=name,
+                                       weights="ema"))),
+            )  # fmt: skip
+        for (a, b, n, m), (wins, losses, draws) in counts.items():
+            results = [0] * (wins // 40) + [1] * (losses // 40) + [2] * (draws // 40)
+            sides = [index % 2 for index in range(len(results))]
+            where = store.add_conditions(GameConfig(), (n, m))
+            store.add_games(a, b, where, sides, results, [1] * len(results))
+    store.connection.close()
+    output = tmp_path / "fit.json"
+    command = [str(tmp_path), "--anchor", "a", "--output", str(output)]
+    sd_report.main([*command, "--pair", "a", "b", "--crossover-size", "8", "--surface", "4"])
+    result = json.loads(output.read_text())
+    assert result["status"] == "identified" and set(result["policies"]) == set(names)
+    assert result["policies"]["a"]["base_elo"] == 1000.0
+    assert {result["crossover"]["stronger"], result["crossover"]["weaker"]} == {"a", "b"}
+    assert np.shape(result["surface"]["expected_score"]) == (4, 4)
+    with pytest.raises(SystemExit):
+        sd_report.main([*command, "--surface"])

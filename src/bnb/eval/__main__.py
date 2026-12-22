@@ -1,15 +1,11 @@
 """Evaluation from the command line, every game kept in one SQLite store.
 
     python -m bnb.eval play STORE AGENT AGENT [AGENT ...] [--sizes 4 4] [--against-first]
-        (--games N | --target-error 0.02 [--budget N]) [--sobol NAME --count N]
+        --games N [--sobol NAME --count N]
     python -m bnb.eval report STORE AGENT AGENT [...] [--sizes 4 4] [--against-first]
     python -m bnb.eval elo STORE [--sizes 4 4] [--anchor AGENT]
     python -m bnb.eval styles STORE [AGENT ...] [--sizes 4 4]
-    python -m bnb.eval crossover STORE DIR/rl.pt [--weights ema] [--sizes 4 8] [--games 64]
-    python -m bnb.eval ladder STORE AGENT [AGENT ...] [--sizes 1 4 16 64] [--target-elo 30]
-        [--budget N] [--out DIR]
-    python -m bnb.eval ratio STORE AGENT AGENT
-    python -m bnb.eval sd-elo {fit,collect,validate} POOL_DIRECTORY
+    python -m bnb.eval sd-elo POOL_DIRECTORY [--pair A B] [--output FILE]
     python -m bnb.eval leaderboard POOL_DIRECTORY [--sizes 1 4 16 64] [--out DIR]
     python -m bnb.eval gap POOL_DIRECTORY AGENT AGENT --size N
     python -m bnb.eval rate POOL_DIRECTORY --arm AGENT [...] --control AGENT [...] [--sizes ...]
@@ -29,13 +25,8 @@ against the first. Games are the default game (`GameConfig()`, the standard spaw
 `--settings FILE` (a bnb.train --settings file) its game section with the standard spawn,
 changed by the game options on top; the stored games of the same conditions are reused. `styles`
 prints each agent's style over its stored games (bnb.eval.style; the store's `styles` view).
-`ladder` rates the agents on one ladder per team size (n against n for each of --sizes;
-bnb.eval.ladder): the anchor (--anchor; default the yardstick) at 1000, games chosen by
-expected information until every standard error is within --target-elo Elo; prints each table
-and writes DIR/ladder-NvN.csv.
-`ratio` fits A's score against ln(B's ships / A's ships) over every stored size pairing of
-A against B (the crossover's matches among them) and prints the break-even ratio (B's ships
-per ship of A) with its 95% interval.
+`sd-elo` fits scale-dependent Elo to every game of the pool, a pair's matchup and break-even
+size among its options (bnb.eval.sd_report).
 `versions` shows the version numbers that tell stored games apart (src/bnb/eval/versions.py) or
 records a change to them; `migrate` rewrites a store's ids from the earlier hash-derived ones
 to them (dry run unless --apply; with --alias HASH, the network agents of that inference hash
@@ -66,12 +57,7 @@ from bnb.eval import (
     NetworkAgent,
     ScriptedAgent,
     Store,
-    crossover,
-    evaluator_round,
-    games_for,
 )
-from bnb.eval.ladder import Ladder, format_table, write_table
-from bnb.eval.rating import break_even
 from bnb.eval.store import RandomAgent, network_agents
 from bnb.scripted import ScriptedConfig
 
@@ -124,9 +110,9 @@ def name_of(agent) -> str:
 
 def main() -> None:
     if sys.argv[1:2] == ["sd-elo"]:
-        from bnb.eval import sd_cli
+        from bnb.eval import sd_report
 
-        return sd_cli.main(sys.argv[2:])
+        return sd_report.main(sys.argv[2:])
     if sys.argv[1:2] == ["rate"]:
         from bnb.eval import rate
 
@@ -154,9 +140,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
-        "command", choices=("play", "report", "elo", "styles", "crossover", "ladder", "ratio")
-    )
+    parser.add_argument("command", choices=("play", "report", "elo", "styles"))
     parser.add_argument("store")
     parser.add_argument("agents", nargs="*")
     parser.add_argument(
@@ -164,29 +148,13 @@ def main() -> None:
         type=int,
         nargs="+",
         default=None,
-        help=(
-            "seat A's and seat B's ships (play, report, elo; default 4 4); "
-            "network sizes (crossover; default 4)"
-        ),
+        help="seat A's and seat B's ships (default 4 4)",
     )
     parser.add_argument("--against-first", action="store_true")
-    parser.add_argument(
-        "--games",
-        type=int,
-        default=None,
-        help="games per pairing (crossover: per match, 0 for v1's)",
-    )
-    parser.add_argument("--target-error", type=float, default=None)
-    parser.add_argument(
-        "--target-elo", type=float, default=30.0, help="ladder: each member's standard error"
-    )
-    parser.add_argument("--lot", type=int, default=8, help="ladder: games per planned step")
-    parser.add_argument("--out", default=None, help="ladder: directory of the CSV tables")
-    parser.add_argument("--budget", type=int, default=None)
+    parser.add_argument("--games", type=int, default=None, help="play: games per pairing")
     parser.add_argument("--sobol", default=None)
     parser.add_argument("--count", type=int, default=0)
     parser.add_argument("--anchor", default=None)
-    parser.add_argument("--weights", choices=("ema", "uniform", "live"), default="ema")
     parser.add_argument("--envs", type=int, default=4096)
     parser.add_argument(
         "--minimum-envs",
@@ -221,6 +189,8 @@ def main() -> None:
         ),
     )
     arguments = parser.parse_args()
+    if arguments.command == "play" and arguments.games is None:
+        parser.error("play needs --games")
 
     changes = {
         name: value
@@ -254,66 +224,6 @@ def main() -> None:
         seconds=arguments.seconds,
         progress=progress,
     )
-
-    if arguments.command == "crossover":
-        network = NetworkAgent(arguments.agents[0], arguments.weights)
-        games = games_for if arguments.games == 0 else (arguments.games or 64)
-        report = crossover(evaluator_round(evaluator, network), arguments.sizes or [4], games)
-        for size, entry in report["sizes"].items():
-            matches = " ".join(
-                f"{scripted}:{match['score']:g}/{match['games']}"
-                for scripted, match in entry["matches"].items()
-            )
-            print(
-                f"crossover {size}: beats_up_to {entry['beats_up_to']} ratio {entry['ratio']:.2f} "
-                f"(rounds {report['rounds']}; score by scripted size {matches})"
-            )
-        return
-
-    if arguments.command == "ladder":
-        members = [agent for text in arguments.agents for agent in parse_agents(text, store)]
-
-        def log(line):
-            print(f"  {line}", file=sys.stderr, flush=True)
-
-        anchor = parse_agent(arguments.anchor, store) if arguments.anchor else None
-        for size in arguments.sizes or [4]:
-            ladder = Ladder(
-                evaluator, members, size, anchor=anchor, target_elo=arguments.target_elo,
-                lot=arguments.lot, log=log,
-            )  # fmt: skip
-            size_started = time.perf_counter()
-            rows = ladder.run(budget=arguments.budget, seconds=arguments.seconds)
-            print(format_table(size, rows))
-            print(
-                f"{size}v{size}: {ladder.played} games played ({ladder.stored} stored before), "
-                f"{time.perf_counter() - size_started:.0f} s",
-                flush=True,
-            )
-            if arguments.out:
-                write_table(f"{arguments.out}/ladder-{size}v{size}.csv", size, rows)
-        return
-
-    if arguments.command == "ratio":
-        agent_a, agent_b = (parse_agent(text, store) for text in arguments.agents[:2])
-        rows = []
-        for sizes in store.sizes_played(game_config):
-            counts = evaluator.counts(agent_a, agent_b, sizes)
-            if counts["games"]:
-                score = counts["wins"] + 0.5 * counts["draws"]
-                rows.append((sizes[0], sizes[1], counts["games"], score))
-                print(f"{sizes[0]} against {sizes[1]}: {score:g}/{counts['games']}")
-        if len({row[1] / row[0] for row in rows}) < 2:
-            raise SystemExit("the break-even needs games at two ratios at least")
-        fit = break_even(rows)
-        if fit["ratio"] is None:
-            print(f"no falling slope (slope {fit['slope']:.3f})")
-        else:
-            print(
-                f"break-even {fit['ratio']:.3f} (95% {fit['low']:.3f} .. {fit['high']:.3f}) "
-                f"ships of B per ship of A; slope {fit['slope']:.3f}, {fit['games']:.0f} games"
-            )
-        return
 
     sizes = tuple(arguments.sizes or (4, 4))
     if arguments.command == "elo":
@@ -363,12 +273,7 @@ def main() -> None:
         ]
     pairings = [(a, b, sizes) for a, b in pairs]
     if arguments.command == "play":
-        if arguments.games is not None:
-            evaluator.ensure([(a, b, sizes, arguments.games) for a, b, sizes in pairings])
-        else:
-            evaluator.adaptive(
-                pairings, target_error=arguments.target_error, budget=arguments.budget
-            )
+        evaluator.ensure([(a, b, sizes, arguments.games) for a, b, sizes in pairings])
     for (a, b, _), row in zip(pairings, evaluator.report(pairings), strict=True):
         print(
             f"{row['score']:.3f} +- {row['error']:.3f} "

@@ -535,7 +535,7 @@ def smoke_settings() -> str:
 
 def eval_flags() -> str:
     """The flags of the evaluation's store commands (the parser eval.__main__.main builds for
-    play, report, elo, styles, crossover, ladder and ratio)."""
+    play, report, elo and styles)."""
     return _parser_table(_parser("eval.__main__"), _conditional_defaults("eval.__main__"))
 
 
