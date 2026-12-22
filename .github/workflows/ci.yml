@@ -4,9 +4,10 @@
 # fast:  pytest -m "not slow", the suite to run before a push (about a minute on 4 cores).
 # slow:  pytest -m slow: training runs, full games, compiled code (an hour: a compile takes
 #        about 10 minutes on a CPU).
-# tool:  the tests of the web tool's server and of the solver process, alone and in one process. Its solves give up after
-#        BNB_SOLVE_TIME_LIMIT seconds (4 by default, a laptop's pace) and several tests time
-#        them, so beside the compiles on a shared runner they fail on speed alone.
+# tool:  the tests of the web tool's server and of the solver process, alone and in one
+#        process. A solve gives up after BNB_SOLVE_TIME_LIMIT seconds (4 by default, a
+#        laptop's pace) and several tests time one, so beside the compiles on a shared
+#        runner they fail on speed alone.
 #
 # render: the live window's full UI drawn without a GPU or a display (Mesa's software OpenGL
 #        through EGL), 30 frames; the last one is uploaded to look at.

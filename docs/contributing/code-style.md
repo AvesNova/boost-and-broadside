@@ -30,7 +30,7 @@ notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" be
 - **Fast and slow:** a test that trains, plays full games, compiles or takes more than a
   few seconds is marked `slow`. Under `src/bnb/`, a test without the mark fails when its
   set-up or its call takes longer than `FAST_LIMIT` seconds (`src/bnb/conftest.py`;
-  `BNB_FAST_TEST_LIMIT` sets another limit).
+  `BNB_FAST_TEST_LIMIT` sets another limit, as CI does for its slower machines).
 - **Tests read the code's values** (`src/bnb/README.md`). A test never copies a number the
   code defines: it reads it and derives its thresholds from it. A scenario input the test
   chooses is fine, unless it silently depends on a game value; then it is written as a

@@ -52,7 +52,9 @@ uv run --no-sync pytest src/bnb/tool/tests/test_tool.py src/bnb/tool/tests/test_
 ```
 
 CI runs the tests of the web tool's server and of the solver process in a job of their own
-and in one process, because several of them time a solve or need one to finish in time. Tests that need a GPU skip without one.
+and in one process, because several of them time a solve or need one to finish in time. The job raises the
+limit of a solve (`TIME_LIMIT` in `src/bnb/tool/design.py`) with `BNB_SOLVE_TIME_LIMIT`; do the
+same on a slow or busy machine. Tests that need a GPU skip without one.
 
 ## The viewer, offscreen
 
