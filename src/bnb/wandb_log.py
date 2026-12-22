@@ -1,5 +1,4 @@
-"""W&B logging for bnb.train, and for its backfill from a train.log
-(toolbox/training/wandb_backfill.py).
+"""W&B logging for bnb.train.
 
 One W&B run per stage of a run directory, in v2's project (PROJECT), named
 `<directory>-<stage>` (`<parent>-<stage>` when the directory is named for the stage, as in
