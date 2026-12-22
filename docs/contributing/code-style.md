@@ -1,6 +1,6 @@
 ---
 covers: [pyproject.toml, src/bnb/README.md, src/bnb/conftest.py, docs/rewrite/core-brief.md, .github/workflows/ci.yml]
-reviewed: 2026-12-22 21:24
+reviewed: 2026-12-23 00:07
 ---
 
 # Code style
