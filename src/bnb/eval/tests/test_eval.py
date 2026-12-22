@@ -100,7 +100,7 @@ def test_runner_seats_many_networks_and_scripted_agents_in_one_queue():
 
 
 def test_each_seat_gets_its_own_networks_step():
-    """The runner's routing (bnb.model.agent.routed_step, the league's): each seat a network
+    """The runner's routing (bnb.model.agent.route_rows, the league's): each seat a network
     plays gets the carry that network's own step gives on the seat's view; scripted and idle
     seats keep theirs."""
     from bnb.model.agent import network as as_network

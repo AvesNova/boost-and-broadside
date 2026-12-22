@@ -40,7 +40,6 @@ from bnb import contract
 from bnb.model.value import symexp
 
 MODEL_KINDS = ("attention", "ffn", "simba")
-FEEDFORWARD_KINDS = ("ffn", "simba")
 
 # The scales of the ego-frame quantities: positions as symlog(metres / POSITION_SCALE), which
 # keeps 10 m apart near 0.1 and the arena's 8.4 km diameter near 4.4; velocities as the

@@ -421,7 +421,7 @@ def test_the_trigger_weighs_the_hit_chance(rule):
     """Dead astern near the gun's range, nose on: it fires with the default spread; with a wide
     spread (the game's hit widths unchanged) the expected hit is below its fire worth and it
     holds fire (the hit chance, round 4). The gated rule (fire_rule 0) steps; the
-    expected-value rule (fire_rule 1, item 20) falls smoothly with the spread."""
+    expected-value rule (fire_rule 1) falls smoothly with the spread."""
     config = ScriptedConfig().replace(fire_rule=rule)
     distance = 0.9 * card_values()["gun_range"]
     astern = placed(ship(), ship(x=distance))
@@ -439,7 +439,7 @@ def test_the_trigger_weighs_the_hit_chance(rule):
 
 
 def test_the_expected_value_trigger_window_grows_with_the_uncertainty():
-    """Item 20: the aim window's half-width is (half the hit width + fire_uncertainty x sigma)
+    """The aim window's half-width is (half the hit width + fire_uncertainty x sigma)
     x fire_tolerance metres at the target, so an aim error that holds fire at k = 0 fires at a
     larger k, and the fire probability rises smoothly with k; the gated rule (fire_rule 0, the
     default) ignores k."""
@@ -469,7 +469,7 @@ def test_the_expected_value_trigger_window_grows_with_the_uncertainty():
 
 
 def test_a_team_mate_near_the_line_blocks_softly():
-    """Item 20: a team-mate ahead of me and nearer than the enemy blocks by his clearance from
+    """A team-mate ahead of me and nearer than the enemy blocks by his clearance from
     the line of fire: half at `ally_clearance` hit radii, more on the line, less farther out,
     smoothly (the expected-value rule, fire_rule 1)."""
     config = ScriptedConfig().replace(fire_rule=1.0)

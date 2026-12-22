@@ -39,7 +39,7 @@ def test_observed_speed_is_world_speed_inside_a_field():
 
 
 def test_the_medium_inputs_are_the_physics_medium_at_the_ship():
-    """Catches the new medium scalars (queue item 27) off the physics' own medium or frame:
+    """Catches the new medium scalars off the physics' own medium or frame:
     columns 18-20 are ln n and the world-frame gradient over MEDIUM_GRADIENT_SCALE at the
     ship (bnb.game.medium, the value the flight uses), nonzero in a field's band; a field
     row's level is the same ln n units (the field's target). Fog off: every row as it is."""

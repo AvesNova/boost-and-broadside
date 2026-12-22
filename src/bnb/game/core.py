@@ -3,9 +3,9 @@
 Sizes: E environments, N ship slots, K bullet slots per ship, F fields. Bullet o * K + k
 belongs to ship o. Units: metres, seconds, radians, joules; clocks in ticks.
 
-Tick order (`step`): fire, flight, bullet motion, the swept hit test, damage, the boundary and
-shields, the end check, the bullets' bookkeeping, then the fog's sighting. Nothing here resets
-an environment: the caller deals afresh (`deal`) and takes the deals where StepOut.done
+Tick order (`step`): fire, flight, bullet motion, the swept hit test, damage, the boundary, the
+collisions, shields, the end check, the bullets' bookkeeping, then the fog's sighting. Nothing here
+resets an environment: the caller deals afresh (`deal`) and takes the deals where StepOut.done
 (`take_deal`).
 """
 
@@ -60,7 +60,7 @@ BULLET_SPEED, BULLET_LOG_INDEX = (
 
 @dataclass
 class GameConfig:
-    """The rules of one run: the core game (docs/rewrite/core-decisions.md).
+    """The rules of one run: the training game's by default.
 
     arena_radius: metres, the zone's radius at the deal (the map's extent: spawns, fields,
     the map scale and the model's rotary reach read it). zone_shrink_speed: metres per second
@@ -113,7 +113,7 @@ class GameConfig:
     field_band_width: float = 160.0
     field_high_share: float = 0.5
     field_strong_share: float = 0.5
-    # Flight (docs/rewrite/core-decisions.md "Flight physics"): weight always on the wing, the
+    # Flight: weight always on the wing, the
     # turn limited unless diving; the engine drives speed only and never feeds the store; a
     # store of `store_loops` vertical loops at corner speed; dive and climb equal and opposite;
     # a smootherstep taper over `store_edge_band` of the store at each end; firing scales thrust
@@ -380,7 +380,7 @@ def nose_stiffness_table(count: int) -> Tensor:
 
 def _derived_characteristics(config: GameConfig, values: dict[str, Tensor]) -> dict[str, Tensor]:
     """Per ship type (card order), solved with the game's own flight functions, so the scripted
-    opponent is told these, not guessed (its references, docs/rewrite/scripted-bfm-design.md):
+    opponent is told these, not guessed:
 
     - cruise speed (straight, coasting, thrust equal to drag: the top level speed), stall speed
       (the wing's lift limit holds 1 g), corner speed (the g limit meets the lift limit), bullet
@@ -624,7 +624,6 @@ STEADY_STEP_OF_SUSTAIN = 0.5
 STEADY_LOWEST = 0.25  # of stall speed
 STEADY_SPEED_NODES = 400
 STEADY_ROOMS = 9
-STEADY_OUTPUTS = 4  # turn rate, d speed / dt, d store / dt, angle of attack
 # Per-type tables (T, ...): kept by card type on the Constants (`Constants.per_type`), read by
 # the ship's type, never dealt to slots (too wide for every slot's row).
 PER_TYPE_TABLES = ("steady_table",)
@@ -660,7 +659,7 @@ def steady_characteristics(values: dict[str, Tensor]) -> dict[str, Tensor]:
 def _steady_table(values: dict[str, Tensor], stall_speed: Tensor, sustain_step: Tensor):
     """`steady_flight` tabulated once per type (round 3 of the scripted look-ahead, author
     2026-11-27: a lookup in place of the flight functions in the agent's graph): (T, levels 4,
-    powers 3, store nodes 2 STEADY_ROOMS - 1, speeds STEADY_SPEED_NODES, STEADY_OUTPUTS) of
+    powers 3, store nodes 2 STEADY_ROOMS - 1, speeds STEADY_SPEED_NODES, 4) of
     (turn rate, d speed / dt, d store / dt, angle) for straight, Sustain, Max and Snap (each
     level's (size, sustain, deep) from the stick tables), no field. The store enters only
     through its edge rooms (`store_room`), so its axis is the rooms: the sink room's band, then
@@ -3270,7 +3269,7 @@ ANGLE_SCALE = 0.25  # rad, linear: the angle of attack, about the stall angle
 SHIELD_SCALE = 100.0  # shield points, linear
 SHIELD_WAIT_SCALE = 3.0  # s, linear, clipped to [0, 1]: the recharge delay
 # m, symlog: the signed distance inside the current zone's edge (negative beyond it), one ramp
-# of the boundary damage (300 m: queue item 27, author 2026-11-29; until then over 1,000 m,
+# of the boundary damage (300 m: author 2026-11-29; until then over 1,000 m,
 # linear, clipped to [-1, 1]).
 ZONE_DISTANCE_SCALE = 300.0
 ZONE_SCALE = 1000.0  # m, linear: the globals' zone centres and radii (4.2 to -0.3 by default)
@@ -3278,10 +3277,10 @@ ZONE_TIME_SCALE = 60.0  # s, linear: the globals' time to the zone stage's end (
 
 
 FIELD_RADIUS_SCALE = 1000.0  # m (v2's inputs.py)
-# The medium (queue item 27, author 2026-11-29): a field row's level and the ship's medium are
+# The medium (author 2026-11-29): a field row's level and the ship's medium are
 # both ln n itself (linear, no scale: +-0.35 and +-0.69 for the four levels, the strongest
 # ln 2), so the two share units; the ship's world-frame gradient d ln n / dx, d ln n / dy over
-# MEDIUM_GRADIENT_SCALE (per metre, linear). Until item 27 the field row was radius, band width
+# MEDIUM_GRADIENT_SCALE (per metre, linear). Until 2026-11-29 the field row was radius, band width
 # over 40 m (160 m on every field: a constant) and level in half-octaves over 2.
 MEDIUM_GRADIENT_SCALE = 0.004
 # The local counts on each ship row (`local_counts`): ships within these distances, metres

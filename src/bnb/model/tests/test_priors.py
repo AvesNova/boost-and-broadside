@@ -1,4 +1,4 @@
-"""The categorical heads' recorded priors (bnb.model.priors, queue item 25)."""
+"""The categorical heads' recorded priors (bnb.model.priors)."""
 
 import math
 
@@ -29,7 +29,7 @@ def test_every_default_support_has_a_recorded_prior():
         )
         assert prior is not None, column.name
     assert column_log_prior(config.damage_column) is not None
-    # Only the model's heads have records (queue item 27: the pair, field-edge and map-edge
+    # Only the model's heads have records (the pair, field-edge and map-edge
     # records went with those heads).
     assert {name.split("/")[0] for name in records()} == {"next_state", "geometry"}
     # ... and the optional heads' supports at the measured horizons (branch

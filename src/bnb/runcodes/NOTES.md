@@ -1,7 +1,7 @@
 # src/bnb/runcodes
 
-Run codes, name forms and the run manifest. Usage and the naming rules:
-`docs/rewrite/run-codes.md`; the manifest: `docs/rewrite/runs.md`.
+Run codes, name forms and the run manifest (`docs/results/runs.md`). What a code means:
+`docs/explanation/run-codes.md`; the commands: `python -m bnb.runcodes --help`.
 
 - `codes.py`: `RunCode`, seed letters, the tolerant parser; BC number 0 (`is_scratch`) is an RL run
   from freshly initialised weights: no BC state, no BC row, `scratch (no BC)` name forms.

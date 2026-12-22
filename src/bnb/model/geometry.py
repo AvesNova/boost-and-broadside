@@ -1,4 +1,4 @@
-"""Categorical supports for HL-Gauss targets (queue item 8c; queue item 25 stacked them): a
+"""Categorical supports for HL-Gauss targets: a
 column's bins uniform in bin space (bnb.model.value.symlog with the column's knee) across the
 measured range plus the buffer columns (`buffered_centres`), or for an angle a circle of bins
 over (-pi, pi] whose Gaussian wraps (`circular_centres`), uniform in the warped angle s(theta)

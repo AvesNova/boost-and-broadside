@@ -473,7 +473,7 @@ class RunMeasures:
 
 
 def run_config(path_text: str, repository: Path = REPOSITORY) -> dict | None:
-    """A run's resolved config (docs/rewrite/run-configs/*.json), None when missing."""
+    """A run's resolved config (docs/results/run-configs/*.json), None when missing."""
     if not path_text:
         return None
     path = Path(path_text)

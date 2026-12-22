@@ -1,8 +1,7 @@
 # src/bnb/eval
 
 Evaluation: play agents against each other in the default game, keep every game in one SQLite
-store, and rate them with Bradley-Terry Elo, per team size (the arms) or scale-dependent. Decisions: `docs/rewrite/core-decisions.md` ("Evaluation runner and scripted search");
-judgement calls: `docs/rewrite/morning-notes.md` ("V"); history: `docs/rewrite/core-worklog.md`.
+store, and rate them with Bradley-Terry Elo, per team size (the arms) or scale-dependent.
 
 ## Entry points
 
@@ -350,8 +349,7 @@ ids, so network games from before it are not reused (scripted games are).
 
 The training league routes its games to its slots ("mixture-of-experts style",
 `src/bnb/learn/NOTES.md`): `bnb.model.agent.route_rows` gives each network the rows it plays, in
-order, padded to a width W; `routed_step` runs the network once
-on its W rows and writes back with a `where` over all rows. The runner routes the 2E seats (seat A of every
+order, padded to a width W. The runner routes the 2E seats (seat A of every
 environment, then seat B) the same way, with `route_rows` and `network_step`, but writes in
 place: each network gathers its seats' view, carry and offset, runs on W rows, and scatters
 its moves and carry back to its own seats only (`index_copy_`, padding rows to a spare row
@@ -404,7 +402,7 @@ Last measured 2026-11-25, tree a37d37a9 (core 9d8b2300; a 5,400-tick
 clock): laptop RTX 4070 (8 GB), performance profile, an untrained network (initial weights) in
 seat A against the yardstick, or the yardstick against itself. games/s over a call of 30 s of starts and its
 drain; env ticks/s = E x ticks while starting; memory = peak while playing.
-docs/rewrite/sections/eval-scale/sizes/.
+
 
 | sizes | network, E 2,048: games/s | env ticks/s | peak GiB (alloc / reserved) | scripted, E 4,096: games/s | env ticks/s | peak GiB |
 |---|---|---|---|---|---|---|
@@ -453,9 +451,9 @@ sizes read in both orientations (counts, Elo, styles).
 
 ## The arms results page
 
-`python -m bnb.eval arms` (src/bnb/eval/arms.py) writes `docs/rewrite/arms-results.md`: every
+`python -m bnb.eval arms` (src/bnb/eval/arms.py) writes `docs/results/arms-results.md`: every
 configuration against its control, pooled over seeds, from the pool, the run manifest
-(`docs/rewrite/runs.md`) and the state registry (`src/bnb/runcodes/states.json`). Pairs are the
+(`docs/results/runs.md`) and the state registry (`src/bnb/runcodes/states.json`). Pairs are the
 arm tests' decision agents (`POOL/*/report.json`) or derived (same seeds and step, an earlier
 state, the fewest settings different). The seed-to-seed sigma per size is pooled from the
 configurations rated on two or more seeds at generation time; a configuration's gap is the

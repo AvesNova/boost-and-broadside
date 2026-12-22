@@ -1,13 +1,12 @@
 """Ship design: a real aircraft's data and a design's inputs into a card row
-(bnb.game.card) at the game's time scale, under the game's flight model
-(docs/rewrite/ship-design-proposal.md, option C; core-decisions.md "Ship design").
+(bnb.game.card) at the game's time scale, under the game's flight model.
 
 The game plays at TIME_FACTOR (2) times real time (v2's real_scale.EQUIVALENT_FACTOR): lengths
 are real metres, game time is real time over 2, so speeds are x2, accelerations x4 (gravity
 39.24 = 4 x 9.81), powers per kg x8 and turn rates x2; turn radii, and the lift and drag
 coefficients per metre, are unchanged. `to_game` and `to_real` convert.
 
-Two layers (docs/rewrite/p51d-model.md, "Design inputs"):
+Two layers (records:p51d-model.md, "Design inputs"):
 
 - **The reference** (`reference`): an aircraft's documents and best guesses. Its physical data
   (`Airframe`) go through `fit_point_mass` (C_D0 and the propeller efficiency set so the point
@@ -68,7 +67,7 @@ SPEED_OF_SOUND = 340.3  # m/s, ISA sea level
 MPH, FEET_PER_MINUTE, POUND = 0.44704, 0.00508, 0.45359237  # m/s, m/s, kg
 # The dive and zoom trade's flight-path angle: the exchange is gravity's along-path share on a
 # 45 deg dive or zoom, g sin(45 deg), not a vertical one (author 2026-11-25; the comparison:
-# docs/rewrite/sections/energy-duel/exchange45.md).
+# records:sections/energy-duel/exchange45.md).
 EXCHANGE_ANGLE = math.radians(45.0)
 assert abs(card.GRAVITY - REAL_GRAVITY * TIME_FACTOR**2) < 1e-9
 
@@ -120,7 +119,7 @@ class Airframe:
         return momentum ** (1.0 / 3.0)
 
 
-# The P-51D's data (docs/rewrite/aircraft-references.md, p51d-inputs-sources.md): 4,427 kg and
+# The P-51D's data (records:aircraft-references.md, p51d-inputs-sources.md): 4,427 kg and
 # 1,630 hp at 67 in Hg (war emergency rating) as tested (AAF TSCEP5E-1908); wing area 21.67 m^2
 # (NACA ACR 4K02); AR 5.83; C_Lmax 1.6 (the AAF's power-on value for its turn calculation;
 # stall-derived values span 1.50-1.70); Oswald e 0.85 (author 2026-11-24; WWII fighters
@@ -164,7 +163,7 @@ def point_mass(row: dict[str, float]) -> dict[str, float]:
 def airframe_row(airframe: Airframe, base: dict[str, float]) -> dict[str, float]:
     """The aircraft's point mass as a card row: the flight fields from the airframe, the game
     terms off (POINT_MASS_TERMS), everything else from `base`. The point-mass conversion of the
-    October fit (docs/rewrite/physics-checks/planes.py `from_real`): lift and zero-lift drag per
+    October fit (records:physics-checks/planes.py `from_real`): lift and zero-lift drag per
     metre rho S C / (2 m), induced drag factor k / (rho S / 2 m) with k = 1 / (pi e AR), thrust
     power P eta / m, static thrust by momentum theory (Airframe.static_thrust); dive and climb
     trade at g sin(EXCHANGE_ANGLE)."""
@@ -188,7 +187,7 @@ def fit_point_mass(
 ) -> Airframe:
     """The airframe with C_D0 and the propeller efficiency set so its point mass flies
     `top_speed` and `best_climb` (real m/s, sea level); the other data kept (the October
-    procedure: docs/rewrite/physics-checks/real_fit.py). `base`: the row's other fields."""
+    procedure: records:physics-checks/real_fit.py). `base`: the row's other fields."""
     targets = (to_game(top_speed, -1), to_game(best_climb, -1))
 
     def fitted(logs):
@@ -313,8 +312,8 @@ def _oswald_scale(oswald: float) -> float:
 
 
 P, A, T, N, G, H = GROUPS
-# The design inputs, in the tool's order. To add, remove or swap one, edit this table only (see
-# docs/rewrite/p51d-model.md, "Design inputs"); every card field must be set exactly once.
+# The design inputs, in the tool's order. To add, remove or swap one, edit this table only; every
+# card field must be set exactly once.
 DESIGN_INPUTS = (
     DesignInput(
         "stall_speed",
@@ -763,7 +762,7 @@ P51D_VALUES = dict(
     fire_rate=30.0,
     muzzle_speed=1712.0,
     # Author 2026-11-27: 5 mrad sigma per axis in the bullet's launch direction (world frame, as
-    # bnb.tool.hitbench reads it: spread over the launch speed, cruise 372.05 + muzzle 1712 =
+    # bnb.tool.hit_model reads it: spread over the launch speed, cruise 372.05 + muzzle 1712 =
     # 2084.05 m/s): 0.005 x 2084.05 = 10.42 m/s. A new muzzle or cruise speed moves the angle.
     bullet_spread=10.42,
     bullet_drag=0.0005,
@@ -1016,7 +1015,6 @@ def design_of(row: dict[str, float], inputs: tuple = DESIGN_INPUTS) -> dict[str,
     return {spec.name: spec.measure(row, numbers) for spec in inputs}
 
 
-DESIGN = {spec.name: spec for spec in DESIGN_INPUTS}  # the game's table by name
 SOLVED = tuple(spec for spec in DESIGN_INPUTS if spec.apply is None)
 
 
@@ -1061,7 +1059,7 @@ class Check:
     field: str
 
 
-# docs/rewrite/ship-design-proposal.md section 7, as data.
+# What makes a design implausible (records:ship-design-proposal.md section 7), as data.
 PLAUSIBILITY = (
     Check("oswald", None, 1.0, "limit", "above the elliptic wing's 1.0", "induced_drag_scale"),
     Check(
@@ -1660,7 +1658,7 @@ def envelope(
     and above (below it the turn cannot be held in flight), the sustained line
     (best_sustained_*, tightest_sustained_*; `minimum_speed`, game m/s), or None when there are
     none. The charts
-    (docs/rewrite/sections/turns/doghouse.py) and the web tool draw from this."""
+    of the web tool (bnb.tool.doghouse) draw from this."""
     import numpy as np
 
     config = config or core.GameConfig()

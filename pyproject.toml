@@ -11,14 +11,13 @@ dependencies = [
     "moderngl>=5.13.0",
     "numpy>=2.5",
     "platformdirs>=4.3",
-    "safetensors>=0.8.0",
     "torch==2.15.0",
     "tyro>=1.0",
     "wandb>=0.31.0",
 ]
 
 [project.optional-dependencies]
-# Offline tools: the web tool, charts, ratings, screening and backups.
+# Offline tools: the web tool, charts, ratings and backups.
 tools = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -27,12 +26,6 @@ tools = [
     # Full-store SD-Elo and its calibration report (python -m bnb.eval sd-elo).
     "scipy>=1.16",
     "wandb-workspaces>=0.4.13",
-    # The scripted agent's screening (docs/rewrite/scripted-screening.md).
-    "SALib>=1.5",
-    "scikit-learn>=1.6",
-    "shap>=0.47",
-    # The short CMA-ES search of the yardstick (docs/rewrite/scripted-screening.md).
-    "cma>=4.0",
     # Run and rating backups to the Hugging Face hub (python -m bnb.tool.hf_backup).
     "huggingface-hub>=1.0",
     "hf-xet>=1.1",
@@ -50,9 +43,6 @@ view = [
 
 [dependency-groups]
 dev = [
-    "onnx",
-    "onnxruntime>=1.31",
-    "onnxscript",
     "pytest",
     "pytest-xdist",
     "ruff",
@@ -82,15 +72,9 @@ explicit = true
 
 [tool.ruff]
 line-length = 100
-# Design-record scripts are kept as written. The site's hooks (docs/hooks) are linted.
-extend-exclude = ["docs/rewrite"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
-
-[tool.ruff.lint.per-file-ignores]
-# Design-record scripts under docs/rewrite keep their long table and chart strings.
-"docs/rewrite/**/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
 # The suite is the package's, with the tests of the toolbox's scripts. In parallel, a file's tests in

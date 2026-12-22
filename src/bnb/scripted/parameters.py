@@ -37,8 +37,7 @@ class Parameter:
 
 
 # fmt: off
-# Defaults chosen by reasoning (2026-11-26, docs/rewrite/sections/scripted-lookahead/
-# progress.md), not tuned.
+# Defaults chosen by reasoning, not tuned.
 PARAMETERS: dict[str, Parameter] = {
     # Term weights, against my gun's 1.
     "threat_weight": Parameter(1.0, "ratio", LOG, 0.3,
@@ -114,8 +113,8 @@ PARAMETERS: dict[str, Parameter] = {
                                      "speed) beyond this: dropped; its weight falls linearly "
                                      "to 0 there"),
     # The gun (fire now).
-    # fire_tolerance 10 with the gated rule: the BC teacher (item 20, 2026-11-29; the widest
-    # window within ~20 Elo of the best, docs/rewrite/sections/trigger-20-progress.md).
+    # fire_tolerance 10 with the gated rule: the BC teacher (2026-11-29; the widest
+    # window within ~20 Elo of the best, records:sections/trigger-20-progress.md).
     "fire_tolerance": Parameter(10.0, "target angular size", LOG, 0.3,
                                 "aim error at which the trigger is pulled half the time"),
     "fire_worth": Parameter(1.0, "ticks of shield recharge",
@@ -125,7 +124,7 @@ PARAMETERS: dict[str, Parameter] = {
                             meaning="the target's unpredicted sideways acceleration over the "
                                     "flight (the trigger's hit chance, with the bullet spread; "
                                     "round 4, a reasoned choice, not tuned)"),
-    # The expected-value trigger (item 20, author 2026-11-29; read when fire_rule is 1).
+    # The expected-value trigger (author 2026-11-29; read when fire_rule is 1).
     "fire_uncertainty": Parameter(4.0, "sideways sigma",
                                   meaning="the aim window's half-width: the target's half hit "
                                           "width plus this many sigmas of the shot's sideways "
@@ -137,7 +136,7 @@ PARAMETERS: dict[str, Parameter] = {
     "fire_rule": Parameter(0.0, "choice",
                            meaning="0 the gated trigger (hard worth and team-mate gates, the "
                                    "window in target sizes), 1 the expected-value trigger "
-                                   "(item 20: all gates soft, the window from the shot's "
+                                   "(all gates soft, the window from the shot's "
                                    "uncertainty)"),
     # Fixed shapes of the terms (not personality).
     "closeness_range": Parameter(3.0, "gun_range",

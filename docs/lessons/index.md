@@ -7,8 +7,8 @@ covers: []
 What two months of work (2026-10 to 2026-12) taught that the code does not show: decisions
 that were reversed, approaches that were dropped, and the measurement behind each.
 
-Every source named on these pages is a file under docs/rewrite/ as it stood at commit
-e8b19fd. To read one after that folder is gone:
+Every source named on these pages is a file of the working notes, which are kept in git
+history only. To read one:
 
     git show e8b19fd:docs/rewrite/FILE
 

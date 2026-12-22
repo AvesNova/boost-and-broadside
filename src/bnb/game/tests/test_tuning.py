@@ -1,8 +1,7 @@
 """bnb.game.tuning: the card's rows are derived from their references (cached by a hash of the
 aircraft and the flight model's source); the P-51D's point mass flies its flight test and its
 row flies its reference design; moved designs fly their inputs after the solve; the measures
-are smooth; implausible designs warn; another time scale flies the same aircraft
-(docs/rewrite/p51d-model.md, "Design inputs")."""
+are smooth; implausible designs warn; another time scale flies the same aircraft."""
 
 import dataclasses
 import math
@@ -298,10 +297,10 @@ def test_time_scale_is_the_same_flight_faster_or_slower(factor):
 
 
 def test_scripted_references_are_the_flown_numbers():
-    """The game's derived references for the scripted agent (docs/rewrite/scripted-bfm-design.md
-    B2) are what the quasi-steady analysis flies: the best sustained turn's speed within
-    tuning.performance's 0.05 m/s grid, its rate and radius within 0.1%, the corner rate; the
-    quarter-turn time and the store's turn follow from them."""
+    """The game's derived references for the scripted agent are what the quasi-steady analysis
+    flies: the best sustained turn's speed within tuning.performance's 0.05 m/s grid, its rate and
+    radius within 0.1%, the corner rate; the quarter-turn time and the store's turn follow from
+    them."""
     config = core.GameConfig(lineup=card.TYPE_NAMES)
     game = core.per_type_constants(config, torch.arange(len(card.TYPE_NAMES)))
     for index, name in enumerate(card.TYPE_NAMES):

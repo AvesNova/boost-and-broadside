@@ -1,13 +1,12 @@
 # Provenance
 
-One row per overarching decision (core-brief.md section 3): what it does, the problem it
+One row per overarching decision: what it does, the problem it
 solves, where it comes from, and how this project's setting differs. Kinds: (a) the standard
 choice; (b) published work shows it beats the standard for a comparable purpose; (c) measured
 in this project; (d) reasoned, not yet tested, with the test that would settle it. A citation
 counts only when the passage was read; "(read)" marks those. Sources and passages in full:
-docs/rewrite/provenance-check.md and docs/rewrite/rotary-and-gate-check.md. Decisions:
-docs/rewrite/core-decisions.md. First version 2026-11-23 from those drafts; rows updated for
-the decisions taken since.
+records:provenance-check.md and records:rotary-and-gate-check.md. (`records:PATH`:
+`git show e8b19fd:docs/rewrite/PATH`.)
 
 ## Model and learner
 
@@ -38,7 +37,7 @@ the decisions taken since.
 | Component | What it does | Problem it solves | Kind | Source | How this setting differs |
 |---|---|---|---|---|---|
 | Weight on the wing (core flight) | Coast holds 1 g on the wing first; the turn gets what is left; dive lowers the demand | Separates minimum radius, best sustained rate and corner speed (one speed won all in v2) | a (standard flight mechanics: sideways lift sqrt(n^2 - 1) g) | Navy BFM manual P-1289 and NACA turning studies (bfm-doctrine.md, read) | 2D game: no climb angle; altitude is the store |
-| Engine drives speed only, constant power | No engine power into the store | Diving on the deck and hoarding altitude paid; v2's store-fed boost erased sustained turns | d | Author's design 2026-11-23 | Test: the sandbox (A12) and the measurements in core-flight-measurements.md |
+| Engine drives speed only, constant power | No engine power into the store | Diving on the deck and hoarding altitude paid; v2's store-fed boost erased sustained turns | d | Author's design 2026-11-23 | Test: the sandbox (A12) and the measurements in records:core-flight-measurements.md |
 | Two-loop store | Store of two vertical loops at corner speed, start at half | Keeps height advantage reachable (IL-2's "far above me" problem) | d | Author's design | Measured: the band is crossed in about 1.5 s per half at full exchange (question 10) |
 | Firing cuts the engine | Thrust scaled by `fire_thrust_fraction` on firing ticks | Shooting becomes a decision without ammunition counting | d | Author's design | Measured: 6 to 7 m/s per second of firing |
 | Head-on term in the hit angle's cosine | (1 - c) / (1 - cos theta_0) for (theta / theta_0)^2 | Fewer operations (no atan2, no cross product) | c | Measured: within 0.0235 of v2's curve; total damage within 2% on the same hits (test_core_damage.py) | |

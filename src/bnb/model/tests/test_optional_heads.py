@@ -404,7 +404,7 @@ def test_the_optional_heads_start_at_their_priors():
 
 def test_every_optional_support_at_a_measured_horizon_has_a_recorded_prior():
     """Catches a range or knee of an optional support changed without running
-    docs/rewrite/sections/horizon-events/make_priors.py again (the head would start uniform):
+    records:sections/horizon-events/make_priors.py again (the head would start uniform):
     the angle column and, at every measured horizon, the shield and damage columns have a
     record on their support, and the policy's buffers hold it; a horizon between two
     measured ones has none and starts uniform."""

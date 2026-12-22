@@ -8,7 +8,7 @@ The policy (author 2026-12-09): every file goes to the repository; on the laptop
 
 - checkpoints in the rating pool (any `.pt` path in an agent description of
   `data/ratings/store-*.sqlite`);
-- checkpoints named by the run registry, the queue and the rating scripts (`docs/rewrite`,
+- checkpoints named by the run registry, the queue and the rating scripts (`docs/results`,
   `data/queue`, `data/ratings` and any `--reference-tree`; shell variables are expanded);
 - what a resume or fork needs: in each `checkpoints` folder the checkpoint `bnb.train --resume`
   takes (RL after BC, then the highest step; the same name in its `rank<k>` folders), every

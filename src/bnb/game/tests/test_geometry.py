@@ -48,7 +48,7 @@ def test_train_angle_is_from_the_nose_to_the_line_of_sight():
 def test_the_observation_reads_the_velocity_and_the_zone_distance():
     """Catches an observation scalar that drifts from the game: the world velocity is
     symlog(world_velocity / SPEED_SCALE), and the zone-distance scalar is symlog of minus the
-    boundary distance over ZONE_DISTANCE_SCALE (queue item 27: unclipped)."""
+    boundary distance over ZONE_DISTANCE_SCALE (unclipped)."""
     state = played()
     observation = core.observe(CONFIG, state, 0)
     own = observation.own

@@ -1,4 +1,4 @@
-"""The gradient decomposition (queue item 11, author 2026-11-28; ported from
+"""The gradient decomposition (author 2026-11-28; ported from
 v2-final:src/bnb/learn/gradients.py): each loss term's gradient over one minibatch, on a cadence
 (LearnConfig.gradient_diagnostics_every, every 16 updates by default), a diagnostic.
 
@@ -34,7 +34,7 @@ auxiliary heads are outside it):
   |g_actor| / (|g_actor| + |g_critic|), the actor the policy terms (surrogate, teacher or bc,
   entropy), the critic the value term.
 
-Under Adam a gradient share is not an update share (docs/rewrite/literature-loss-balance.md
+Under Adam a gradient share is not an update share (records:literature-loss-balance.md
 section 1.3). Cost: one eager forward per micro-batch of the minibatch and one backward per
 basic term with a non-zero coefficient (about 15); memory 2 x terms x parameters float32.
 """

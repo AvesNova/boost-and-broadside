@@ -1,4 +1,4 @@
-"""The game's rules from the author review (docs/rewrite/core-decisions.md): no clock (a wipe
+"""The game's rules: no clock (a wipe
 ends the game), the spawn rules, the training spawn and the one-tick action delay. Each test names
 the rule it guards."""
 

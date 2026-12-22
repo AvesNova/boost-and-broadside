@@ -36,7 +36,7 @@ FLOAT32_LINEARS = ("gru_hidden",)
 class Temporal(nn.Module):
     """Griffin's recurrent block and a gated MLP, each pre-normed and residual.
 
-    Initialisation (decided 2026-11-22; docs/rewrite/provenance-check.md section 4): the
+    Initialisation (decided 2026-11-22; records:provenance-check.md section 4): the
     decay as the paper's text, a^c uniform in [retention_low, retention_high], c =
     recurrence_exponent; the rest as the official recurrentgemma code: the gates LeCun
     normal (std 1/sqrt(width)) with zero biases; the two input branches N(0, 1/width); the

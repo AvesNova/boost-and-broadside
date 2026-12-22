@@ -2,10 +2,8 @@
 
 The scripted opponent: the yardstick that the evaluation rates against (1000 Elo), the BC
 teacher, and a population of personas around it. Plus a weaker deterministic chaser. A
-look-ahead scoring agent (design, steps and measurements:
-`docs/rewrite/sections/scripted-lookahead/progress.md`; decisions:
-`docs/rewrite/core-decisions.md` "Scripted look-ahead"); history (the rule-based BFM agent it
-replaced): `docs/rewrite/core-worklog.md`.
+look-ahead scoring agent (design, steps and
+measurements: `records:sections/scripted-lookahead/progress.md`).
 
 ## Entry points
 
@@ -96,7 +94,7 @@ label is a function of the observation.
    turn acceleration x flight time)^2) (`lead_error` 0.25 a reasoned choice, not tuned), the
    expected hit = damage x chance, its cost `fire_worth` ticks of my shield recharge, the soft
    range gate (`fire_range`, `fire_range_scale`) and the hard gun-ready gate (a game rule).
-   `fire_rule` picks the rest (item 20, 2026-11-29):
+   `fire_rule` picks the rest (2026-11-29):
    - 0, the **gated** trigger (`_gated_trigger`, the default): the aim gate at the lead point in
      target sizes (the full angular hit width, at least `target_size_minimum`, 1 deg, which
      binds beyond ~270 m) x `fire_tolerance` (logistic in log error, `fire_aim_scale`); worth it
@@ -109,9 +107,9 @@ label is a function of the observation.
      clearance from the line / `ally_clearance` hit radii) / s) (`_mate_clear`); s =
      `fire_gate_scale` (0.25). At k = 0 its window is about half the gated one at the same
      tolerance; at 500 m k = 2 is about the gated window at tolerance 1.
-   The default (the BC teacher, item 20): `fire_rule` 0, `fire_tolerance` 10 (`fire_uncertainty`
+   The default (the BC teacher): `fire_rule` 0, `fire_tolerance` 10 (`fire_uncertainty`
    4 for rule 1). Measured (mirrors and a round robin of 11 variants, 4v4 and 1v1, fields, fog,
-   zone; docs/rewrite/sections/trigger-20-progress.md): Elo rises with the window for both
+   zone; records:sections/trigger-20-progress.md): Elo rises with the window for both
    rules (the gun fires every tick and a miss costs only the firing tick's thrust cut: hits per
    shot fall, hits per minute rise); gated t6 / t3 / t10 lead (4v4 1105 / 1099 / 1086, 1v1 1040
    / 1039 / 1042, against the expected-value k 1 at 1000); the best expected-value variant (k 4,
@@ -135,11 +133,11 @@ crowd weight w = (m - 1) / (m - 1 + `crowd_half`) with m the crowd measure (`cro
 living ships) clamped to at least 1, so a duel reads the row itself. Applied once in `explain`
 (the `read` after the crowd), so every use of the row (kernel, trigger, power) sees it. All
 rows FIXED: `SAMPLED` and the persona draw are unchanged; `vector` is longer. Study:
-docs/rewrite/sections/lookahead-personas/results-2.md.
+records:sections/lookahead-personas/results-2.md.
 
 ## Numbers
 
-See `docs/rewrite/sections/scripted-lookahead/progress.md` (speed, usage, entropy, kills,
+See `records:sections/scripted-lookahead/progress.md` (speed, usage, entropy, kills,
 draws, duels, merge turn, the grouped stick change).
 
 ## The steady-flight table

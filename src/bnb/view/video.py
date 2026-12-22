@@ -52,8 +52,7 @@ SMALLEST_HALF = 1100.0  # m: the camera's smallest half height
 
 def camera_path(frames: list[Snapshot], arena: float, aspect: float) -> np.ndarray:
     """(T, 3) centre x, y and half height (m) per frame: the living ships' bounding box with a
-    margin, smoothed forward and backward (1 s), never cutting a living ship off
-    (docs/rewrite/sections/replay/replay.py's camera)."""
+    margin, smoothed forward and backward (1 s), never cutting a living ship off."""
     whole = arena * 1.08
     raw = np.zeros((len(frames), 3))
     need = np.zeros(len(frames))

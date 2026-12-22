@@ -1,5 +1,4 @@
-# Lemon thin air and ice thick air, green and magenta ships (the colour tool's second
-# preset, docs/rewrite/visual-mockups/test-lemon.png).
+# Lemon thin air and ice thick air, green and magenta ships.
 sky = "#FFFFFF"
 outside = "#EEF0F3"
 boundary = "#A8D8F0"

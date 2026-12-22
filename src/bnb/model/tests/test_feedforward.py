@@ -37,7 +37,7 @@ SIMBA = {"kind": "simba", "width": 296, "blocks": 2}
 KINDS = {"ffn": FFN, "simba": SIMBA}
 DEFAULT_PARAMETERS = 2_248_967
 # The baselines as the paper states them (src/bnb/model/NOTES.md, "Feed-forward baselines";
-# docs/rewrite/paper-experiments.md section D): the ego input's width with the default slot
+# records:paper-experiments.md section D): the ego input's width with the default slot
 # counts, and the parameters of FFN 2 x 256 and SimBa 296 x 2 with five value levels.
 PAPER_EGO_INPUT = 445
 PAPER_FFN_PARAMETERS = 825_031

@@ -4,7 +4,7 @@ written from the rating pool, the run manifest and the state registry (never by 
     python -m bnb.eval arms [--pool DIR] [--out FILE]
 
 A rated run is an RL checkpoint's averaged (ema) weights in the pool (`sd_elo.Pool.read`),
-placed in its run by the manifest's directory (docs/rewrite/runs.md). A pair is an arm and
+placed in its run by the manifest's directory (docs/results/runs.md). A pair is an arm and
 its control at one step each:
 
 - explicit: the decision agents of every arm test report (`POOL/*/report.json` of
@@ -64,7 +64,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 BASE = REPOSITORY.parent
 DEFAULT_POOL = BASE / "data" / "ratings"
 QUEUE_JOBS = BASE / "data" / "queue" / "jobs"
-PAGE_PATH = REPOSITORY / "docs" / "rewrite" / "arms-results.md"
+PAGE_PATH = REPOSITORY / "docs" / "results" / "arms-results.md"
 # Budget settings: a longer or shorter run of the same configuration.
 BUDGET_KEYS = ("run.bc_updates", "run.rl_updates")
 BUDGET_TAGS = ("+bc_updates=", "+rl_updates=")
@@ -1080,12 +1080,6 @@ def render(results: Results) -> str:
         ]
         lines.append("| " + " | ".join(cell(text) for text in row) + " |")
     lines += [
-        "",
-        "## Decisions",
-        "",
-        "The decisions taken on these results, with their reasons, are in the "
-        "[queue log](queue.md#log) and [arms-todo.md](arms-todo.md) (dated decisions and open "
-        "items); every run's row, verdict and rating output is in [runs.md](runs.md).",
         "",
         "## Left out",
         "",

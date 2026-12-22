@@ -1,5 +1,4 @@
-# Mint thin air and pink thick air, navy and amber ships: the brainstorm's favourite
-# (docs/rewrite/visual-mockups/map-vis.png and the colour tool's first preset).
+# Mint thin air and pink thick air, navy and amber ships.
 sky = "#FFFFFF"
 outside = "#EEF0F3"
 boundary = "#F49AC1"

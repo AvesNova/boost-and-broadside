@@ -968,7 +968,9 @@ def update(
         loss = surrogate - entropy_coefficient * entropy + teacher_weight * bc
                + value_coefficient * value + next_state_coefficient * next_state
                + next_state_horizon_coefficient * (the longer horizons' mean next state)
-               + hit_coefficient * hit
+               + hit_coefficient * hit + incoming_coefficient * incoming
+               + damage_coefficient * damage + seen_coefficient * seen
+               + enemy_action_coefficient * enemy_action (with that head)
     The BC stage (`cloning` True): no surrogate, the teacher's cross-entropy with weight
     bc_coefficient, the other terms as in RL, the entropy bonus included (author
     2026-11-24, on for the whole run; the critics learn the stage's own returns).
@@ -977,7 +979,7 @@ def update(
     `diagnose_heads` the diagnostics pass's (bnb.learn.diagnostics.diagnose: the heads' errors
     in game units, representation health; the same way).
     Every update also returns the
-    logging-22 measures (docs/rewrite/sections/logging-22.md): minibatch_loss's beyond the
+    logging-22 measures (records:sections/logging-22.md): minibatch_loss's beyond the
     terms (vectors as `<name>/<label>`, vector_labels), the critic's from the target pass
     (diagnostics.critic_metrics, the values at collection: out of sample), the optimiser's
     (`optimiser/clip_share` of the steps taken, `optimiser/gradient_norm_max`,

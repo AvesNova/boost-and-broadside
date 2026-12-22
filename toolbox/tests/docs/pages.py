@@ -253,13 +253,17 @@ class Page:
         ]
 
 
+# The run records: tables that the code writes, on the site and not held to the pages' rules.
+RECORDS = ("results/runs.md", "results/arms-results.md")
+
+
 def site_pages() -> list[Page]:
-    """Every Markdown page MkDocs builds: docs/ without `exclude_docs`."""
+    """Every written Markdown page MkDocs builds: docs/ without `exclude_docs` and RECORDS."""
     spec = excluded()
     return [
         Page(path)
         for path in sorted(DOCS.rglob("*.md"))
-        if not spec.match_file(path.relative_to(DOCS).as_posix())
+        if (name := path.relative_to(DOCS).as_posix()) not in RECORDS and not spec.match_file(name)
     ]
 
 

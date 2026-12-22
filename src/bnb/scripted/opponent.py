@@ -1,5 +1,5 @@
-"""The scripted opponent: a look-ahead scoring agent (author 2026-11-26, design in
-docs/rewrite/sections/scripted-lookahead/progress.md and core-decisions.md "Scripted look-ahead").
+"""The scripted opponent: a look-ahead scoring agent (its design and
+measurements: records:sections/scripted-lookahead/progress.md).
 
 One decision per living ship per call, from what its team's observation carries (its own team
 as it is, enemies as last seen: `bnb.game.core.enemy_view`), every ship characteristic read
@@ -1072,7 +1072,7 @@ def _trigger(state, ahead, enemies, enemy_slot, enemy_weight, read) -> Tensor:
 
 
 def _expected_value_trigger(error, distance, half_width, sideways, hit, cost, shield, ahead, read):
-    """The trigger's aim and gates as one expected value against its cost (item 20, author
+    """The trigger's aim and gates as one expected value against its cost (author
     2026-11-29), every factor smooth: the aim window is centred on the lead point, its
     half-width in metres (the target's half hit width + `fire_uncertainty` x the sideways
     uncertainty at the target, sigma) x `fire_tolerance`, as an angle at the distance, with the
@@ -1094,7 +1094,7 @@ def _expected_value_trigger(error, distance, half_width, sideways, hit, cost, sh
 
 
 def _gated_trigger(error, distance, half_width, hit, cost, shield, ahead, read):
-    """The gated trigger (the default, `fire_rule` 0; the rule before item 20): the aim gate
+    """The gated trigger (the default, `fire_rule` 0; the rule before 2026-11-29): the aim gate
     at the lead point in target sizes (the full angular hit width, clamped below by
     `target_size_minimum`) x `fire_tolerance`; worth it and the team-mate's line hard."""
     size = maximum(2.0 * torch.atan(half_width / distance), read("target_size_minimum", 1))

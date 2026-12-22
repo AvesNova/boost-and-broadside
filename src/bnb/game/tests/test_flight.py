@@ -1,4 +1,4 @@
-"""The flight model's design assumptions (docs/rewrite/core-decisions.md, "Flight physics").
+"""The flight model's design assumptions.
 
 Each test names the rule it guards. They fly one ship with `flight_tick` (or one game step) in
 `GameConfig()`; no fields.
@@ -167,7 +167,7 @@ def test_dive_at_an_empty_store_and_climb_at_a_full_store_do_nothing():
 def test_the_edges_taper_smoothly():
     """Smootherstep edges: climbing into the top band, the trade's rate falls continuously to zero
     and never reverses or overshoots the top. (At full climb rate the 5% band is crossed in a few
-    ticks with today's numbers: a tuning question, docs/rewrite/core-worklog.md.)"""
+    ticks with today's numbers.)"""
     _, stores = fly(0.8 * TOP, 0.9, STRAIGHT, CLIMB, 4.0)
     steps = [b - a for a, b in zip(stores, stores[1:])]
     assert all(x >= -1e-7 for x in steps)
@@ -254,7 +254,7 @@ def test_turn_rate_never_falls_with_speed_below_corner():
     coasting, the spawn store, float64, from half the 1 g speed). The peak is found on the dense
     grid itself, up to one step of tuning.performance's grid past its corner_speed_flown. Not
     Sustain (it peaks at the best sustained speed) nor Snap (its small rise toward the stall
-    near stall speed, docs/rewrite/sections/post-stall/progress.md step 8, an open item)."""
+    near stall speed)."""
     for ship_type, name in enumerate(card.TYPE_NAMES):
         row = tuning.row_of(name)
         c = double_constants(row=row)

@@ -1,8 +1,8 @@
-"""The categorical heads' prior biases (queue item 25, author 2026-11-29): each output bias
+"""The categorical heads' prior biases (author 2026-11-29): each output bias
 starts at the log of its target's measured marginal over the bins (Lin et al. 2017's prior
 initialisation, RetinaNet), with the last layer's weights small (orthogonal, gain 0.01), so a
 fresh head predicts the marginal whatever its input and the first updates are not spent
-learning the base rates (docs/rewrite/sections/heads-25.md "Initialisation").
+learning the base rates (records:sections/heads-25.md "Initialisation").
 
 The marginals are in priors.json beside this file, with their source: the mean HL-Gauss
 target (sigma 0.75 bins) over measured rows, which is the constant prediction with the least

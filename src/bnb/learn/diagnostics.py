@@ -1,4 +1,4 @@
-"""Training diagnostics beyond the loss terms (queue item 22, docs/rewrite/sections/logging-22.md):
+"""Training diagnostics beyond the loss terms (records:sections/logging-22.md):
 the policy's factor measures, the critic's fit and calibration from the target pass, the heads'
 errors in game units, representation health, the optimiser's update sizes. Diagnostics read
 and never write: the training's results are the same with every one of them on.

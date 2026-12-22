@@ -75,7 +75,7 @@ class LearnConfig:
     # advantage scaling are unchanged. Off: one head per rewarded level.
     single_critic: bool = False
     # The summed return's support: the per-row Monte Carlo returns of the per-level ranges'
-    # measurement (docs/rewrite/sections/returns-28.md section 1, data/returns-28) summed at
+    # measurement (records:sections/returns-28.md section 1, data/returns-28) summed at
     # the weights below: 0.1% / 99.9% 4v4 -14.50 / 19.49, 1v1 +-14.89, 16v16 -13.94 / 20.07,
     # so +-21 by the same rule (the largest, rounded out to two significant figures); clamped
     # at most 0.02%. Linear: the sum is the outcome's bimodal shape widened by the damage and
@@ -85,8 +85,8 @@ class LearnConfig:
     single_critic_bound: float = 21.0
     single_critic_knee: float = 0.0
 
-    # Returns: one discount and one GAE lambda for every level (queue item 28, author
-    # 2026-11-29; docs/rewrite/sections/returns-28.md). The discount defines the objective:
+    # Returns: one discount and one GAE lambda for every level (author
+    # 2026-11-29; records:sections/returns-28.md). The discount defines the objective:
     # every level asks the same long-run question (the value is the long-run expected return,
     # the advantage how much an action changed it), so damage and kill_death no longer stop
     # at 1.9 s and 3.3 s (v2's per-level 0.982 / 0.990 / 0.995 / 0.999 / 0.9997 with lambdas
@@ -102,7 +102,7 @@ class LearnConfig:
     discount: float = 0.9997
     gae_lambda: float = 0.97
     # Advantages are summed over levels and divided by their standard deviation over the
-    # update, the mean not subtracted (docs/rewrite/literature-recipe-1.md section 4).
+    # update, the mean not subtracted (records:literature-recipe-1.md section 4).
 
     # PPO.
     clip: float = 0.2
@@ -111,7 +111,7 @@ class LearnConfig:
     # `segments_per_update` x `segment_ticks` environment ticks (2,048 x 1 x 512 = 1,048,576).
     # Arm 3 (author 2026-11-29): one 512-tick segment instead of 4 x 128, so the recurrence
     # trains over 512 ticks (bullet awareness: who fired when, seconds back) with one stored
-    # start state per view instead of four; the league no longer depends on the shape (item 24).
+    # start state per view instead of four; the league no longer depends on the shape.
     # A view is one seat's segment (1.5 seats per environment with half self-play: 12,288
     # views); `minibatches` split the views, one optimizer step each.
     environments: int = 2048
@@ -122,7 +122,7 @@ class LearnConfig:
     # over a minibatch's micro-batches; every loss term is divided by its whole-minibatch
     # denominator). Also the batch of the critic's target pass. Speed only (the same recipe
     # to rounding), and per GPU: on the laptop's 4070 smaller is faster (smaller kernels stay
-    # in its 32 MB L2; docs/rewrite/sections/training-review-2.md section 2): a whole BC update
+    # in its 32 MB L2; records:sections/training-review-2.md section 2): a whole BC update
     # 124.8 s at 64, 111.2 at 16, 107.4 at 8 (2026-11-28, speed-5-progress.md), peak 5.1 ->
     # 1.3 GiB. Below 8 the host's ~6 ms per micro-batch binds. Re-measure on another GPU
     # (the 5090: 96 MB of L2, faster kernels, so the host binds at a larger size). 2 at 512
@@ -131,7 +131,7 @@ class LearnConfig:
     # The rollout's large records in pinned host memory, streamed (bnb.learn.store); False
     # keeps everything on the device. Ignored on the CPU.
     stream_rollout: bool = True
-    # Optimiser (docs/rewrite/literature-recipe-2.md section 4): Adam without weight decay,
+    # Optimiser (records:literature-recipe-2.md section 4): Adam without weight decay,
     # fused, global gradient clip; a step whose gradient norm is not finite is skipped. The
     # learning rate rises linearly over the stage's warm-up, then stays constant (or
     # cools down, below): `warmup_steps` Adam steps in RL (2 / (1 - beta2) at beta2 0.999: about
@@ -164,14 +164,14 @@ class LearnConfig:
     # Loss coefficients, fixed: every term is scale-free (the surrogate on normalised
     # advantages, every other term a cross-entropy or entropy in nats).
     # On the joint 42-way entropy, in both stages (author 2026-11-24, "on for the whole run,
-    # teacher phase included", core-decisions.md; applied in BC since 2026-11-28).
+    # teacher phase included"; applied in BC since 2026-11-28).
     entropy_coefficient: float = 0.003
     # 0.25 (author 2026-11-28 ~18:15; 0.05 before): the MuZero family's weight for a
     # categorical critic on a shared trunk (MuZero Reanalyse, Muesli, EfficientZero;
-    # docs/rewrite/literature-loss-balance.md item 2). 0.05 (author 2026-11-29, arm 3): in arm
+    # records:literature-loss-balance.md item 2). 0.05 (author 2026-11-29, arm 3): in arm
     # 2's RL the value term took 0.38 of the trunk gradient with the teacher on and 0.78 after,
     # mostly incoherent (two-halves agreement 0.34), leaving the policy 0.23. 0.1 (author
-    # 2026-11-29, queue item 28, with one discount for every level).
+    # 2026-11-29, with one discount for every level).
     value_coefficient: float = 0.1
     # 0.02 (review 2026-11-30, C6; 0.1 before; arm 5 rates it).
     next_state_coefficient: float = 0.02
@@ -181,13 +181,13 @@ class LearnConfig:
     # measurement behind it).
     next_state_horizon_coefficient: float = 0.02
     hit_coefficient: float = 0.05  # cross-entropy of the hit head, nats per labelled row
-    # The incoming-hit and damage heads (queue item 25, bnb.model.policy INCOMING_CLASSES),
+    # The incoming-hit and damage heads (bnb.model.policy INCOMING_CLASSES),
     # both nats per observed row (PROVISIONAL, as hit: the target's view of the same events;
     # the damage's cross-entropy is summed over the rows with a hit, so each such row weighs
     # as a row of any other per-ship head).
     incoming_coefficient: float = 0.05
     damage_coefficient: float = 0.05
-    # The seen head (queue item 27, author 2026-11-29; bnb.model.policy SEEN_RATE): nats per
+    # The seen head (author 2026-11-29; bnb.model.policy SEEN_RATE): nats per
     # own living row (PROVISIONAL, as hit).
     seen_coefficient: float = 0.05
     # The enemy-action head (branch feat/horizon-event-heads; ModelConfig.enemy_action_head:
@@ -275,7 +275,7 @@ class LearnConfig:
     # compile_shapes "dynamic"). Speed only: the rows
     # are independent, so the outputs equal one call's to rounding. Per GPU: on the laptop's
     # 4070 6 chunks (512 seats at 2,048 environments) made the BC tick 12% faster than 1
-    # (smaller kernels stay in its 32 MB L2; docs/rewrite/sections/training-review-2.md);
+    # (smaller kernels stay in its 32 MB L2; records:sections/training-review-2.md);
     # re-measure on another GPU (the 5090's L2 is 96 MB).
     policy_step_chunks: int = 6
 
@@ -283,8 +283,8 @@ class LearnConfig:
     # (LEVEL_NAMES order); the support adds the buffer columns beyond both ends
     # (bnb.model.value.buffered_centres), 63 bins uniform in each level's bin space
     # (bnb.model.value.symlog with value_knee; 0 linear). The learner owns the support.
-    # Measured 2026-11-29 under one discount, 0.9997 (queue item 28,
-    # docs/rewrite/sections/returns-28.md; the game of queue items 12-13: nose armour,
+    # Measured 2026-11-29 under one discount, 0.9997 (
+    # records:sections/returns-28.md; the game with nose armour,
     # circle deflector, sight egg, the shrinking zone, no clock): the default scripted agent
     # against itself under the training game, each living ship's discounted Monte Carlo
     # return to its episode's end, by the learner's reward and return code, at the weights
@@ -298,7 +298,7 @@ class LearnConfig:
     # -2.73 / 5.00 (extremes -3.93 / 8.35); kill_death -3.69 / 7.79, +-2.67, -3.98 / 9.93
     # (-5.26 / 13.3); outcome +-10 (its bound; |x| >= 10 x 0.9997^3,934 = 3.1 except draws).
     # At 4v4 99% of the returns lie in 50 / 41 / 31 of the 63 bins, the largest bin 6.8% /
-    # 15.3% / 6.2%. Until 2026-11-29 (damage 0.982, kill_death 0.990; item 15): +-5.6 and
+    # 15.3% / 6.2%. Until 2026-11-29 (damage 0.982, kill_death 0.990): +-5.6 and
     # +-8.2, the largest bin 35% (quiet ticks, every discounted event far off). Objective
     # levels: placeholders, no mode pays them yet.
     # The ranges above are the levels damage and kill_death, the halves' sums until
@@ -307,7 +307,7 @@ class LearnConfig:
     # monitoring below watches them).
     value_low: tuple[float, ...] = (-5.1, -5.1, -10.0, -10.0, -1.0, -1.0, -10.0)
     value_high: tuple[float, ...] = (5.1, 5.1, 10.0, 10.0, 1.0, 1.0, 10.0)
-    # Symlog knees by the event rule (queue item 28): one reward event's size x 0.9997^3,934
+    # Symlog knees by the event rule: one reward event's size x 0.9997^3,934
     # = 0.307, the least a single event can weigh in any return (the event at the longest
     # game's distance), so the bins resolve one event's smallest contribution. A hit: 8
     # points / damage_unit x 2.74 = 0.219 damage units, so 0.067; a kill or a death: 2.67
@@ -331,7 +331,7 @@ class LearnConfig:
     # pair keeps its parent level's weight (damage 2.74, kill_death 2.67), so the weighted sum
     # of the halves is the parent level's reward. The outcome is the anchor (10 a
     # win, v2's). Damage and kill_death are priced at what they are worth to the outcome
-    # (queue item 28, docs/rewrite/sections/returns-28.md section 2): a logistic fit of the
+    # (records:sections/returns-28.md section 2): a logistic fit of the
     # win on the material balance (alive difference, shield difference) over the default
     # scripted agent's 4v4 games, turned into the outcome's discounted value 10 (2P - 1)
     # 0.9997^(ticks to the end); a kill is paid the mean change of that value when the enemy
@@ -445,7 +445,7 @@ class LearnConfig:
     # The scripted personas in the league from RL's start, each (label, ((row, value), ...)):
     # named points of the scripted agent's parameters (bnb.scripted.PARAMETERS; rows not
     # named keep the yardstick's value). Placeholders (2026-11-27): four of round 1's
-    # spread-1 personas (docs/rewrite/sections/lookahead-personas/results.md, skill.json),
+    # spread-1 personas (records:sections/lookahead-personas/results.md, skill.json),
     # the strongest in 1v1 (persona14, 1319 / 974 Elo 1v1 / 4v4), in 4v4 (persona21,
     # 1079 / 1107), in both (persona27, 1248 / 1046) and persona09 (1284 / 1010), until the
     # persona study picks the league's personas.

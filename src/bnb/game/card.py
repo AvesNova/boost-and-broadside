@@ -12,7 +12,7 @@ the flight model's source, so a physics change re-solves the rows by itself:
   test, tuning.reference_of), then its design inputs (tuning.DESIGN_INPUTS: closed forms, e
   and the separation drag and thrust softness among them, and the top speed and best climb
   solved for the zero-lift drag and thrust power; tuning.design_row,
-  docs/rewrite/p51d-model.md "Design inputs").
+  records:p51d-model.md "Design inputs").
 
 The bullet's damage reference speed is not stored either (core._derived_characteristics).
 The stick levels (Sustain, Max, Snap) are shared rules (core.stick_table and its siblings; their
@@ -91,7 +91,7 @@ STALL_ANGLE = 0.2617993877991494
 INDUCED_DRAG_FACTOR = 66.348
 NOSE_FREQUENCY_FLOOR = 0.4997135491028137
 SPEED_FLOOR = 1.454166427889188e-06
-# Past the stall (docs/rewrite/sections/post-stall/literature.md): the lift falls smoothly and
+# Past the stall (records:sections/post-stall/literature.md): the lift falls smoothly and
 # monotonically to the flat plate's, POST_STALL_LIFT_FRACTION of the wing's maximum at 45 deg (a
 # flat plate's 1.2 over the P-51D's C_Lmax 1.6), and is 0 at 90 deg; the held vertical comes out
 # of the lift over POST_STALL_SHARE_WIDTH (radians) past the stall (core._path_lift); the drag
@@ -137,7 +137,6 @@ SIDE_GAP_FRACTION = (
 )
 SIDE_HEADING_JITTER = 0.2617993877991494  # "sides": noses within 15 degrees of the axis
 LN_SQRT2 = 0.5 * math.log(2.0)
-LN_2 = math.log(2.0)
 
 # Stick index to signed level; power index 0 coast, 1 dive, 2 climb.
 STICK_LEVELS = (0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0)

@@ -17,18 +17,9 @@ stick level is flown. The corner, best sustained and tightest sustained points a
 Energy rate (Ps) is the total specific energy rate, d(v^2/2 + store)/dt, shown as an
 altitude-equivalent rate in m/s at the game's gravity, as energy-manoeuvrability diagrams show
 Ps. Positive = gaining energy.
-
-    for theme in light dark; do THEME=$theme OMP_NUM_THREADS=4 PYTHONPATH=src \
-        uv run --no-sync python -m bnb.tool.doghouse; done
-
-Run as a script it writes doghouse-<type>-core[-real][-dark].png and
-doghouse-comparison-core[-dark].png into docs/rewrite/, where the committed ones are.
 """
 
-import argparse
 import math
-import os
-from pathlib import Path
 
 import matplotlib
 
@@ -43,25 +34,17 @@ from bnb.game import card, tuning  # noqa: E402
 from bnb.tool import flight_config, flown, units  # noqa: E402
 
 torch.set_num_threads(4)
-THEME = os.environ.get("THEME", "light")  # "dark": the dark-mode palette and surfaces
-OUT = Path(__file__).resolve().parents[3] / "docs" / "rewrite"
 DEGREES = 180.0 / math.pi
 TIME_FACTOR = tuning.TIME_FACTOR  # the game against real time
-DISPLAY_NAMES = {"p51d": "P-51D"}
 SPEED_TOP = (
     470.0  # game m/s at the game's time factor: the charts' right edge, scaled with the factor
 )
 SPEED_POINTS, STICKS = 226, np.linspace(0.0, 1.0, 201)
 # Reference palette (dataviz skill, references/palette.md): categorical slots 1-3, diverging
 # blue <-> red through a grey midpoint, chart surface and inks.
-if THEME == "dark":  # the reference palette's dark steps (validated against the dark surface)
-    SERIES = ("#3987e5", "#d95926", "#199e70")
-    SURFACE, INK, INK_2, MUTED, GRID = "#1a1a19", "#f0efec", "#c3c2b7", "#898781", "#2e2e2c"
-    DIVERGING = LinearSegmentedColormap.from_list("ps", ["#e66767", "#383835", "#3987e5"])
-else:
-    SERIES = ("#2a78d6", "#eb6834", "#1baf7a")
-    SURFACE, INK, INK_2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e7e6e2"
-    DIVERGING = LinearSegmentedColormap.from_list("ps", ["#e34948", "#f0efec", "#2a78d6"])
+SERIES = ("#2a78d6", "#eb6834", "#1baf7a")
+SURFACE, INK, INK_2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e7e6e2"
+DIVERGING = LinearSegmentedColormap.from_list("ps", ["#e34948", "#f0efec", "#2a78d6"])
 FLOWN = SERIES[1]  # the flown checks' markers
 matplotlib.rcParams.update(
     {
@@ -77,12 +60,9 @@ matplotlib.rcParams.update(
     }
 )
 # Line styles, shared by the lines and the legend's samples. The levels: Okabe-Ito's
-# colour-blind-safe blue, vermillion and bluish green (lighter steps on the dark surface); the
+# colour-blind-safe blue, vermillion and bluish green; the
 # two dashed levels drawn above the solid ones so where lines coincide both stay visible.
-if THEME == "dark":
-    MAX_COLOUR, SNAP_COLOUR, SUSTAIN_COLOUR = "#56b4e9", "#e69f00", "#2fc59a"
-else:
-    MAX_COLOUR, SNAP_COLOUR, SUSTAIN_COLOUR = "#0072b2", "#d55e00", "#009e73"
+MAX_COLOUR, SNAP_COLOUR, SUSTAIN_COLOUR = "#0072b2", "#d55e00", "#009e73"
 ENVELOPE_STYLE = dict(color=INK, linewidth=3.2, zorder=3)
 MAX_STYLE = dict(color=MAX_COLOUR, linewidth=1.6, zorder=4)
 SNAP_STYLE = dict(color=SNAP_COLOUR, linewidth=1.8, linestyle=(0, (5, 3)), zorder=5)
@@ -536,103 +516,3 @@ def sustained_figure(
         alignment="left",
     )
     return figure
-
-
-def _name(index: int) -> str:
-    return DISPLAY_NAMES.get(card.TYPE_NAMES[index], card.TYPE_NAMES[index])
-
-
-def doghouse(ship_type: int, lowest, checks, real: bool = False):
-    """The committed chart of a card type (inside tuning.flying of its row)."""
-    title = f"{_name(ship_type)}, doghouse" + (", real units" if real else "")
-    figure = doghouse_figure(title, lowest, real, TIME_FACTOR, checks)
-    suffix = "-core" + ("-real" if real else "") + ("-dark" if THEME == "dark" else "")
-    path = os.path.join(OUT, f"doghouse-{card.TYPE_NAMES[ship_type].replace('_', '-')}{suffix}.png")
-    figure.savefig(path, dpi=130, facecolor=SURFACE)
-    plt.close(figure)
-    return path
-
-
-def comparison(curves):
-    """Every type's full-stick and sustained turn against speed (from each line's lowest flown
-    speed). curves: per type (name, speeds, full-stick rate, sustained curve)."""
-    figure, axes = plt.subplots(3, 1, figsize=(6.4, 11), layout="constrained", facecolor=SURFACE)
-    panels = (
-        (
-            "turn rate, Snap and sustained (deg/s)",
-            lambda c: (c["full_rate"] * DEGREES, c["held"]["rate"] * DEGREES),
-        ),
-        (
-            "turn radius, Snap and sustained (m)",
-            lambda c: (c["speeds"] / c["full_rate"], c["held"]["radius"]),
-        ),
-        ("time for a sustained 360 (s)", lambda c: (None, 2 * math.pi / c["held"]["rate"])),
-    )
-    for ax, (title, pick) in zip(axes, panels):
-        style(ax)
-        for t, c in enumerate(curves):
-            full, held = pick(c)
-            if full is not None:
-                ax.plot(
-                    c["speeds"],
-                    full,
-                    color=SERIES[t],
-                    linewidth=2.0,
-                    label=f"{c['name']} Snap",
-                )
-            ax.plot(
-                c["speeds"],
-                held,
-                color=SERIES[t],
-                linewidth=2.0,
-                linestyle="--" if full is not None else "-",
-                label=f"{c['name']} sustained",
-            )
-        if "radius" in title:
-            ax.set_ylim(0, 800)
-        if "360" in title:
-            ax.set_ylim(0, 20)
-        ax.set_xlabel("speed (m/s)", color=INK_2)
-        ax.set_xlim(min(c["speeds"][0] for c in curves), max(c["speeds"][-1] for c in curves))
-        ax.set_title(title + ", coast, spawn store", color=INK, fontsize=10.5, loc="left")
-        ax.legend(fontsize=8, frameon=False, labelcolor=INK_2, ncol=2)
-    figure.supxlabel(
-        "Solid: Snap (instantaneous). Dashed: sustained (Ps >= 0). From each line's lowest\n"
-        "speed flown in the game.",
-        color=INK_2,
-        fontsize=8,
-        x=0.02,
-        ha="left",
-    )
-    path = os.path.join(OUT, f"doghouse-comparison-core{'-dark' if THEME == 'dark' else ''}.png")
-    figure.savefig(path, dpi=130, facecolor=SURFACE)
-    plt.close(figure)
-    return path
-
-
-if __name__ == "__main__":
-    argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    ).parse_args()  # no arguments: --help explains, anything else is refused
-    curves = []
-    for ship_type, name in enumerate(card.TYPE_NAMES):
-        with tuning.flying(tuning.row_of(name)):
-            lowest = lowest_speeds()
-            checks = flown_points(lowest)
-            print(
-                name, "lowest flown speeds (game m/s):", {k: round(v, 1) for k, v in lowest.items()}
-            )
-            print(name, "flown points:", checks)
-            for real in (False, True):
-                print(doghouse(ship_type, lowest, checks, real=real))
-            speeds = speed_axis(lowest)
-            full = tuning.level_lines(_row(), speeds, config=flight_config())["snap"]["rate"]
-            curves.append(
-                dict(
-                    name=_name(ship_type),
-                    speeds=speeds,
-                    full_rate=_from(full, speeds, lowest["snap"]),
-                    held=sustained_curve(lowest),
-                )
-            )
-    print(comparison(curves))

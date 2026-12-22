@@ -4,7 +4,7 @@ weights, the joint action's sample and the carry's reset at an episode start.
 
 bnb.learn's rollout (the live policy and the league's networks) and bnb.eval's runner all
 act through one agent tick (agent_step); the league's networks and the runner's seats share
-the per-network routing (routed_step: each network runs only on its own rows). Nothing here
+the per-network routing (route_rows: each network runs only on its own rows). Nothing here
 depends on the learner.
 """
 
@@ -16,7 +16,7 @@ import torch
 from torch import Tensor, nn
 from torch.func import functional_call
 
-from bnb.contract import SEAT_AXIS, Obs, random_keywords, split_joint
+from bnb.contract import Obs, random_keywords
 
 
 def precision(device, bf16: bool) -> torch.autocast:
@@ -190,58 +190,3 @@ def route_rows(mine: Tensor, width: int) -> tuple[Tensor, Tensor]:
     source = torch.zeros(width + 1, dtype=torch.long, device=mine.device)
     source = source.scatter(0, slot, torch.arange(rows, device=mine.device))[:-1]
     return source, rank
-
-
-def routed_step(
-    network_: Network,
-    mine: Tensor,
-    positions: Tensor,
-    view_of,
-    carry: Tensor,
-    offset: Tensor,
-    generator,
-    reset: Tensor | None = None,
-) -> tuple[Tensor, Tensor]:
-    """One network's moves on its own rows of R (capacity routing, mixture-of-experts style):
-    the rows where `mine` (R,) bool take the rows 0, 1, ... of a W-row batch in order (W =
-    positions.shape[0], never fewer than the network's rows), and the network runs once on
-    those W rows (`view_of(rows)` the view of the R-rows `rows` (W,), `carry` (blocks, R,
-    ...), `offset` (R, 2) and `reset` (R,) bool or None read at them). Returns the batch's
-    sampled actions (W, N, 3) and new carry (blocks, W, ...): row k is the network's k-th row
-    of R (merge_routed puts them back); padding rows (fewer of the network's rows than W) run
-    on row 0's input and are never read. No host read, and one compiled graph for every
-    network."""
-    source, _ = route_rows(mine, positions.shape[0])
-    view = view_of(source)
-    rows_carry = carry.index_select(SEAT_AXIS, source)
-    rows_reset = None if reset is None else reset.index_select(0, source)
-    step = network_step(
-        network_, view, rows_carry, offset.index_select(0, source), generator, rows_reset
-    )
-    return split_joint(step.joint), step.carry
-
-
-def merge_routed(
-    slot: Tensor,
-    actions: list[Tensor],
-    carries: list[Tensor],
-    action: Tensor,
-    carry: Tensor,
-) -> tuple[Tensor, Tensor]:
-    """The K networks' routed_step outputs back on their rows in one pass: row r of R with
-    `slot` (R,) long s >= 0 takes row k of network s's batch, k its rank among the rows of
-    slot s (route_rows' order); rows with slot -1 keep `action` (R, N, 3) and `carry`
-    (blocks, R, ...). actions, carries: the K networks' (W, N, 3) and (blocks, W, ...).
-    Returns (action, carry), the carry contiguous (a compiled graph is specialised on
-    strides, so the carry keeps one layout from tick to tick)."""
-    networks, width = len(actions), actions[0].shape[0]
-    valid = slot >= 0
-    owner = slot.clamp(min=0)
-    counts = torch.nn.functional.one_hot(owner, networks) * valid[:, None].long()
-    rank = counts.cumsum(0).gather(1, owner[:, None]).squeeze(1) - 1
-    read = torch.where(valid, owner * width + rank.clamp(min=0, max=width - 1), 0)
-    sampled = torch.cat(actions).index_select(0, read)
-    new_action = torch.where(valid[:, None, None], sampled, action)
-    new_carry = torch.cat(carries, SEAT_AXIS).index_select(SEAT_AXIS, read)
-    chosen = valid.view(*[1] * SEAT_AXIS, -1, *[1] * (carry.dim() - SEAT_AXIS - 1))
-    return new_action, torch.where(chosen, new_carry, carry).contiguous()

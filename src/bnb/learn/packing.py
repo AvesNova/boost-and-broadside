@@ -147,13 +147,6 @@ class PackLayout:
             row += part.rows
         return starts
 
-    def part_of_row(self, row: int) -> int:
-        """The part of packed row `row` (0 to rows - 1)."""
-        for index, start in reversed(list(enumerate(self.row_starts()))):
-            if row >= start:
-                return index
-        raise ValueError(f"row {row} is before the first part")
-
     def call_games(self, part: int) -> int:
         """Game tokens of the part's rows in the forward pass: G with "fixed_row", the part's
         own games with "row_per_size"."""

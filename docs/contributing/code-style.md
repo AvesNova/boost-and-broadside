@@ -1,13 +1,12 @@
 ---
-covers: [pyproject.toml, src/bnb/README.md, src/bnb/conftest.py, docs/rewrite/core-brief.md, .github/workflows/ci.yml]
+covers: [pyproject.toml, src/bnb/README.md, src/bnb/conftest.py, .github/workflows/ci.yml]
 reviewed: 2026-12-23 00:07
 ---
 
 # Code style
 
 The rules the code and its tests follow. Each rule here is either held by a check, which is
-named, or stated in one of two files, which is cited: `src/bnb/README.md` (the code's own
-notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" below).
+named, or a standard the project's owner set. `src/bnb/README.md` has the code's own notes.
 [Writing docs](writing-docs.md) covers the documentation.
 
 ## Tooling
@@ -18,8 +17,7 @@ notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" be
 - `ruff check .` and `ruff format --check .` must pass: CI's lint job runs both
   (`.github/workflows/ci.yml`). The rule sets, the line length and what is left out are in
   `[tool.ruff]`{.plain} in `pyproject.toml`.
-- Libraries are fine; a tooling-only one goes in an optional extra (the brief, Standards,
-  Code).
+- Libraries are fine; a tooling-only one goes in an optional extra.
 
 ## Tests
 
@@ -38,12 +36,9 @@ notes) and `docs/rewrite/core-brief.md` (the goals and standards; "the brief" be
   chooses is fine, unless it silently depends on a game value; then it is written as a
   share of that value. An external reference the code must reproduce is fixed and named
   once. A measured result is kept only as a bound derived from the game's values.
-- Tests name the assumption or bug they guard; no goldens without a reason (the brief,
-  Standards, Code).
+- Tests name the assumption or bug they guard; no goldens without a reason.
 
 ## Code
-
-From the brief (Standards, Code):
 
 - Full-word names everywhere; only universal abbreviations (`cos`, `exp`, `max`).
 - No legacy code, shims or dead options. A temporary compatibility layer is removed once
@@ -89,8 +84,6 @@ uv run --no-sync python -m bnb.eval versions --bump KIND --reason TEXT         #
 
 ## Measurement
 
-From the brief (Standards, Measurement):
-
 - Never state a number that was not measured. Mark provisional numbers as provisional.
 - Measure in proportion to the decision: the quick tests on every merge, the compile
   tripwire and one rough speed run only for hot-path changes, a careful quiet-machine
@@ -103,7 +96,8 @@ what it fails on.
 
 ## Notes and commits
 
-- One short `NOTES.md` per package: what is, and what is open (the brief, Standards,
-  Documentation). `src/bnb/README.md` lists them.
-- Small commits. A run traces to one committed set of settings (the brief, Standards,
-  Process).
+- One short `NOTES.md` per package: what is, and what is open. `src/bnb/README.md` lists them.
+- **Two citations point into git history.** `v2-final:PATH`{.plain} is a file of the previous
+  version, at commit d360a367. `records:PATH`{.plain} is a working note or a measurement
+  script from the time this version was written: `git show e8b19fd:docs/rewrite/PATH`{.plain}.
+- Small commits. A run traces to one committed set of settings.

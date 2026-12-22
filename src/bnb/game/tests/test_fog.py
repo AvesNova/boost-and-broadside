@@ -1,4 +1,4 @@
-"""Fog of war (docs/rewrite/core-decisions.md; docs/questions.md items 2 and 5). Each test names
+"""Fog of war. Each test names
 the rule it guards."""
 
 import dataclasses

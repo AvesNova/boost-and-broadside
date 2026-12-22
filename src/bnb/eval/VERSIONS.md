@@ -26,3 +26,5 @@ and record the new source hash.
 | game | 1 | f23315a0 | no behaviour change: Aggression dial input (ModelConfig.aggression_input, off by default; aggression=A agent spec): with it off the outputs are bitwise those of before; contract adds the gain and payment level names |
 | game | 1 | 4633ea8b | no behaviour change: the package renamed lean to bnb (names, comments and paths only; equal rollouts) |
 | inference | 1 | dab5d560 | no behaviour change: aggression levels as an input of the policy (91bd9e01): off by default; default and dial networks give identical rollouts before and after |
+| inference | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |
+| game | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |

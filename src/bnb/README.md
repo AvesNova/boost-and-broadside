@@ -16,11 +16,10 @@ results. Plain eager code that also compiles.
 
 Where things are written down:
 
-- Decisions (what the game and its training are for, and every deliberate change to the previous version): `docs/rewrite/core-decisions.md`.
-- Planned work and status: `docs/rewrite/core-backlog.md`. What was done, when and how it was
-  checked: `docs/rewrite/core-worklog.md`. Open items for the author: `docs/rewrite/author-review.md`
-  and `docs/questions.md`.
-- Measured speed, memory and compile time: `docs/rewrite/scoreboard.md`.
+- How each part works and why: `docs/explanation/`. What was tried and dropped: `docs/lessons/`.
+- Every run and what it scored: `docs/results/runs.md`, `docs/results/arms-results.md`.
+- Decisions, studies and measurements behind the numbers: a comment that cites `records:PATH`
+  means `git show e8b19fd:docs/rewrite/PATH` (`records:core-decisions.md` has the decisions).
 
 ## Commands
 

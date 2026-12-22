@@ -99,19 +99,19 @@ class NextStateColumn:
         )
 
 
-# The next-state columns (next_state_target). Measured 2026-11-28 (queue item 15, the
-# rules of items 12 and 13: nose armour, circle deflector, sight egg, the shrinking zone, no
+# The next-state columns (next_state_target). Measured 2026-11-28 (the
+# rules: nose armour, circle deflector, sight egg, the shrinking zone, no
 # clock) from the per-tick changes of living ships, the default scripted agent against
 # itself under the training game, 4v4 (1,024 environments x 8,000 ticks, 47M rows), 1v1
-# (2,048 x 8,000) and 16v16 (256 x 8,000); docs/rewrite/sections/calibrate-15/. Each range is
+# (2,048 x 8,000) and 16v16 (256 x 8,000); records:sections/calibrate-15/. Each range is
 # symmetric, +-the largest |0.1st| or |99.9th| percentile over the three team sizes, rounded
 # out (until 2026-11-28 +-the measured extreme, which left a quarter to a third of the bins
 # empty; the rare beyond goes into the buffer columns, at most 0.03% clamped). Knees from the
-# flat-core data rule (docs/rewrite/sections/scoreboard/symlog-preview.md) where it improves
+# flat-core data rule (records:sections/scoreboard/symlog-preview.md) where it improves
 # the occupancy: energy 21.8 -> 0.18 (56% of rows are exactly 0; the largest bin 72% -> 58%,
 # perplexity 4.7 -> 9.0); along, across, heading and speed keep theirs (the rule gives
 # 2.8e-3, 2.0e-5, no core and 0.166: no better or worse occupancy). The shield column (99.3%
-# of its rows exactly 0) was replaced by the incoming-hit and damage heads (queue item 25,
+# of its rows exactly 0) was replaced by the incoming-hit and damage heads (
 # author 2026-11-29; INCOMING_COLUMNS). 4v4 percentiles 0.1 / 99.9 (extremes):
 # along -0.352 / 0.325 (-1.68, 1.82), across -0.477 / 0.481 (-1.80, 2.03), heading -0.0385 /
 # 0.0385 (+-0.26), speed -3.37 / 1.83 (-10.1, 3.2), energy -380 / 439 (-672, 686); 1v1's
@@ -122,7 +122,7 @@ class NextStateColumn:
 # from a tick to that many ticks later for ships alive on both in one episode; the default
 # scripted agent against itself under the training game on the CPU, 4v4 (128 environments x
 # 3,000 ticks, 1.1M rows per horizon), 1v1 (512 x 2,000, 1.0M) and 16v16 (32 x 2,000, 0.55M);
-# docs/rewrite/sections/horizons-46/measure.py and its spread_*.json. The same run at one
+# records:sections/horizons-46/measure.py and its spread_*.json. The same run at one
 # tick gives 0.56, 0.58, 0.037, 3.5 and 470 against the columns' own ranges below.
 SPREAD_HORIZONS = (2, 4, 8, 16, 32, 64)
 SPREAD = {
@@ -142,18 +142,18 @@ NEXT_STATE_COLUMNS = (
     NextStateColumn("speed", 0.156, -3.6, 3.6, SPREAD["speed"]),  # metres per second
     NextStateColumn("energy", 0.18, -460.0, 460.0, SPREAD["energy"]),  # store units
 )
-# The bin count of every next-state column (queue item 25: one count per head, 2^n - 1;
-# docs/rewrite/sections/heads-25.md): 63 puts 4 to 5 bins across each column's median |change|
+# The bin count of every next-state column (one count per head, 2^n - 1;
+# records:sections/heads-25.md): 63 puts 4 to 5 bins across each column's median |change|
 # (along 3.8, across 4.8, heading 4.2, speed 5.4; the energy, 56% exact zeros, 3.6 across its
 # 90th percentile), the geometry heads' rule of about 4 bins across the finest scale (these
 # columns have no game scale finer than their own spread).
 NEXT_STATE_BINS = 63
 # The critic's bin count (63, unchanged): from 0, one hit (0.219 damage units) spans 9 bins of
-# the damage level, a kill (2.67 units) 15 of kill_death (the supports of queue item 28); the
+# the damage level, a kill (2.67 units) 15 of kill_death; the
 # outcome's bins are 0.36 units (about 120 ticks of the discount near a game's end).
 VALUE_BINS = 63
 
-# The incoming-hit record (queue item 25, author 2026-11-29): beside the next-state columns,
+# The incoming-hit record (author 2026-11-29): beside the next-state columns,
 # next_state_target records the damage each ship takes on the step by kind, shield points
 # before the shield's clamp (bnb.contract.StepOut: real bullets' and collisions'; the
 # boundary's is left out, a function of a position the ship already sees).
@@ -168,8 +168,8 @@ INCOMING_COLUMNS = ("bullet_damage", "collision_damage")
 # collision (155 of the 2,652 collision steps; the larger damage).
 # INCOMING_CLASS_FREQUENCIES: their measured shares, the initial biases: the default scripted
 # agent against itself, 4v4 under the training game, 256 environments x 4,000 ticks on the CPU
-# (finished games re-dealt; 2026-11-29, queue item 25,
-# docs/rewrite/sections/heads-25/collect_damage.py): 6.17M ship steps (every ship alive at
+# (finished games re-dealt; 2026-11-29:
+# records:sections/heads-25/collect_damage.py): 6.17M ship steps (every ship alive at
 # the step's start), 43,387 with a bullet hit only and 2,652 with a collision.
 INCOMING_CLASSES = ("none", "bullet", "collision")
 INCOMING_CLASS_FREQUENCIES = (0.99254, 0.00703, 0.00043)
@@ -182,7 +182,7 @@ INCOMING_CLASS_FREQUENCIES = (0.99254, 0.00703, 0.00043)
 # one bullet; 15 would give 4.3-point bins): 99% of the hit steps in 18 bins, the largest
 # 32% (the full bullets).
 DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
-# The seen head (queue item 27, author 2026-11-29): P(this ship is inside at least one living
+# The seen head (author 2026-11-29): P(this ship is inside at least one living
 # enemy's sight), the game's own sight test (bnb.game.sighted_by_enemy: the sight egg, the
 # tracking circle for a ship its enemies held on the tick before, the fields' cores blocking)
 # after the tick's step, as the step's perceive tests it; trained on the viewer's own living
@@ -190,8 +190,8 @@ DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
 # INCOMING_COLUMNS in next_state_target's record (0 or 1). SEEN_RATE: the measured share of
 # living ship steps in sight, the head's initial bias (log of the two classes' shares): the
 # default scripted agent against itself, 4v4 under the training game, 128 environments x 6,000
-# ticks on the CPU, finished games re-dealt (2026-11-29, queue item 27,
-# docs/rewrite/sections/heads-27/collect_seen.py): 2,677,655 of 4,555,159 ship steps (0.588;
+# ticks on the CPU, finished games re-dealt (2026-11-29:
+# records:sections/heads-27/collect_seen.py): 2,677,655 of 4,555,159 ship steps (0.588;
 # by the game's tick: 0.35 in the first 10 s, 0.67 to 33 s, 0.83 to 67 s, 0.89 after, as the
 # zone closes the teams in).
 SEEN_RATE = 0.588
@@ -200,14 +200,14 @@ SEEN_RATE = 0.588
 # event heads"; every one off by default, no parameter and no record column unless on).
 # Measured 2026-12-12 on the CPU, the default scripted agent against itself under the
 # training game, 4v4 (128 environments x 3,000 ticks), 1v1 (512 x 2,000) and 16v16 (32 x
-# 2,000), finished games re-dealt: docs/rewrite/sections/horizon-events/measure.py and its
+# 2,000), finished games re-dealt: records:sections/horizon-events/measure.py and its
 # events_*.json (horizons-46's sizes and method).
 #
 # The angle-of-attack column (ModelConfig.angle_column): the wrapped change of State.angle
 # (radians), one more next-state column at every horizon. The shield column
 # (ModelConfig.horizon_shield): the plain change of State.shield (shield points) at the
 # longer horizons only (98.9% of the one-tick rows are exactly 0 at 4v4, the reason the
-# one-tick column was dropped, queue item 25; 97.9% at 4 ticks, 86.0% at 64); its one-tick
+# one-tick column was dropped; 97.9% at 4 ticks, 86.0% at 64); its one-tick
 # range is `at`'s anchor and is never a head column. Ranges as SPREAD's: the largest |0.1st|
 # or |99.9th| percentile over the three team sizes, rounded out, of ships alive at both ends
 # in one episode (1.0M to 1.1M rows per horizon at 4v4 and 1v1, 0.5M at 16v16). 4v4 / 1v1 /
@@ -549,8 +549,8 @@ class ModelConfig:
     hit_classes: int = 3  # the hit head: miss, enemy, team-mate
     # Shares of the outcomes of every bullet that ended (ghosts included), 65.0M bullets of
     # the default scripted agent against itself, 4v4 under the training game, 1,024
-    # environments x 8,000 ticks re-dealt (2026-11-28, queue item 15: nose armour, circle
-    # deflector, the shrinking zone; docs/rewrite/sections/calibrate-15/). Before: 0.9865 /
+    # environments x 8,000 ticks re-dealt (2026-11-28: nose armour, circle
+    # deflector, the shrinking zone; records:sections/calibrate-15/). Before: 0.9865 /
     # 0.0110 / 0.0025 (1.6M bullets, the egg deflector). 1v1 0.9958 / 0.0042 / 0; 16v16
     # 0.9792 / 0.0141 / 0.0067.
     hit_class_frequencies: tuple[float, ...] = (0.9863, 0.0109, 0.0028)
@@ -1029,11 +1029,11 @@ class Spatial(nn.Module):
     The gate (Qiu et al. 2025, position G1): each head's attention output times
     sigmoid(W x), x the normed query token, before the output projection. W is extra output
     columns of the query projection with no bias, so it starts as the query projection does
-    (centred on 0.5), as the released code does (docs/rewrite/rotary-and-gate-check.md).
+    (centred on 0.5), as the released code does (records:rotary-and-gate-check.md).
     The map memory has its own norm and key/value projection; it is never a query.
 
     Initialisation: recurrentgemma's rule, as the temporal sublayer's
-    (docs/rewrite/literature-model-choices.md section 3): the input projections (query,
+    (records:literature-model-choices.md section 3): the input projections (query,
     key, value and gate; the map's key and value; the MLP's gate and up rows) N(0,
     1/fan_in); the output projection and the MLP's down projection N(0, s/fan_in), s = 2 /
     residual_layers.
@@ -1107,7 +1107,7 @@ def autocast_inputs(*tensors: Tensor) -> tuple[Tensor, ...]:
     """The tensors in autocast's dtype while autocast is on (else as they are): the casts
     autocast gives scaled_dot_product_attention, made explicit because under torch.func.vmap
     (the league's batched networks, bnb.learn.rollout.league_networks) autocast does not
-    cast the attention's inputs and the attention ran in float32 (queue item 29). Outside vmap
+    cast the attention's inputs and the attention ran in float32. Outside vmap
     the same values autocast would pass."""
     device = tensors[0].device.type
     if not torch.is_autocast_enabled(device):
@@ -1120,7 +1120,7 @@ class HeadGroup(nn.Module):
     """v2's HeadGroup: MLP heads reading the same token, each last(gelu(norm(first x))), the
     first projections one matrix. Initialisation: each head's block of `first` orthogonal with
     gain sqrt 2 (v2), each `last` orthogonal with gain 0.01 (near-uniform categoricals:
-    docs/rewrite/literature-model-choices.md section 3), biases zero (the caller may set a
+    records:literature-model-choices.md section 3), biases zero (the caller may set a
     last layer's bias)."""
 
     def __init__(self, inputs: int, hidden: int, outputs: tuple[int, ...], config: ModelConfig):

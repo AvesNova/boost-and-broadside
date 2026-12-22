@@ -126,8 +126,6 @@ class WandbLog:
         directory: Path | None,
         stage: str,
         config: dict,
-        wandb_directory: Path | None = None,
-        keep_id: bool = True,
     ) -> None:
         self.session, self.imported = None, False
         if mode not in MODES:
@@ -141,8 +139,8 @@ class WandbLog:
             )
             return
         self.name = run_name(directory, stage)
-        identifier = stored_id(directory if keep_id else None, stage)
-        root = Path(wandb_directory or directory)
+        identifier = stored_id(directory, stage)
+        root = Path(directory)
         try:
             import wandb
 

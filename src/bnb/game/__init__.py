@@ -1,4 +1,4 @@
-"""The game step: elimination with no shrink on one fixed map."""
+"""The game step: elimination, its zone shrinking until one team is left."""
 
 from .core import (
     GameConfig,

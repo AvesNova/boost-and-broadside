@@ -14,7 +14,7 @@ pairings: scripted against scripted, networks against scripted agents and agains
 other. The scripted agent runs once per tick for every ship with every parameter row as a
 per-ship tensor (rows_of), so new vectors never compile a new graph. The 2E seats (seat A of
 every environment, then seat B) are routed to their networks as the training league routes
-its environments to its members (bnb.model.agent.routed_step, mixture-of-experts style):
+its environments to its members (bnb.model.agent.route_rows, mixture-of-experts style):
 each network runs once per tick on its own seats only, padded to a width W the host sets per
 segment (the network's seats in play plus those of the games the segment may start), from
 the seat's team view through the agent tick training uses (bnb.model.agent.network_step: the

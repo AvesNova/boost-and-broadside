@@ -43,7 +43,7 @@ GLOBAL_COLUMNS = (
     "alive_log_ratio",
 )
 GLOBAL_FEATURES = len(GLOBAL_COLUMNS)
-# Per-field observation row: radius over 1000 m and the level as ln n (queue item 27, author
+# Per-field observation row: radius over 1000 m and the level as ln n (author
 # 2026-11-29: the band width, the same 160 m on every field, dropped; the level in half-octaves
 # over 2 became ln n, the ship's medium input's units; v2's inputs.py had all three).
 FIELD_FEATURES = 2
@@ -175,16 +175,15 @@ def compile_dynamic(function):
     """`function` under torch.compile with dynamic sizes, duck sizing turned off for the
     process (the one place it is set): with it on, two sizes equal at the first call (ship
     slots and field slots at 5v5) are tied and a new team size recompiles; off, each graph
-    compiles once for every team size, environment count and batch size
-    (docs/rewrite/scoreboard.md). Python floats are folded into the graph as constants, as
-    a static graph folds them (Dynamo's specialize_float, set here for the process): left
-    dynamic, every float the game reads (its config, the ship card's uniform constants,
-    module constants: about 120 in the network tick's game half) is a graph input, and
-    Dynamo traces the frame twice (its float pass restarts the analysis), which doubles the
-    trace and the AOT work of the first call. A float that changes between calls compiles a
-    new graph. For evaluation across sizes (crossover); a training run compiles static
-    (compile_graph). The inductor and triton caches default to ~/.cache/bnb-inductor when
-    TORCHINDUCTOR_CACHE_DIR is not set."""
+    compiles once for every team size, environment count and batch size. Python floats are folded
+    into the graph as constants, as a static graph folds them (Dynamo's specialize_float, set here
+    for the process): left dynamic, every float the game reads (its config, the ship card's uniform
+    constants, module constants: about 120 in the network tick's game half) is a graph input, and
+    Dynamo traces the frame twice (its float pass restarts the analysis), which doubles the trace
+    and the AOT work of the first call. A float that changes between calls compiles a new graph. For
+    evaluation across sizes (crossover); a training run compiles static (compile_graph). The
+    inductor and triton caches default to ~/.cache/bnb-inductor when TORCHINDUCTOR_CACHE_DIR is not
+    set."""
     import torch._dynamo.config as dynamo_config
     import torch.fx.experimental._config as fx_config
 

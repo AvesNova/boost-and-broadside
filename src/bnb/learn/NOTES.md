@@ -1,8 +1,6 @@
 # src/bnb/learn and src/bnb/train.py
 
-The learner: rollouts, a BC stage, RL against a league, weight averages, checkpoints. Decisions:
-`docs/rewrite/core-decisions.md`; history: `docs/rewrite/core-worklog.md` (and this file's git
-log: the long notes before step L1). Evaluation is its own package (`src/bnb/eval/NOTES.md`).
+The learner: rollouts, a BC stage, RL against a league, weight averages, checkpoints. Evaluation is its own package (`src/bnb/eval/NOTES.md`).
 
 ## Entry points
 
@@ -135,7 +133,7 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   half against the scripted agent). Loss: cross-entropy of the 42-way policy against the scripted
   teacher's full distribution (its joint over the 42 actions, flight x fire, `bnb.scripted.Choice`) at 1.0, plus the
   entropy bonus (0.003, as RL: author 2026-11-24, "on for the whole run, teacher phase
-  included"; applied since 2026-11-28, item 11), value and the auxiliary heads; no
+  included"; applied since 2026-11-28), value and the auxiliary heads; no
   surrogate. 96 updates (100.7M ticks at 2,048 x 1 x 512), the learning rate warmed up over
   `bc_warmup_steps` (512 Adam steps, 4 of the 96 updates; RL's `warmup_steps` 2,000). The hand-off is
   the stage's EMA, with a fresh optimiser, warm-up, league and averages.
@@ -152,7 +150,7 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   (`test_recipe.py`: a handful of early won games do not trip the gate). The removal also
   dropped `teacher_weight` from the logs and the gradient diagnostic's `teacher` term; both
   are back.
-- **The scripted agent where it is used** (2026-11-28, item 6; audit findings 5 and 6):
+- **The scripted agent where it is used** (2026-11-28; audit findings 5 and 6):
   `rollout.scripted_moves` calls it on the league environments every tick (the scripted slots'
   moves; rows playing networks are computed and unused) and, while the teacher is used (BC; RL
   until the term is off for good: `collect(teacher=...)` from bnb.train), on the self-play
@@ -176,12 +174,11 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   constant.
 - **PPO:** clip 0.2; no KL stop (`approximate_kl_epoch_<k>` logged, a warning above 0.02);
   advantages summed over levels and divided by their standard deviation, mean kept.
-- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29, queue item 28; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.02 (0.1 before 2026-11-30), hit 0.05, entropy
+- **Loss coefficients** (fixed, on scale-free terms): value 0.1 (author 2026-11-29; 0.25 from 2026-11-28, literature-loss-balance.md; 0.05 in arm 3 and before 2026-11-28), next-state 0.02 (0.1 before 2026-11-30), hit 0.05, entropy
   0.003 on the joint 42-way entropy in both stages; the incoming-hit and damage heads
-  (PROVISIONAL, queue item 25, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL,
-  queue item 27, as hit) 0.05. The pair, field-edge and map-edge terms are gone (queue item
-  27, author 2026-11-29; below).
-- **Incoming hit and damage** (queue item 25, author 2026-11-29; src/bnb/model/NOTES.md): the
+  (PROVISIONAL, 2026-11-29, as hit) 0.05 each; the seen head (PROVISIONAL, as hit) 0.05. The pair, field-edge and map-edge terms are gone
+  (author 2026-11-29; below).
+- **Incoming hit and damage** (author 2026-11-29; src/bnb/model/NOTES.md): the
   target's view of the step's hits, from the next-state record's last two columns (the
   damage the ship took from bullets and from collisions; no new rollout record, the store
   keeps the record float16). Both on the `observed` rows (alive at the step's start: the
@@ -191,7 +188,7 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   weighs as a row of any other per-ship head, and the term's size follows the hit rate; the
   minibatch's hit count is not among the store's counts). Longer horizons (4, 16, 32 ticks)
   are planned and would mask the rows whose horizon passes a segment's or episode's end.
-- **Seen** (queue item 27, author 2026-11-29; src/bnb/model/NOTES.md "Seen head"): P(in a living
+- **Seen** (author 2026-11-29; src/bnb/model/NOTES.md "Seen head"): P(in a living
   enemy's sight after the step), nats per own row, on the viewer's own living rows only (an
   enemy's "seen by us" is observed). The label is the next-state record's last column,
   computed in `advance` by the game's sight test (`sighted_by_enemy` of the state after the
@@ -209,23 +206,23 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
   tick (`store.unresolved_rows`, in `end_segment`: the 11 rows before each such end;
   2026-11-28, training-review-2 part 1).
 - **Returns:** one discount (0.9997, a 111 s horizon) and one GAE lambda (0.97) for every
-  level (`LearnConfig.discount`, `gae_lambda`; queue item 28, author 2026-11-29; v2's
+  level (`LearnConfig.discount`, `gae_lambda`; author 2026-11-29; v2's
   per-level 0.982 / 0.990 / 0.995 / 0.999 / 0.9997 and 0.81 / 0.90 / 0.95 / 0.97 / 0.97
   until then). The discount defines the objective, so every level asks the same long-run
   question; lambda is the bias-variance lever (gamma lambda's horizon 33 ticks on every
   level). The levels keep separate value heads (the Hybrid Reward Architecture, van Seijen et
-  al. 2017). docs/rewrite/sections/returns-28.md.
+  al. 2017). records:sections/returns-28.md.
 - **Rewards:** v2's levels, damage and kill_death each split in two halves since 2026-12-19
   (the objective levels off by default). Weights: the outcome 10 a
   win (the anchor); damage 2.74 per 100 points (both halves) and kill_death 2.67 a kill (both
   halves), each priced at its
   measured worth to the outcome (a logistic fit of the win on the material balance over the
-  default scripted agent's 4v4 games, as the outcome's discounted value; queue item 28): under
+  default scripted agent's 4v4 games, as the outcome's discounted value): under
   the one discount they are close to potential-based shaping of the outcome. One win = 3.7
-  kills = 46 hits. Value supports from measured returns (2026-11-29, queue item 28, under the
+  kills = 46 hits. Value supports from measured returns (2026-11-29, under the
   one discount; the default scripted agent, 1v1, 4v4 and 16v16; Monte Carlo returns, a
   perfect critic's target, which bound the bootstrapped lambda-returns of a converged
-  critic): damage +-5.1 (+-5.6 under item 15's 0.982), kill_death +-10 (+-8.2), outcome +-10,
+  critic): damage +-5.1 (+-5.6 under a discount of 0.982), kill_death +-10 (+-8.2), outcome +-10,
   objective levels +-1 (placeholders); each symmetric, the largest |0.1st| or |99.9th|
   percentile over the three sizes rounded out, 57 bins across the range plus 3 buffer columns
   of the same width beyond both ends (63 bins; src/bnb/model/NOTES.md). Damage and kill_death
@@ -280,8 +277,8 @@ log: the long notes before step L1). Evaluation is its own package (`src/bnb/eva
 
 ## The league
 
-Every member resident (`pool.py`; option 3, author 2026-11-29: the queue's item 24;
-docs/rewrite/sections/league-24-progress.md). Before it, level 1 loaded members into K = 12
+Every member resident (`pool.py`; option 3, author 2026-11-29;
+records:sections/league-24-progress.md). Before it, level 1 loaded members into K = 12
 slots by their shares and an unloaded slot drained until its last game ended; with the
 shrinking zone a game lasts up to 3,934 ticks (31 updates at 1 x 128 ticks), so at 8,192
 environments all spares sat draining, new snapshots got no games and the mix froze (arm2,
@@ -331,9 +328,9 @@ environments all spares sat draining, new snapshots got no games and the mix fro
 - Compute: every network slot runs on W = C rows in one batched call (`league_networks`:
   torch.func.vmap over the S slots' weights, which `League.prepare` stacks once per segment,
   the matmul weights in bf16 under bf16; a free slot runs a filler no row reads), routing and
-  merge in the same graph (queue item 29: the per-slot calls, one graph called once per slot
+  merge in the same graph (the per-slot calls, one graph called once per slot
   holding weights, were host-bound, 1.04 ms of host time each, 16.6 of the league's 18.7 ms a
-  tick at the cap; batched 9.8 ms, docs/rewrite/sections/perf-29.md). Simulated network calls per tick
+  tick at the cap; batched 9.8 ms, records:sections/perf-29.md). Simulated network calls per tick
   16 (before: 13) and rows 1.13 L (before: 1.34 L) at 2,048 x 4 x 128; 16 (before: 9) and 1.13 L (0.92
   L) at 8,192 x 1 x 128 with 4 spares. The EMA plays from RL's first tick, so the routing
   compiles there and never again (`test_the_league_tick_is_static_through_loads_unloads_and_duplicates`).
@@ -346,7 +343,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   and the generators' states. Each snapshot's weights are written once to `DIR/snapshots/`.
   `--resume` continues with the checkpoint's settings and plan, giving the same updates as a run
   that never stopped (to rounding; `test_train.py`).
-- Stop and pause (item 19, author 2026-11-28 ~19:55): SIGTERM or SIGINT asks the run to stop; it
+- Stop and pause (author 2026-11-28 ~19:55): SIGTERM or SIGINT asks the run to stop; it
   finishes the update in progress, writes a checkpoint like the periodic ones (off the 10M
   schedule: `DIR/checkpoints/<stage>_<steps>.pt`), prints `<stage>: stopped after update N ...`
   and exits 0; a second signal ends the process by that signal (no checkpoint; the last one stays
@@ -357,7 +354,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   units with `systemd-run --user -p TimeoutStopSec=300 -p KillMode=mixed ...` (mixed: SIGTERM to
   the trainer only; W&B's service and compile workers are killed after it exits, not before).
   The check and the logging are host code between updates, outside every compiled graph.
-- W&B (item 19): one W&B run per stage in v2's project `boost-and-broadside-v2`, named
+- W&B: one W&B run per stage in v2's project `boost-and-broadside-v2`, named
   `<DIR>-<stage>` (`<parent>-<stage>` when DIR is named for the stage, e.g.
   runs/dry-2026-11-28/bc -> dry-2026-11-28-bc), grouped by the base name, id kept in
   `DIR/wandb.json` so `--resume` continues the same W&B run (resume="allow"). The x-axis is
@@ -400,7 +397,7 @@ the ones made before the option existed.
   spread (`spread_handicap`): h' = h + Normal(0, `lopsided_spread`) (0.25 doublings), clipped to
   [0, the top rung's log2 ratio]; at spread 0 h' = h with no draw (the deals and the generator's
   stream as without the setting). Then the two rungs around h' by linear interpolation in log2
-  ratio (`rung_weights`, `lower_rung`), so the expected log2 ratio is h away from the clips (a
+  ratio (`lower_rung`), so the expected log2 ratio is h away from the clips (a
   member near 0 or the top gets games pushed inwards: at h = 0 half its games are 4v4, the rest
   above) and fractional ratios come from the mix. The spread spreads each member's games over
   more rungs, so its value is learnt over a band of ratios rather than at one or two. The draw
@@ -575,14 +572,14 @@ names are unchanged; the one-tick loss is the same arithmetic.
   78.2, 4: 80.5, 8: 84.4 (8 without graphs: 84.5): 2 stays the fastest. `policy_step_chunks` 1: collect
   14.07 s against 13.50 s at 6. The collect tick is GPU-bound (26 ms, 25 ms of kernels).
 
-- Teacher 6 (2026-11-28, `docs/rewrite/sections/teacher-6-progress.md`, the real trainer, 3
+- Teacher 6 (2026-11-28, `records:sections/teacher-6-progress.md`, the real trainer, 3
   updates): the store 3,345.5 -> 2,601.5 MiB with the teacher (its record 1,008.1 -> 264.0
   MiB), 2,337.4 MiB once the term is off; RL collect segment with the teacher off 3.07 ->
   2.71 s (-2.8 ms a tick, -1.4 s an update); BC speed unchanged; the BC losses equal to the
   shown digits; the teacher's BC cross-entropy from the compact record equals the joint
   record's to 1.2e-7 relative.
 
-- Speed 5 (2026-11-28, `docs/rewrite/sections/speed-5-progress.md`; core 2b7bc58e against
+- Speed 5 (2026-11-28, `records:sections/speed-5-progress.md`; core 2b7bc58e against
   the branch, quiet machine): micro-batches 64 -> 8 views, a whole BC update on the real
   trainer 124.8 -> 107.4 s (16: 111.2), peak 5.1 -> 1.3 GiB, the BC loop 7,605 -> 8,711
   steps/s; the live policy in 6 seat chunks, BC tick 25.34 -> 20.87 ms, RL tick (EMA, 2 slot
@@ -593,14 +590,14 @@ names are unchanged; the one-tick loss is the same arithmetic.
 - Loop speed (2026-11-27, before the two-level league): BC 8,255 steps/s, 127.0 s per update
   (collect plus update); the update alone 114.5 s (149.1 ms per micro-batch), peak allocated
   4.74 GiB.
-- Geometry heads (2026-11-28 ~04:56, quiet machine, `docs/rewrite/sections/heads-8c/cost.py`):
+- Geometry heads (2026-11-28 ~04:56, quiet machine, `records:sections/heads-8c/cost.py`):
   the compiled update per micro-batch of 64 views x 128 ticks, 4v4: off 150.2 ms, K = 4 162.1
   (+8%), K = 8 165.4 (+10%), every pair (28 + 80) 193.1 (+29%); peak allocated 4.24 / 4.57 /
   4.59 / 5.38 GiB; most of K = 8's cost is fixed (per-ship projections, targets, edge column).
 - League side, two levels (2026-11-27, back to back with the one-level league): the RL tick
   27.9 ms with no snapshot (EMA, 2 x 107 rows; one-level 24.1, no network), 28.6 ms with 1
   (26.4), 33.1 ms with 12 (32.5); the BC tick 25.5 ms (24.2: the per-row scripted parameters,
-  1.3 ms). Share tracking and the smoke run: docs/rewrite/sections/league-pool/.
+  1.3 ms). Share tracking and the smoke run: records:sections/league-pool/.
 - Compile (baseline reset 2026-11-28 ~09:48 on `teacher-6`: 6 graphs, act 555 traced
   operations and scripted_actions 5,258 (the scripted call out of act, traced once for both
   of its calls), advance 3,306, minibatch_loss 1,645, slot_actions 720, merge_league 27; cold
@@ -615,7 +612,7 @@ names are unchanged; the one-tick loss is the same arithmetic.
   after that baseline, the likely cause, not bisected); the seat chunks then cut act's
   operations (the step traced once) and add about 3-4 s of cold compile. The
   compile tripwire (`compile_check.py`) fails on any graph break, new graph, recompile, or a
-  function's traced operations over 10% above its baseline (`docs/rewrite/scoreboard.md`
+  function's traced operations over 10% above its baseline (`records:scoreboard.md`
   "Compile time"). Run it at the end of every step:
 
       PYTHONPATH=src python toolbox/benchmarks/compile_check.py
@@ -843,7 +840,7 @@ inside the horizon's budget, each of its K columns weighing 1 / K of
 the angle column does at every horizon (C 5 to 6). With everything on, K = 10, so a longer
 horizon's five original motion columns weigh 5/10 of what they did. The one-tick horizon
 has no head column; the one-tick hit, incoming, damage and seen terms keep their own
-coefficients as before (core-decisions.md has the open question). With every option off
+coefficients as before. With every option off
 the arithmetic is as before, operation for operation (`training.minibatch_loss` takes the old
 expression when a horizon has no extra column), and the loss is bitwise the same.
 
@@ -898,7 +895,7 @@ kernels) and the log-softmaxes. A narrower hidden layer for this group would be 
 
 Tests: `test_horizon_events.py`.
 
-## Gradient decomposition (item 11, 2026-11-28)
+## Gradient decomposition (2026-11-28)
 
 `bnb.learn.gradients`, ported from v2 (v2-final:src/bnb/learn/gradients.py), on by default at N = 16:
 `LearnConfig.gradient_diagnostics_every` N > 0 (0 turns it off) (or `bnb.train --gradient-diagnostics-every N`)
@@ -908,7 +905,7 @@ compiled: the training graphs are unchanged) and returns its weighted terms; eac
 gradient (coefficient applied, before the clip) is summed over two halves of the minibatch's
 micro-batches. Terms: surrogate (0 in BC), the teacher cross-entropy (`bc` in BC, `teacher` in
 RL), entropy (the bonus with its sign), value (and `value_<level>`), next_state (and
-`next_state_<column>`), hit, incoming, damage, seen (until item 27 also pair and
+`next_state_<column>`), hit, incoming, damage, seen (until 2026-11-29 also pair and
 `pair_<column>`, field, edge). Measures: norm and share
 of the step (<g_t, g> / |g|^2, the top-level shares sum to 1) per scope (`model`, `trunk`),
 pairwise trunk cosines, group agreement, coherent fraction between the halves, the next-state
@@ -919,11 +916,11 @@ norm, cosine with the policy term, coherent fraction) and a `gradients_json` lin
 measure. The pass draws nothing, leaves .grad alone, and the training's results are the same
 with it on (tests). Cost: one eager forward per micro-batch of the minibatch and a backward per
 non-zero term (about 15). First measurement:
-docs/rewrite/sections/gradients-11-progress.md.
+records:sections/gradients-11-progress.md.
 
-## Logging (item 22, 2026-11-29)
+## Logging (2026-11-29)
 
-The review, the v2 cross-check and the costs: docs/rewrite/sections/logging-22.md. Beside the
+The review, the v2 cross-check and the costs: records:sections/logging-22.md. Beside the
 loss terms (names kept), every update logs (all defaults on):
 
 - `critic/`: per level `explained_variance` (1 - Var(G - V) / Var(G), V the values stored at
@@ -941,8 +938,7 @@ loss terms (names kept), every update logs (all defaults on):
 - `heads/`: `next_state/<column>` (nats per column), `hit/{predicted,
   realised}_{enemy,team}`, `incoming/{predicted,realised}_{bullet,collision}` and
   `incoming/base_rate_nats` (the log-loss of the measured class shares, the head's initial
-  prediction, against the `incoming` loss; item 25), `seen/{predicted,realised,base_rate_nats}`
-  (item 27). Loss terms `incoming`, `damage` and `seen`.
+  prediction, against the `incoming` loss), `seen/{predicted,realised,base_rate_nats}`. Loss terms `incoming`, `damage` and `seen`.
 - `optimiser/`: `clip_share` (steps whose norm exceeded the clip), `gradient_norm_max`,
   `parameter_norm/<module>`, `update_ratio/<module>` (|w after - w before| / |w before| over
   the update; one copy of the weights).
@@ -1009,7 +1005,7 @@ simpler ones) and in how its errors reach the advantage.
 - Support: +-`single_critic_bound` (21) in return units, linear (`single_critic_knee` 0), in
   place of `value_low` / `value_high` / `value_knee` (`LearnConfig.value_range`). Measured as
   the per-level ranges were: returns-28's per-row Monte Carlo returns (data/returns-28,
-  docs/rewrite/sections/returns-28.md section 1) summed at the weights: 0.1% / 99.9% 4v4
+  records:sections/returns-28.md section 1) summed at the weights: 0.1% / 99.9% 4v4
   -14.50 / 19.49, 1v1 +-14.89, 16v16 -13.94 / 20.07, rounded out to +-21 (clamped at most
   0.02%; the per-level bounds' sum would be +-25.1). Linear spreads the sum best (perplexity
   30.6 / 24.0 / 31.8 of 63 bins at 4v4 / 1v1 / 16v16; 20.2 / 14.3 / 23.6 at the kill's knee

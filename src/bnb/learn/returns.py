@@ -75,7 +75,7 @@ def generalised_advantages(
     tick; done: (T, E) bool, the episode ended on that tick (a time-limit end is a true
     termination: nothing is bootstrapped across it), or (T, E, N) per ship slot (a packed
     row's slots, each its game's); discount, gae_lambda: per tick, the same
-    for every level (LearnConfig.discount, gae_lambda; queue item 28).
+    for every level (LearnConfig.discount, gae_lambda).
     `value` and `bootstrap` are the critic's values on the valued rows (`own`), its living
     team-mates' mean value on a fallen ship's rows (fallen_team_values) and zero elsewhere.
 

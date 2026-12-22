@@ -412,7 +412,7 @@ class League:
         """The lopsided league's rung for the league environments in `done` (L,) bool, drawn
         from their (new) `member`'s handicap h: h' = h + Normal(0, lopsided_spread) within
         [0, the top rung's log2 ratio] (h itself at spread 0, no draw), then the two rungs
-        around h' (rung_weights); the others keep `split` (L,) long. Counts the draws in
+        around h' (lower_rung); the others keep `split` (L,) long. Counts the draws in
         split_dealt. In the tick: no host reads."""
         handicap = spread_handicap(
             self.handicap.index_select(0, member.clamp(min=0)),
@@ -1437,17 +1437,6 @@ def rung_log_ratios(rungs: tuple[tuple[int, int], ...], device=None) -> Tensor:
     return torch.tensor(
         [math.log2(league / live) for live, league in rungs], dtype=torch.float32, device=device
     )
-
-
-def rung_weights(handicap: Tensor, log_ratios: Tensor) -> Tensor:
-    """(..., K) each rung's share for handicaps `handicap` (...,) in doublings: the two rungs
-    around h by linear interpolation in log2 ratio (so the expected log2 ratio is h), all on
-    the nearest end past the rungs."""
-    count = log_ratios.shape[0]
-    lower, fraction = lower_rung(handicap, log_ratios)
-    weights = functional.one_hot(lower, count).to(handicap.dtype) * (1.0 - fraction)[..., None]
-    upper = (lower + 1).clamp(max=count - 1)
-    return weights + functional.one_hot(upper, count).to(handicap.dtype) * fraction[..., None]
 
 
 def lower_rung(handicap: Tensor, log_ratios: Tensor) -> tuple[Tensor, Tensor]:

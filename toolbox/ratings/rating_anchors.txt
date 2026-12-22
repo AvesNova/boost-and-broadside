@@ -1,4 +1,4 @@
-# Fixed anchor networks of every rating round (see docs/rewrite/rating-rounds.md).
+# Fixed anchor networks of every rating round.
 # One checkpoint per line, relative to data/runs (or absolute); text after "#" is the reason.
 # rate.sh adds the yardstick and the four arm7b rungs itself, so they are not listed here.
 # Numbers are from the 2026-12-04 roster tables (rating +- error, games) at 1v1 / 4v4 / 16v16,

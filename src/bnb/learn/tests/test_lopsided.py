@@ -18,7 +18,6 @@ from bnb.learn.pool import (
     lopsided_rungs,
     lower_rung,
     rung_log_ratios,
-    rung_weights,
     spread_handicap,
 )
 from bnb.learn.rollout import draw_next_episodes, redeal
@@ -54,15 +53,14 @@ def test_the_rungs_keep_the_live_side_within_four_the_game_within_eight_and_the_
         lopsided_rungs(lopsided_config(lopsided_ratio_maximum=1.5))  # 3v5 and 2v4 above it
 
 
-def test_rung_weights_interpolate_in_log_ratio_so_the_mean_is_the_handicap():
+def test_the_rungs_around_a_handicap_average_to_it_in_log_ratio():
     log_ratios = rung_log_ratios(lopsided_rungs(lopsided_config()))
     handicap = torch.tensor([0.0, 0.2, 0.5, 0.9, 1.0, 1.4])
-    weights = rung_weights(handicap, log_ratios)
-    assert torch.allclose(weights.sum(-1), torch.ones(6))
-    mean = (weights * log_ratios).sum(-1)
+    lower, fraction = lower_rung(handicap, log_ratios)
+    mean = torch.lerp(log_ratios[lower], log_ratios[lower + 1], fraction)
     assert torch.allclose(mean[:5], handicap[:5], atol=1e-6)
-    assert torch.allclose(weights[0], torch.tensor([1.0, 0.0, 0.0, 0.0]))
-    assert torch.allclose(weights[-1], torch.tensor([0.0, 0.0, 0.0, 1.0]))  # past the top
+    assert lower[0] == fraction[0] == 0.0
+    assert lower[-1] == len(log_ratios) - 2 and fraction[-1] == 1.0  # past the top
 
 
 def test_the_handicap_a_win_rate_implies():

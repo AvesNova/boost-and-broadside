@@ -45,7 +45,11 @@ v1's is.
 - Each package's notes: `src/bnb/*/NOTES.md`, listed in `src/bnb/README.md`.
 - Scripts run by hand (benchmarks, rating rounds, one-off checks): `toolbox/README.md`.
 - The docs site (MkDocs, built from `docs/`): preview with `uv run --no-sync mkdocs serve`, check with `uv run --no-sync mkdocs build --strict --site-dir /tmp/site`; its rules are in `docs/contributing/writing-docs.md`.
-- Goals and standards: `docs/rewrite/core-brief.md`. Decisions: `docs/rewrite/core-decisions.md`.
+- Every run and what it scored: `docs/results/runs.md` and `docs/results/arms-results.md`.
+- Where each part of the model, the learner and the game comes from: `docs/provenance.md`.
+- The working notes and measurements of October to December 2026 (decisions, work log, queue,
+  studies) are in git history: a comment that cites `records:PATH` means
+  `git show e8b19fd:docs/rewrite/PATH`.
 - The previous version of the game and its training (also a package named `bnb`, with its own
   tests, benchmarks and docs site) is not in the tree. It is in git history at commit d360a367;
   comments cite its files as `v2-final:PATH`, the tag on that commit.

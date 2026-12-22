@@ -126,7 +126,8 @@ then at 0.25 to 4, it changed shooting and win rates by little more than the che
 repeat spread, and rating fixed settings over the whole pool found none reliably stronger
 than neutral. Critics that learn the scaled rewards, and a weight per reward level, did no
 better.
-*Source: queue.md, "Log", 2026-12-19 23:55, 2026-12-22 01:30, 02:30 and 12:25.*
+*Source: queue.md, "Log", 2026-12-19 23:55, 2026-12-22 01:30, 02:30 and 12:25 (the last three
+at commit 4977e1d5).*
 
 **A large loss is not always a bug: audit the code, then question the design.** The
 experiment that gave the critic the full state lost by 334 to 1,025 Elo. An audit traced the

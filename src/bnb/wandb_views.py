@@ -1,4 +1,4 @@
-"""W&B views of bnb.train's runs (queue item 22; v2-final:src/bnb/runtime/dashboards.py, rebuilt for
+"""W&B views of bnb.train's runs (v2-final:src/bnb/runtime/dashboards.py, rebuilt for
 the trainer's metric names): one workspace per stage (BC, RL) in the project
 (bnb.wandb_log.PROJECT), sections per group (losses, critic, policy, teacher, heads, optimiser,
 gradients, representation, league, game, throughput), every panel against environment steps.

@@ -774,7 +774,7 @@ def league_networks(
     environment reads its sampled action and carry back, the others (scripted slots: the
     yardstick and the personas) keep the scripted agent's action `scripted_action` (L, N, 3)
     and their carry. Padding rows run on league environment 0's input and are never read. No
-    host read; one compiled graph for the run (queue item 29: one call in place of one per
+    host read; one compiled graph for the run (one call in place of one per
     slot, whose host time bound the league tick)."""
     league_envs = carry.member.shape[0]
     envs = carry.learner_team.shape[0]

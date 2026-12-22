@@ -13,7 +13,7 @@ from bnb.runcodes.codes import RunCode, parse
 from bnb.runcodes.names import names
 from bnb.runcodes.registry import Registry
 
-MANIFEST_PATH = Path(__file__).resolve().parents[3] / "docs" / "rewrite" / "runs.md"
+MANIFEST_PATH = Path(__file__).resolve().parents[3] / "docs" / "results" / "runs.md"
 BEGIN = "<!-- runs:begin -->"
 END = "<!-- runs:end -->"
 

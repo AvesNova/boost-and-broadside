@@ -871,7 +871,7 @@ def test_heads_start_small_with_the_measured_priors():
     """Catches a head's last layer off orthogonal 0.01 (per column block), the policy head's
     bias off 0, and a categorical head not starting at its measured marginal (bnb.model.priors:
     the next-state columns and the damage) or the hit, incoming-hit and seen heads not at
-    their measured class shares (queue items 25 and 27)."""
+    their measured class shares."""
     torch.manual_seed(0)
     config = ModelConfig()
     policy = Policy(config)

@@ -6,10 +6,10 @@ reviewed: 2026-12-22
 # Writing docs
 
 The docs are a MkDocs Material site built from `docs/`, with the reference generated from
-the code by mkdocstrings. `mkdocs.yml` keeps the old working files in `docs/` out of the
-site: `docs/rewrite/`, `docs/questions.md` and `docs/provenance.md`. It also leaves out
-`docs/portfolio/`, a dated white paper on an earlier version. These rules do not apply to
-any of them.
+the code by mkdocstrings. `mkdocs.yml` leaves out the provenance table
+(`docs/provenance.md`) and `docs/portfolio/`, a dated white paper on an earlier version.
+These rules do not apply to them, nor to the two run records in `docs/results/`, which the
+code writes.
 
 ## The owner's rules for this site
 
@@ -18,7 +18,7 @@ check can; the rest is on the writer.
 
 - Wrong is worse than missing. A claim that cannot be checked against the code or
   generated from it is cut.
-- Every page is written against the code as it is, not edited from the old working docs.
+- Every page is written against the code as it is.
 - No working or planning docs on the site.
 - Numbers and charts are referenced or generated, not pasted.
 
@@ -195,12 +195,11 @@ uv run --no-sync python -m toolbox.tests.docs.staleness
 
 ## Voice
 
-- Precision and understatement: no hype, and no talk about the documentation itself
-  (`docs/rewrite/core-brief.md`, Standards, Documentation).
+- Precision and understatement: no hype, and no talk about the documentation itself.
 - Never state a number that was not measured, and mark a provisional number as
-  provisional (the same file, Measurement).
+  provisional.
 - Every score names the player (the live policy, the EMA or the uniform average), the
-  opponent and the version of the code (the same file, Measurement).
+  opponent and the version of the code.
 - Do not type a value the code defines, such as a count, a default or a list of names:
   embed the generated block or link the name (the owner's rules).
 

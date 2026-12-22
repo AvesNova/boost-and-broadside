@@ -1,4 +1,4 @@
-"""Ship silhouettes from the Komet family (docs/rewrite/visual-mockups/ships3.png), as
+"""Ship silhouettes from the Komet family, as
 triangle meshes with an outline.
 
 Coordinates have the nose along +x and are in units of the ring radius (the hitbox), so a

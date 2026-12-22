@@ -1,8 +1,7 @@
 # src/bnb/model
 
 The policy network: v2's model maths with the decided changes (author review, 2026-11-23).
-Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.md`; decisions:
-`docs/rewrite/core-decisions.md`; history: `docs/rewrite/core-worklog.md`.
+Reasons: `records:model-audit.md`, `records:literature-model-choices.md`.
 
 ## Entry points
 
@@ -14,14 +13,14 @@ Reasons: `docs/rewrite/model-audit.md`, `docs/rewrite/literature-model-choices.m
   that also holds the next-state logits (5 x 63), the hit logits (3), the incoming-hit logits
   (3), the damage logits (31) and the seen logits (2).
 - `priors.py` + `priors.json`: the categorical heads' measured marginals, their initial
-  biases (queue item 25).
+  biases.
 - `agent.py`: how a network acts, shared by `bnb.learn`'s rollout and `bnb.eval`'s runner:
   `Network` (a weightless `Stepper` template per architecture plus weights; new weights are new
   data, so no recompile), `agent_step` (the one agent tick: precision, forward, the joint
   action's sample; returns an `AgentStep`) for training's live policy (`Policy.step`) and every
   `Network` (`network_step`), `sample_joint`, `seat_view`, `precision`, `reset_carry` (the
-  evaluation runner's; training passes the step `reset`), `routed_step` and `merge_routed`
-  (capacity routing: each network on its own W rows, then one merge).
+  evaluation runner's; training passes the step `reset`), `route_rows`
+  (capacity routing: each network on its own W rows).
 - `temporal.py` (`Temporal`), `scan.py` (`linear_scan`: the recurrence in one pass, a custom
   operator with Triton kernels forward and backward on the GPU, a loop on the CPU, float32),
   `gru.py` (`gru`: the GRU alternative, a custom operator with a loop over the ticks forward
@@ -40,10 +39,10 @@ Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 6
 width, heads hidden 256, map memory width 64. Trunk tokens `[ship 0 .. N-1]`; the fields
 and the game token (`game_token` "cross") are keys and values only, rows of the map memory. Carry `(blocks, E, 1 + N, 4, width)` float32: per token the
 recurrent state and the convolution's last three inputs. **2,248,967 parameters** with the five value levels (2,216,585 with three;
-2,215,305 at queue item 27, before the game
+2,215,305 on 2026-11-29, before the game
 token's 10 globals; 2,378,687
 before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
-columns since); until queue item 25 2,301,906. The speed of the whole loop is in
+columns since); until 2026-11-29 2,301,906. The speed of the whole loop is in
 `src/bnb/learn/NOTES.md`.
 
 ## The pieces
@@ -57,7 +56,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   A ship = `Obs.ship` + fog pair (`visible`, `since_seen`) + position code of `pos + offset` +
   the pending action as an embedding (row 42 = none, a zero row). `Obs.ship` has 25 scalars:
   the last four the local counts of allies and enemies near the ship (bnb.game.core
-  `local_counts`); the medium at the ship (ln n and its world-frame gradient) added in item 27, so the model sees the field it is in directly (until then only through
+  `local_counts`); the medium at the ship (ln n and its world-frame gradient)  so the model sees the field it is in directly (until then only through
   attention to the field rows and its own speed), and the zone distance unclipped (symlog);
   a field row is its radius and ln n (the band width, the same on every field, dropped).
   src/bnb/game/NOTES.md "Feature scales" has the scales.
@@ -66,7 +65,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   biases, no null key. A field slot with `Obs.field_mask` False and a ship row with key_mask
   False are -inf keys; the game token is always a key, so a query has one with no field in use.
 - **Temporal:** Griffin's recurrent block (4-tap causal convolution, RG-LRU) by
-  `linear_scan` (core-decisions "The training-path fixes"), then a gated MLP. Resets and masks are folded into decay and update. A state
+  `linear_scan`, then a gated MLP. Resets and masks are folded into decay and update. A state
   starting from zero takes its first input at scale 1 (recurrentgemma's rule), which makes
   `step` and `sequence` agree without a flag in the carry.
 - **GRU alternative** (`ModelConfig.recurrence = "gru"`, train.py `--recurrence gru`): the
@@ -82,7 +81,7 @@ columns since); until queue item 25 2,301,906. The speed of the whole loop is in
   N(0, 1/fan_in), outputs N(0, s/fan_in) with s = 2/6, RG-LRU decay a^8 uniform in
   [0.9, 0.999]); heads' last layers orthogonal 0.01 (per column block); the policy head's
   bias 0, every categorical head on an observed target at the log of its measured marginal
-  (queue item 25, Lin et al. 2017's prior bias: `priors.py`, `priors.json`), the hit and
+  (Lin et al. 2017's prior bias: `priors.py`, `priors.json`), the hit and
   incoming-hit heads' at their measured class shares. The critic's levels start uniform
   (bias 0, author 2026-11-29): their targets are bootstrapped lambda-returns, whose marginal
   is not the measured finished-game one; the outcome level's measured marginal started arm
@@ -109,14 +108,14 @@ LayerNorm): one network per ship row on its ego-centric input (`src/bnb/model/fe
 own row, nearest `slot_enemies` 4 enemies and `slot_friends` 3 friends, nearest `slot_fields` 5
 fields, the globals; 445 wide), no carry blocks, the same heads. The attention trunk's
 settings are not read. Parameters (five value levels): FFN 2x256 825,031; SimBa 296 x 2 2,255,351. Paper notes:
-`docs/rewrite/paper-experiments.md` section D; progress: `docs/rewrite/ffn-baseline-progress.md`.
+`records:paper-experiments.md` section D; progress: `records:ffn-baseline-progress.md`.
 
 ## Next-state head
 
 63 bins per column, HL-Gauss cross-entropy (sigma 0.75 bin widths in bin space), nats per
 column: ln 63 = 4.143 at a uniform prediction (a fresh head starts at its measured
-marginal, below that). Bin counts per head since queue item 25 (one count per head from
-15 / 31 / 63 / 127, 2^n - 1; docs/rewrite/sections/heads-25.md): the critic and the
+marginal, below that). Bin counts per head since 2026-11-29 (one count per head from
+15 / 31 / 63 / 127, 2^n - 1; records:sections/heads-25.md): the critic and the
 next-state columns 63, the damage 31.
 Every categorical support is uniform in its bin space s(x) = sign(x) knee
 ln(1 + |x| / knee) (`bnb.model.value.symlog`; knee 0 = linear): 57 across the measured range,
@@ -124,14 +123,14 @@ the outermost centres at the measured ends, then `BUFFER_COLUMNS` = 3 more of th
 beyond each end (`buffered_centres`). A symmetric range has 0 on the middle centre; there is no
 zero class. HL-Gauss targets are the Gaussian over the bins in bin space; the decode is the
 expectation over the centres mapped back to target units (`decode_value`). Ranges measured
-2026-11-28 (queue item 15, the rules with the shrinking zone; the default scripted agent
+2026-11-28 (the rules with the shrinking zone; the default scripted agent
 against itself, training game: spawn, fields, fog, no clock; 4v4 1,024 environments x 8,000
-ticks, 1v1 2,048 x 8,000, 16v16 256 x 8,000; `docs/rewrite/sections/calibrate-15/`): each
+ticks, 1v1 2,048 x 8,000, 16v16 256 x 8,000; `records:sections/calibrate-15/`): each
 symmetric range is +-the largest |0.1st| or |99.9th| percentile over the three team sizes,
 rounded out (until then +-the measured extreme, which left a quarter to a third of the bins
-empty); knees from the flat-core data rule (`docs/rewrite/sections/scoreboard/symlog-preview.md`)
+empty); knees from the flat-core data rule (`records:sections/scoreboard/symlog-preview.md`)
 where it improves the occupancy (energy only). The shield column (99.3% of its rows
-exactly 0) is gone since queue item 25: the incoming-hit and damage heads replace it.
+exactly 0) is gone since 2026-11-29: the incoming-hit and damage heads replace it.
 
 Bin widths in target units: innermost (the narrowest) and outermost (the widest, a buffer column).
 Occupancy at 4v4 (nearest centre): bins holding 99% of the rows, the largest bin's share.
@@ -144,7 +143,7 @@ Occupancy at 4v4 (nearest centre): bins holding 99% of the rows, the largest bin
 | speed (m/s) | change of proper speed | +-3.6 (+-5.39) | 0.156 | 0.018, 0.60 | +-5.13 | 44, 5.8% |
 | energy (store) | change | +-460 (+-976) | 0.18 (21.8) | 0.054, 300 | +-1,066 | 47, 58.4% (56% exactly 0) |
 
-The hit head's shares (`hit_class_frequencies`), re-measured 2026-11-28 (item 15: nose armour,
+The hit head's shares (`hit_class_frequencies`), re-measured 2026-11-28 (nose armour,
 the circle deflector, the shrinking zone), the default scripted agent against itself, 4v4,
 training game, 1,024 environments x 8,000 ticks on the GPU (finished games re-dealt), 65.0M
 bullets that ended (ghosts included): 98.63% missed, 1.09% an enemy, 0.28% a team-mate (was
@@ -152,7 +151,7 @@ bullets that ended (ghosts included): 98.63% missed, 1.09% an enemy, 0.28% a tea
 97.92 / 1.41 / 0.67). The enemy class is rare: watch whether the hit head learns beyond the
 prior.
 
-## Incoming-hit and damage heads (queue item 25, author 2026-11-29)
+## Incoming-hit and damage heads (author 2026-11-29)
 
 The target's view of the step (the hit head is the shooter's): `incoming` P(none / a bullet /
 a collision hits the ship on this tick's step) and `damage` (the step's damage given a hit,
@@ -164,11 +163,11 @@ collision damage before the shield's clamp, the attackers summed; `incoming_targ
 boundary damage is left out. One tick needs no later tick (no row lost at a segment's end);
 longer horizons are an option (`horizon_incoming`, "Horizon event heads"). Measured shares
 (the initial biases; 4v4,
-scripted, 6.17M ship steps, `docs/rewrite/sections/heads-25/collect_damage.py`): none
+scripted, 6.17M ship steps, `records:sections/heads-25/collect_damage.py`): none
 99.254%, bullet 0.703%, collision 0.043%; damage on the hit steps median 7.1, 99th
-percentile 27, 99.9th 51 points. Details: `docs/rewrite/sections/heads-25.md` section 5.
+percentile 27, 99.9th 51 points. Details: `records:sections/heads-25.md` section 5.
 
-## Seen head (queue item 27, author 2026-11-29)
+## Seen head (author 2026-11-29)
 
 P(this ship is inside at least one living enemy's sight), the game's own sight test after the
 tick's step (`bnb.game.sighted_by_enemy`: the sight egg, the tracking circle for a ship its
@@ -178,7 +177,7 @@ the previous tick's sightings, which the rollout does not keep). A Bernoulli (2 
 the auxiliary group, trained only on the viewer's own living ships (an enemy's "seen by us" is
 already in the observation, `Obs.visible`), its bias at the log of the measured base rate:
 **0.588** of 4.56M ship steps (the default scripted agent against itself, 4v4, the training
-game, 128 environments x 6,000 ticks on the CPU, `docs/rewrite/sections/heads-27/collect_seen.py`;
+game, 128 environments x 6,000 ticks on the CPU, `records:sections/heads-27/collect_seen.py`;
 0.35 in a game's first 10 s, 0.89 after 67 s as the zone closes in). The label is the
 next-state record's last column (`seen_targets`): one float16 column more in the stored record,
 no new rollout field.
@@ -283,7 +282,7 @@ makes the targets and splits the loss: src/bnb/learn/NOTES.md "Options".
 Supports: each column's range and knee at horizon h are its one-tick ones times
 range(h) / range(1) (`NextStateColumn.at`), range(h) interpolated on log-log axes between the
 measured horizons (`NextStateColumn.spread`); a horizon beyond 64 ticks is refused. Measured
-2026-11-30 on the CPU (`docs/rewrite/sections/horizons-46/measure.py`, the default scripted
+2026-11-30 on the CPU (`records:sections/horizons-46/measure.py`, the default scripted
 agent against itself, the training game; ships alive at both ends in one episode; 4v4 1.1M
 rows per horizon, 1v1 1.0M, 16v16 0.55M; the largest |0.1st| or |99.9th| percentile over the
 three sizes, rounded out):
@@ -297,7 +296,7 @@ three sizes, rounded out):
 | energy (store) | 460 | 920 | 1,800 | 3,500 | 6,300 | 12,000 | 18,000 |
 
 The same run at one tick gives 0.56 / 0.58 / 0.037 / 3.5 / 470, so the small sample agrees
-with queue item 15's ranges. Position grows about as h^2 to 8 ticks, speed and energy a
+with the one-tick ranges. Position grows about as h^2 to 8 ticks, speed and energy a
 little under h. The longer horizons have no recorded prior (`priors.json`): each column
 starts at its one-tick column's prior (review 2026-11-30, C9), since its support is the
 one-tick support scaled by range(h) / range(1), so the one-tick marginal in bin space is its
@@ -499,7 +498,7 @@ Hit within 64 ticks at 1v1 / 4v4 / 16v16: 0.067 / 0.202 / 0.277.
 **4, the shield at the longer horizons (`horizon_shield`).** The shield's plain change over
 h ticks, HL-Gauss on 63 bins, its own head column per longer horizon (`horizon_shield_columns`):
 not a next-state column, so the next-state head stays one rectangle of the same columns at
-every horizon and the one-tick column (98.9% of its 4v4 rows exactly 0: why queue item 25
+every horizon and the one-tick column (98.9% of its 4v4 rows exactly 0: why it
 dropped it) is never built. It differs from the damage head: the motion rows (ships alive
 and seen at the end), net of the recharge and after the clamp. Exact zeros at 4v4: 97.9% at 4
 ticks, 95.0% at 16, 86.0% at 64. Knee 8 at every horizon (a bullet's scale does not grow
@@ -518,7 +517,7 @@ angle in the field and setting the switch is refused. Knee 4.7e-3 rad, the media
 (measured occupancy at `ANGLE_COLUMN`), scaled with the range at the longer horizons as the
 other columns'.
 
-Measured ranges (`docs/rewrite/sections/horizon-events/measure.py` and `events_*.json`, the
+Measured ranges (`records:sections/horizon-events/measure.py` and `events_*.json`, the
 method and sizes of "Next-state horizons": the default scripted agent against itself, the
 training game, CPU, 2026-12-12; 4v4 128 environments x 3,000 ticks, 1v1 512 x 2,000, 16v16
 32 x 2,000; the largest |0.1st| or |99.9th| percentile over the three sizes, rounded out):
@@ -537,12 +536,12 @@ enemy's pending action (`Obs.pending` is `NO_PENDING` on enemy rows), so the lab
 the input. The bias starts at 0 (uniform, ln 42 = 3.74 nats: the baseline measure); no
 marginal was measured, because the enemy is the league's mix and not the scripted agent
 alone. It is not a prediction of future state, so its term is outside the next-state
-budget, with its own `enemy_action_coefficient`. core-decisions.md 6.4(7) reads "No enemy-action head for now": that decision stands
+budget, with its own `enemy_action_coefficient`. the design notes read "No enemy-action head for now": that decision stands
 as the default; this branch offers the head as an option for an arm.
 
 **Priors.** `priors.json` has a record for the angle column (one tick; its longer horizons
 start from it, as every next-state column's) and for the shield and damage columns at the
-measured horizons 2 to 64 (`docs/rewrite/sections/horizon-events/make_priors.py`, the 4v4
+measured horizons 2 to 64 (`records:sections/horizon-events/make_priors.py`, the 4v4
 subsample). A horizon between two measured ones has an interpolated support and no record:
 its shield and damage heads start uniform. The supports and shares are refused beyond 64
 ticks.
@@ -620,12 +619,12 @@ Tests: `src/bnb/learn/tests/test_aggression.py` (a = 1 equals the policy without
 through the column and the buffer; one ship's dial changes that ship's outputs and no other
 row's; the buffer equals the column filled on every row).
 
-## Removed (queue item 27, author 2026-11-29)
+## Removed (author 2026-11-29)
 
 - **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the
   `geometry_heads`, `pair_*`, `field_column` and `edge_column` settings, their priors). The
   field side could not work: it was the raw map memory in the offset frame, and the trunk
-  keeps no offset-frame position for the ship (docs/rewrite/sections/fields-26.md). The ship
+  keeps no offset-frame position for the ship (records:sections/fields-26.md). The ship
   pairs stopped being a loss term; the detached probe that replaced them was removed too.
 - **The map-edge head:** its target (the zone distance) is an input; predicting an input
   taught nothing.
@@ -645,28 +644,28 @@ starts at its base rate and reads its own record column.
 ## Open
 
 - The value supports, next-state ranges, geometry ranges and hit shares are the game's of
-  2026-11-28 (item 15, after items 12 and 13); measure again when the flight numbers, the
-  lineup, the zone or the scripted agent change (`docs/rewrite/sections/calibrate-15/calibrate.py`
+  2026-11-28 (after the nose armour and the zone); measure again when the flight numbers, the
+  lineup, the zone or the scripted agent change (`records:sections/calibrate-15/calibrate.py`
   and `analyse.py`, about 20 minutes on the laptop GPU for 1v1, 4v4 and 16v16).
 - Grid cells (gain, phases, spacings) are builder picks.
 - No parity test against v2's modules; no compiled or bf16 `sequence` test here (the learner's
   compiled tests cover the loss graph).
 - The map centre is the origin in three places: the game token's position code (`code(offset)`)
   and its rotary (identity: position 0, heading 0), and the fields' rotary heading (toward the
-  origin). The zone's centre is the origin today (item 13); a moving centre (staged zones)
+  origin). The zone's centre is the origin today; a moving centre (staged zones)
   would move the game token's code and rotary to the zone's centre (from Obs, not from the
   scaled globals) or add the zone as its own key. The position codes themselves (Fourier, 64
   m to 20 km, random offset over the coarsest period) and the rotary reach (twice the arena's
   diameter, `ModelConfig.for_arena` on the radius at the deal) read no zone and need no change.
-- A checkpoint saved before queue item 27 (2026-11-29) does not load: the ship and field
+- A checkpoint saved before 2026-11-29 (2026-11-29) does not load: the ship and field
   encoders' first Linears changed width (21 ship scalars, 2 field features), the pair head
   and the map-edge head are gone and the seen head is new. Expected; no shim kept.
-- A checkpoint saved before queue item 25 (2026-11-29) does not load: the next-state head
+- A checkpoint saved before 2026-11-29 (2026-11-29) does not load: the next-state head
   lost the shield column, the auxiliary group gained the incoming-hit and damage heads,
   the pair head's Linears and bin counts changed (and the map edge's), and the
   ModelConfig field `value_levels` became `value_level_names`. Expected; no shim kept.
 - The priors were measured on the scripted agent's 4v4 games; a run that changes a
-  support or the lineup re-measures (`docs/rewrite/sections/heads-25/review.py`,
+  support or the lineup re-measures (`records:sections/heads-25/review.py`,
   `collect_damage.py`, `make_priors.py`; test_priors.py fails on a support without one).
 - Not here: zones, an enemy-action head, a game-token outcome head (an
   ablation arm only).

@@ -6,13 +6,11 @@ edit_uri: ""
 copyright: MIT license
 
 docs_dir: docs
-# docs/rewrite/ (the old working docs), the two working files beside it and docs/portfolio/ (the
-# white paper on an earlier version) stay out of the site. The hook is a build input, not a page.
+# docs/portfolio/ (the white paper on an earlier version) and the provenance table stay out of
+# the site. The hook is a build input, not a page.
 exclude_docs: |
-  rewrite/
   portfolio/
   hooks/
-  questions.md
   provenance.md
 
 theme:
@@ -136,6 +134,8 @@ nav:
       - toolbox: reference/toolbox.md
   - Results:
       - results/index.md
+      - Runs: results/runs.md
+      - Arms: results/arms-results.md
   - Lessons learned:
       - lessons/index.md
       - Game and scripted opponent: lessons/game-and-scripted.md

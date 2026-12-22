@@ -19,7 +19,7 @@ try:
 except ImportError:  # a CPU-only install: the loop below
     triton = None
 
-# Channels per Triton program and ticks per tile (queue item 29, measured on the laptop's 4070
+# Channels per Triton program and ticks per tile (measured on the laptop's 4070
 # at the micro-batch's 512 ticks x 2,304 channels: forward 0.097 -> 0.034 ms, backward 0.188 ->
 # 0.044 ms; at 128 x 9,216 0.040 -> 0.031 and 0.068 -> 0.041). Small programs spread the few
 # channels over the SMs; a tile of CHUNK ticks is loaded at once and combined in registers.
