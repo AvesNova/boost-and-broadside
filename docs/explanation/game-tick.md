@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/game/core.py, src/bnb/contract.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-23 01:17
 ---
 
 # The game: state and tick

@@ -1,6 +1,6 @@
 ---
 covers: [.github/workflows/ci.yml, src/bnb/conftest.py, pyproject.toml]
-reviewed: 2026-12-22 21:24
+reviewed: 2026-12-23 01:17
 ---
 
 # Run the tests and the CI checks locally

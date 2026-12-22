@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/runcodes/codes.py, src/bnb/runcodes/settings.py, src/bnb/runcodes/registry.py, src/bnb/runcodes/names.py, src/bnb/runcodes/manifest.py, src/bnb/runcodes/resolve.py]
-reviewed: 2026-12-22
+reviewed: 2026-12-23 01:17
 ---
 
 # Run codes

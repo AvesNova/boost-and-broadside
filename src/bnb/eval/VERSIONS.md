@@ -28,3 +28,4 @@ and record the new source hash.
 | inference | 1 | dab5d560 | no behaviour change: aggression levels as an input of the policy (91bd9e01): off by default; default and dial networks give identical rollouts before and after |
 | inference | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |
 | game | 1 | deafa9d5 | no behaviour change: Settings that no recorded run changed, unused names and comments removed. 45 short training runs (one per recorded configuration: every checkpoint tensor bit-for-bit equal before and after). |
+| inference | 1 | d8759efa | no behaviour change: Comments only. |

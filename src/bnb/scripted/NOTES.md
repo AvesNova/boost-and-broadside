@@ -150,16 +150,6 @@ from a quarter of stall speed). `core.steady_lookup` reads it bilinearly by the 
 (`State.type`); the table rides on `Constants.per_type` (by type, not dealt to slots). Its
 error against the direct functions and the path check: progress.md (round 3, step 1).
 
-## Tests
-
-`tests/test_scripted.py`: well-formed actions and distributions, the joint in the contract's
-order, the yardstick and full tensor rows alike, randomness only from sampling, one call for
-both teams, the paths against the game's tick, the nose spring's closed form, the collapse's
-limits, roam and cutoff, dead reckoning, no goal point, turning toward an enemy, the gun (tail
-and nose cone, team-mate in the line (hard and soft), the hit chance under both rules, the expected-value window against k, aimed and ready after the pending tick, which equals the
-game's tick), collision avoidance, the edge, stickiness, the kernel
-against its twin (CUDA), the power from the own-ship terms, games against the chaser and the persona population (slow).
-
 ## Open
 
 - Compile: `act` is the largest training graph (4,535 of 9,338 traced operations in the

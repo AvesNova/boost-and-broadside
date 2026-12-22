@@ -107,9 +107,9 @@ MEASURES = (
     "clip_fraction",
 )
 # Views per micro-batch of the target pass from the stored values (no network runs there):
-# fewer, larger chunks than the loss's micro-batches, so fewer host round trips (queue item
-# 29: 1,536 chunks of 2 views took 1.7-1.9 s an update on the laptop). GAE is per view; the
-# sums change only in their order of addition.
+# fewer, larger chunks than the loss's micro-batches, so fewer host round trips (1,536 chunks of 2
+# views took 1.7-1.9 s an update on the laptop). GAE is per view; the sums change only in their
+# order of addition.
 STORED_TARGET_VIEWS = 128
 # The update's own tallies beside the measures.
 UPDATE_TOTALS = MEASURES + ("gradient_norm", "skipped_steps", "clipped_steps", "hit_labelled")

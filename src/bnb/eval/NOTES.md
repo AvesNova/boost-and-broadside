@@ -425,16 +425,6 @@ its throughput, not E. Scripted 32v32 fits at 6,144 (5.2 allocated) and not at 8
 after the 6,144 call in the same process). Per size, network cost grows about as the ships
 (env ticks/s halve per doubling).
 
-## Tests
-
-`src/bnb/eval/tests`: the planner (the arm test's stop rule: decisive, precision, cap; nearest-rated
-opponents and the anchor in the roster; seeding; the arm verdict; the store rule; a CPU run
-into the size's store; the dry run writes nothing), the pool reader (versions, scripted agents), the per-size fit (anchor, a
-known gap, draws, unratable members), the leaderboard stamp and the gap command; the rolling queue, the drain, store reuse and identity, Bradley-Terry and
-the SD-Elo fit and report; many networks and scripted agents in one queue, each seat
-getting its own network's step (the routing), one call per job and ship bucket, unequal
-sizes read in both orientations (counts, Elo, styles).
-
 ## Open
 
 - The speed numbers above predate the ghost-only bullets, the deflector, collisions at first

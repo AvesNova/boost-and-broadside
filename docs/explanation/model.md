@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/model/policy.py, src/bnb/model/temporal.py, src/bnb/model/position.py, src/bnb/model/value.py, src/bnb/model/agent.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-23 01:17
 ---
 
 # The model

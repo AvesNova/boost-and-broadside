@@ -196,7 +196,7 @@ DAMAGE_COLUMN = GeometryColumn("damage", 31, 8.0, 0.0, 60.0)
 # zone closes the teams in).
 SEEN_RATE = 0.588
 
-# ---- The optional targets of branch feat/horizon-event-heads (src/bnb/model/NOTES.md "Horizon
+# ---- The optional targets (src/bnb/model/NOTES.md "Horizon
 # event heads"; every one off by default, no parameter and no record column unless on).
 # Measured 2026-12-12 on the CPU, the default scripted agent against itself under the
 # training game, 4v4 (128 environments x 3,000 ticks), 1v1 (512 x 2,000) and 16v16 (32 x
@@ -428,11 +428,10 @@ ROTARY_REACH_ARENA_RADII = 4.0
 class ModelConfig:
     """Sizes and constants of the policy (v2's defaults where v2 has one).
 
-    position_code: the token inputs' position code, "fourier", "grid_cells" or "v2_codes"
+    position_code: the token inputs' position code, "fourier" or "grid_cells"
     (bnb.model.position). position_periods: the Fourier periods and the grid spacings
     (metres; the coarsest sets the position offset's range). grid_phases: grid-cell phases
-    per lattice axis (phases^2 cells per spacing). colour_period, colour_levels: v2's
-    categorical code (a new v2 run's: 236,196 m, 9 levels, finest colour 12 m).
+    per lattice axis (phases^2 cells per spacing).
     rotary_*: the rotary bands, two axes per band (v2's layout), periods rotary_finest *
     rotary_ratio^k up to the first period above rotary_reach (metres: ROTARY_REACH_ARENA_RADII
     arena radii, twice the largest separation one band alone must tell apart, the arena

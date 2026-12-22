@@ -38,12 +38,7 @@ Reasons: `records:model-audit.md`, `records:literature-model-choices.md`.
 Width 128, 2 blocks (each one temporal sublayer, then two spatial), 2 heads of 64, MLPs 4 x
 width, heads hidden 256, map memory width 64. Trunk tokens `[ship 0 .. N-1]`; the fields
 and the game token (`game_token` "cross") are keys and values only, rows of the map memory. Carry `(blocks, E, 1 + N, 4, width)` float32: per token the
-recurrent state and the convolution's last three inputs. **2,248,967 parameters** with the five value levels (2,216,585 with three;
-2,215,305 on 2026-11-29, before the game
-token's 10 globals; 2,378,687
-before, with the pair head's 148,217 and the map edge's 49,471, and 3 ship and -1 field input
-columns since); until 2026-11-29 2,301,906. The speed of the whole loop is in
-`src/bnb/learn/NOTES.md`.
+recurrent state and the convolution's last three inputs. **2,248,967 parameters** with the five value levels.
 
 ## The pieces
 
@@ -182,7 +177,7 @@ game, 128 environments x 6,000 ticks on the CPU, `records:sections/heads-27/coll
 next-state record's last column (`seen_targets`): one float16 column more in the stored record,
 no new rollout field.
 
-## State critic (branch state-critic; off by default)
+## State critic (off by default)
 
 `ModelConfig.state_critic`: the value logits come from a separate FFN on the true game state
 (`state_critic.py`, `StateCritic`) instead of the trunk's value head, so the value loss trains
@@ -242,17 +237,8 @@ only: fixed-size input, no pooling.
   unchanged. From `--start`, the critic's fields may change (src/bnb/train.py START_MODEL_FIELDS):
   a checkpoint without the critic, or with one shaped otherwise, gets a fresh one
   (`fresh_optional_modules`); `--resume` keeps the checkpoint's model.
-- Tests: `tests/test_state_critic.py` (the layout's widths; the input unchanged under a
-  rotation and translation of the whole world, dead ships included; allies, enemies and fields
-  nearest first, unread rows zero and last; one ship's row in another's frame; no trunk
-  gradient from the value logits; the policy logits
-  independent of the record and the critic's weights; step equals sequence; dead ships and
-  masked or absent fields not read; living ships' values independent of the slot order; the
-  record against the game, fog on; a fit under bf16 autocast to explained variance > 0.3 in
-  60 Adam steps; slow: fullgraph static-shape compile under bf16 equals eager);
-  test_model's masked-field test with the option; `src/bnb/learn/tests/test_state_critic.py`.
 
-## Opponent-win-rate critic (branch opponent-critic; off by default, an experiment arm)
+## Opponent-win-rate critic (off by default, an experiment arm)
 
 `ModelConfig.opponent_win_rate_critic`: the value head also reads one number per seat, the
 league's estimate of the live policy's probability of winning against that game's opponent
@@ -266,9 +252,8 @@ read the tokens alone.
 raise ValueError unless `acting_only=True` (the Stepper, the league's networks, the
 evaluation runner). Off, the policy has no encoder and its state
 dict is unchanged; a checkpoint written before the field existed loads with it False.
-Tests: `tests/test_opponent.py`.
 
-## Next-state horizons (llm-options-46, off by default)
+## Next-state horizons (off by default)
 
 `ModelConfig.next_state_horizons` (default `(1,)`; e.g. `(1, 4, 16, 32)`): the next-state head
 has every column once per horizon (`next_state_head_columns`, horizon by horizon; a column
@@ -356,7 +341,7 @@ Planned arms: C "none" + globals_in_ships, B "full" + globals_in_ships, D "cross
 "none", "globals_in_ships": true}}); they shape the model, so `--start` and `--resume` take
 the checkpoint's. Tests: `tests/test_game_token.py`.
 
-## No temporal sublayer (queue item Q5c, author 2026-12-08; default unchanged)
+## No temporal sublayer (author 2026-12-08; default unchanged)
 
 `ModelConfig.temporal` (default True; class "both" in the run-code settings map). False: a
 block has no temporal sublayer, only its `spatial_per_block` spatial ones, so the policy has
@@ -379,12 +364,7 @@ with other parameter names.
 - **Parameters:** a temporal sublayer 279,808, a spatial 295,232; six spatial sublayers
   **2,279,815** (default 2,248,967 with five value levels; +30,848, +1.4%).
 
-Tests: `tests/test_no_temporal.py` (the default unchanged, a pickled config, parameter
-counts, the depth scale, shapes and the empty carry, no dependence on the incoming carry or
-resets, a CPU training step). At the default, outputs on a fixed input are bitwise equal to
-the earlier code's (before the setting), with the same state-dict keys.
-
-## Packed games (queue item Q1, 2026-12-08; nothing changes without `packing`)
+## Packed games (2026-12-08; nothing changes without `packing`)
 
 `Policy.step` and `sequence` take `packing` (`Packing(slot_game)`, (B, N) long: each ship
 slot's game in its row; src/bnb/learn/NOTES.md "Packed games"). A row then holds G games: G
@@ -411,9 +391,7 @@ game (a row-wide (..., F) mask raises).
 - The default path is unchanged (no packing: the same code and shapes, the same checkpoint
   keys; no new parameter).
 
-Tests: `tests/test_packing.py`.
-
-## Horizon event heads (branch `feat/horizon-event-heads`, 2026-12-12; every option off by default)
+## Horizon event heads (2026-12-12; every option off by default)
 
 Six more auxiliary targets, five `ModelConfig` switches, all False. Off, the policy has the
 same parameters, state-dict keys and outputs as before (bitwise equal against d6f2c8f on
@@ -577,11 +555,6 @@ game's. Every ship row is a query under the rule, the viewer's ships and the ene
   the unmasked network's on the CPU (step and sequence, every game_token mode, with dead
   ships). An evaluation agent sets it per checkpoint (src/bnb/eval/NOTES.md "Entry points").
 
-Tests: `tests/test_nearest_attention.py` (no change at 4v4, step and sequence, with dead
-ships; at 8v8 the outputs differ and every head's attention weight on a ship outside the
-nearest set is zero, on the game token and fields positive; the mask against a sorting
-reference, packed games kept apart).
-
 ## Aggression dial input (`ModelConfig.aggression_input`, author 2026-12-19; off by default)
 
 The learner's aggression dial (src/bnb/learn/NOTES.md "Five reward levels and the aggression
@@ -615,32 +588,6 @@ width, no bias, zero at the start) and a `log_aggression` buffer of K entries (b
 starts at zero (OPTIONAL_MODULES); from a BC checkpoint that played every dial at 1 (its dial
 encoder still zero) that start is the same policy.
 
-Tests: `src/bnb/learn/tests/test_aggression.py` (a = 1 equals the policy without the input,
-through the column and the buffer; one ship's dial changes that ship's outputs and no other
-row's; the buffer equals the column filled on every row).
-
-## Removed (author 2026-11-29)
-
-- **The pairwise head** (ship pairs and ship-field pairs, `PairHead`, `PairQuery`, the
-  `geometry_heads`, `pair_*`, `field_column` and `edge_column` settings, their priors). The
-  field side could not work: it was the raw map memory in the offset frame, and the trunk
-  keeps no offset-frame position for the ship (records:sections/fields-26.md). The ship
-  pairs stopped being a loss term; the detached probe that replaced them was removed too.
-- **The map-edge head:** its target (the zone distance) is an input; predicting an input
-  taught nothing.
-
-`tests/test_model.py`: `sequence` equals repeated steps (resets, masks, fields, rotated
-values on and off); a reset forgets state; padding and permutation leave real ships unchanged;
-fields are an unordered memory; attention reads only relative positions; the rotary band ladder
-and the coarsest band's recovery of separations to 0.1 m; one set of weights at any N and F;
-initialisation and the heads at their starting values (the policy head small, the others at their recorded priors; test_priors.py: every default support has one); a state from zero takes its first input
-unscaled; next-state targets, bins and loss; the incoming-hit class and damage from the record; the position codes; HL-Gauss targets; every support's 63-bin layout (0 a centre of a
-symmetric range), the symlog round trip and HL-Gauss decoding within a bin on every support; backward
-reaches every parameter and no masked row; Adam fits a tiny batch; bf16 is close to float32;
-compiled `step` matches eager; the model reads fog; the circular bins wrap with no seam
-(both knees), the gun-error circle is finest near zero, every support's size; the seen head
-starts at its base rate and reads its own record column.
-
 ## Open
 
 - The value supports, next-state ranges, geometry ranges and hit shares are the game's of
@@ -648,8 +595,6 @@ starts at its base rate and reads its own record column.
   lineup, the zone or the scripted agent change (`records:sections/calibrate-15/calibrate.py`
   and `analyse.py`, about 20 minutes on the laptop GPU for 1v1, 4v4 and 16v16).
 - Grid cells (gain, phases, spacings) are builder picks.
-- No parity test against v2's modules; no compiled or bf16 `sequence` test here (the learner's
-  compiled tests cover the loss graph).
 - The map centre is the origin in three places: the game token's position code (`code(offset)`)
   and its rotary (identity: position 0, heading 0), and the fields' rotary heading (toward the
   origin). The zone's centre is the origin today; a moving centre (staged zones)
@@ -657,13 +602,6 @@ starts at its base rate and reads its own record column.
   scaled globals) or add the zone as its own key. The position codes themselves (Fourier, 64
   m to 20 km, random offset over the coarsest period) and the rotary reach (twice the arena's
   diameter, `ModelConfig.for_arena` on the radius at the deal) read no zone and need no change.
-- A checkpoint saved before 2026-11-29 (2026-11-29) does not load: the ship and field
-  encoders' first Linears changed width (21 ship scalars, 2 field features), the pair head
-  and the map-edge head are gone and the seen head is new. Expected; no shim kept.
-- A checkpoint saved before 2026-11-29 (2026-11-29) does not load: the next-state head
-  lost the shield column, the auxiliary group gained the incoming-hit and damage heads,
-  the pair head's Linears and bin counts changed (and the map edge's), and the
-  ModelConfig field `value_levels` became `value_level_names`. Expected; no shim kept.
 - The priors were measured on the scripted agent's 4v4 games; a run that changes a
   support or the lineup re-measures (`records:sections/heads-25/review.py`,
   `collect_damage.py`, `make_priors.py`; test_priors.py fails on a support without one).

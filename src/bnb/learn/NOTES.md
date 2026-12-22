@@ -51,7 +51,8 @@ The learner: rollouts, a BC stage, RL against a league, weight averages, checkpo
   and draining slots, the persona parameter table), `SnapshotSchedule`, `retained`.
 - `rewards.py`: v2's reward levels (those that train, `LearnConfig.level_names`) and the damage
   ledger.
-- `compiled.py`: `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
+- `compiled.py` (its caches: ~/.cache/bnb-inductor unless TORCHINDUCTOR_CACHE_DIR is set; a warm
+  one skips most of a cold compile): `graphs(shapes)`: act, advance, scripted_actions (one graph per environment
   count: one at self_play_share 0.5), league_networks,
   minibatch_loss, and minibatch_loss_cuda_graphs (the loss replayed as CUDA graphs, torch.compile
   "reduce-overhead"; used on a GPU while `LearnConfig.loss_cuda_graphs`, the default; the
@@ -239,7 +240,7 @@ The learner: rollouts, a BC stage, RL against a league, weight averages, checkpo
   `observed` is resident (counted on the device). The
   counts per view are own, next_valid, labelled and observed tokens (the pair counts went
   with the pair losses).
-- **Opponent-win-rate critic** (branch opponent-critic; `ModelConfig.opponent_win_rate_critic`,
+- **Opponent-win-rate critic** (`ModelConfig.opponent_win_rate_critic`,
   off by default; `--opponent-win-rate-critic` or `--settings` {"model":
   {"opponent_win_rate_critic": true}}; `src/bnb/model/NOTES.md`). On: `collect` copies the
   league's per-member win rates (`League.win_rates`, the decaying tallies PFSP reads) once at
@@ -258,7 +259,7 @@ The learner: rollouts, a BC stage, RL against a league, weight averages, checkpo
   host read. A run from `--start` without the encoder gets a fresh one (`train.CRITIC_ENCODERS`).
   Off: nothing is built, stored or read.
 
-- **State critic** (branch state-critic; `ModelConfig.state_critic`, off by default, no
+- **State critic** (`ModelConfig.state_critic`, off by default, no
   flag: `--settings` {"model": {"state_critic": true}}, with `state_critic_width`; `src/bnb/model/NOTES.md` "State critic"). On: `act` builds each
   seat's `state_critic_record` (every ship's true state, the enemy flag, the clock; the
   critic turns it, the zone and the fields into one flat input per ship in that ship's body
@@ -334,8 +335,6 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   16 (before: 13) and rows 1.13 L (before: 1.34 L) at 2,048 x 4 x 128; 16 (before: 9) and 1.13 L (0.92
   L) at 8,192 x 1 x 128 with 4 spares. The EMA plays from RL's first tick, so the routing
   compiles there and never again (`test_the_league_tick_is_static_through_loads_unloads_and_duplicates`).
-- Checkpoints from before option 3 (K slots and debts) do not load (League.load says so; the
-  old config's `league_slots` is gone too).
 - Snapshots: v2's schedule (5, 10, ... 160M RL steps, then every 30M) and retention (newest 8,
   plus the nearest to each age 2^k back, at most 12).
 - Checkpoints: every 10M environment steps, `DIR/checkpoints/<stage>_<steps>.pt`, none deleted:
@@ -375,7 +374,7 @@ environments all spares sat draining, new snapshots got no games and the mix fro
   a checkpoint before the last logged update logs those updates again (a graceful stop leaves
   none).
 
-## Lopsided league (queue item Q4; `LearnConfig.lopsided_splits`, off by default)
+## Lopsided league (`LearnConfig.lopsided_splits`, off by default)
 
 League games (not the self-play half) dealt as uneven splits with the live policy on the
 smaller side, each member handicapped so the live policy's win rate against it sits near
@@ -490,12 +489,11 @@ the ones made before the option existed.
   `cooldown_updates`) is a fresh stage's whole plan, or, for a `--fork` whose `--settings` name
   `learning_rate_cooldown`, from the checkpoint's update to the fork's `--updates` (naming it
   again in a later fork restarts the window there; "off" removes it). A resume keeps the window;
-  an extension past it runs at the floor (with a warning, as the decay's). The start value is
+  an extension past it runs at the floor, with a warning. The start value is
   the rate the schedule gives at the fork: the source's, or the fork's `learning_rate` when the
   settings also give one. So a cool-down can branch off any checkpoint of a long constant run:
   `--fork RUN/checkpoints/rl_N.pt --out NEW --updates M --settings F` with F
   `{"learn": {"learning_rate_cooldown": "linear", "learning_rate_cooldown_floor": 0.1}}`.
-  The decay stays a non-fork field: its plan is the source stage's.
 - A fork of a stage-all run's last BC checkpoint (`checkpoints/bc_<steps>.pt` at the BC plan's
   end) finds the BC stage done, hands its EMA to RL and starts RL with the BC's generator
   states, exactly as the run's own RL stage began (test_train.py); with `--settings` it starts
@@ -505,12 +503,8 @@ the ones made before the option existed.
   (`bnb.runcodes.settings.GATES`), baseline 0.0: runs without the league keep their numbers
   whatever the default, and B16DR24D / B16CR24C (no value) mean 0.0. The tag is
   `+lopsided_spread=0.25`; `lopsided_ratio_maximum` has none (the +lop rungs show it).
-- Tests: `tests/test_lopsided.py` (the rungs' rules, the deal blocks, redeal by handicap, the
-  controller's direction and range, the state round trip and the fork's start; the wide rungs,
-  the spread's mean, width and clips, spread 0 as the plain interpolation, the wide deal pool's
-  fixed shapes, a fork onto added rungs and a CPU smoke fork into the wide spread league).
 
-## Options (llm-options-46, each off by default)
+## Options (each off by default)
 
 Tested on the CPU only (the quick tier); none has been run on a GPU, compiled, or in a
 training run, and the compile tripwire has not been run on them.
@@ -530,7 +524,7 @@ training run, and the compile tripwire has not been run on them.
   the x-to-y gap). y is a function of z and x, which change only at a step, so the rollout's
   y is the update's starting y exactly. Settings: `schedule_free_momentum` 0.9, `weight_decay` 0
   (decoupled, applied at y; this optimiser only), Adam's second-moment decay 0.999, the same
-  epsilon, clip, warm-up and learning rate (the decay above applies to it too). A non-finite
+  epsilon, clip, warm-up and learning rate. A non-finite
   step is skipped through `found_inf` as with fused Adam, but read on the host (one host
   read per Adam step; fused Adam has none).
 - **Next-state horizons** (`ModelConfig.next_state_horizons`, `--next-state-horizons 1 4 16
@@ -559,68 +553,6 @@ The next-state horizons are a fresh model's: a resumed or `--start`ed run keeps 
 checkpoint's ModelConfig. With every option off the checkpoints, the store and the metric
 names are unchanged; the one-tick loss is the same arithmetic.
 
-## Numbers (laptop RTX 4070, performance profile, 2,048 x 4 x 128, compiled, bf16, the default game)
-
-- Speed 57 (2026-11-30, branch speed-57, rented RTX 5060 Ti 16 GB, other GPUs of the box
-  busy; the real trainer at 2,048 x 1 x 512, league filled, micro-batches of 2 views, second
-  update): the loss loop was host-bound, 6,144 micro-batches an update at 21.8 ms each against
-  12.9 ms of kernels (651 kernels each). CUDA graphs on the loss (`loss_cuda_graphs`): RL
-  6,851 -> 11,409 steps/s (learn 139.4 -> 78.2 s, collect 13.5 s), BC 7,099 -> 11,765 (learn
-  136.8 -> 78.2 s, collect 10.7 s); the first update's metrics equal, the second's
-  within the baseline's own run-to-run spread. With graphs the loop is GPU-bound (12.92 ms
-  wall, 12.69 ms of kernels per micro-batch). Micro-batch views with graphs: 1: 85.0 s, 2:
-  78.2, 4: 80.5, 8: 84.4 (8 without graphs: 84.5): 2 stays the fastest. `policy_step_chunks` 1: collect
-  14.07 s against 13.50 s at 6. The collect tick is GPU-bound (26 ms, 25 ms of kernels).
-
-- Teacher 6 (2026-11-28, `records:sections/teacher-6-progress.md`, the real trainer, 3
-  updates): the store 3,345.5 -> 2,601.5 MiB with the teacher (its record 1,008.1 -> 264.0
-  MiB), 2,337.4 MiB once the term is off; RL collect segment with the teacher off 3.07 ->
-  2.71 s (-2.8 ms a tick, -1.4 s an update); BC speed unchanged; the BC losses equal to the
-  shown digits; the teacher's BC cross-entropy from the compact record equals the joint
-  record's to 1.2e-7 relative.
-
-- Speed 5 (2026-11-28, `records:sections/speed-5-progress.md`; core 2b7bc58e against
-  the branch, quiet machine): micro-batches 64 -> 8 views, a whole BC update on the real
-  trainer 124.8 -> 107.4 s (16: 111.2), peak 5.1 -> 1.3 GiB, the BC loop 7,605 -> 8,711
-  steps/s; the live policy in 6 seat chunks, BC tick 25.34 -> 20.87 ms, RL tick (EMA, 2 slot
-  calls) 27.70 -> 23.22 ms, cold first segment +2 s. The real trainer, 3 updates: BC 7,605 -> 8,933 / 8,747
-  steps/s, RL (fresh weights) 7,545 -> 8,678 / 8,786, peak 5.2 -> 1.2 GiB. Both are per-GPU settings
-  (`micro_batch_views`, `policy_step_chunks`): re-measure on the 5090 (larger L2, the host's
-  ~6 ms per micro-batch binding sooner).
-- Loop speed (2026-11-27, before the two-level league): BC 8,255 steps/s, 127.0 s per update
-  (collect plus update); the update alone 114.5 s (149.1 ms per micro-batch), peak allocated
-  4.74 GiB.
-- Geometry heads (2026-11-28 ~04:56, quiet machine, `records:sections/heads-8c/cost.py`):
-  the compiled update per micro-batch of 64 views x 128 ticks, 4v4: off 150.2 ms, K = 4 162.1
-  (+8%), K = 8 165.4 (+10%), every pair (28 + 80) 193.1 (+29%); peak allocated 4.24 / 4.57 /
-  4.59 / 5.38 GiB; most of K = 8's cost is fixed (per-ship projections, targets, edge column).
-- League side, two levels (2026-11-27, back to back with the one-level league): the RL tick
-  27.9 ms with no snapshot (EMA, 2 x 107 rows; one-level 24.1, no network), 28.6 ms with 1
-  (26.4), 33.1 ms with 12 (32.5); the BC tick 25.5 ms (24.2: the per-row scripted parameters,
-  1.3 ms). Share tracking and the smoke run: records:sections/league-pool/.
-- Compile (baseline reset 2026-11-28 ~09:48 on `teacher-6`: 6 graphs, act 555 traced
-  operations and scripted_actions 5,258 (the scripted call out of act, traced once for both
-  of its calls), advance 3,306, minibatch_loss 1,645, slot_actions 720, merge_league 27; cold
-  164.7 s, still over the 150 s budget, budget kept). The bisect (teacher-6-progress.md):
-  the scripted-delay merge (8b) adds about 9.5 s of act's backend, the geometry heads (8c)
-  about 13.6 s of the loss's; either alone measured 139-152 s, the spread between runs about
-  10 s. Before: (baseline reset 2026-11-28 ~07:50 on `speed-5`, `compile_baseline.json`): 5 graphs
-  (act 5,788 traced operations, advance 3,307, minibatch_loss 1,627, slot_actions 720,
-  merge_league 28), cold 164.3 s, **over the 150 s budget** (budget kept; for the author). Core
-  before speed 5 (2b7bc58e) already failed the old baseline (05:05, act 4,613, cold 141.6 s):
-  act 6,325 operations, cold 160.3 s (measured 07:34; the scripted-delay merge reached src/bnb/
-  after that baseline, the likely cause, not bisected); the seat chunks then cut act's
-  operations (the step traced once) and add about 3-4 s of cold compile. The
-  compile tripwire (`compile_check.py`) fails on any graph break, new graph, recompile, or a
-  function's traced operations over 10% above its baseline (`records:scoreboard.md`
-  "Compile time"). Run it at the end of every step:
-
-      PYTHONPATH=src python toolbox/benchmarks/compile_check.py
-
-- The inductor and triton caches default to ~/.cache/bnb-inductor (bnb.contract, when
-  TORCHINDUCTOR_CACHE_DIR is unset): /tmp is wiped at reboot, and a warm cache skips most of the
-  cold compile.
-
 ## Team sizes and the memory probe (2026-11-30)
 
 - `--team-size N` sets `team_size_minimum` and `team_size_maximum`: every deal is NvN, the
@@ -645,17 +577,8 @@ names are unchanged; the one-tick loss is the same arithmetic.
   further inside one update on weights as old, and the league's slots hold fewer rows.
   A store too large for the host's pinned memory, or no layout within the budget, is an
   error naming the sizes (a smaller logical batch is the author's choice, never made here).
-- Measured (2026-11-30, a 4-core cloud CPU box with 15 GiB, eager, `--device cpu
-  --no-compile --diagnostics-every 0`, BC; no GPU there, so no GPU peak or GPU steps per
-  second yet: the trainer prints both on every update's line, `peak_allocated_gib` and
-  `steps_per_second`): 16v16, 8 environments (4,096 ticks an
-  update, 12 views, micro-batches of 2), 3 updates: 19 steps/s (collect 69-70 s, update
-  144-147 s), peak resident 7.24 GiB, BC KL 2.69 / 2.64 / 2.55. 64v64, 4 environments (2,048
-  ticks, 6 views, micro-batches of 1), 2 updates: 6 steps/s (collect 106-109 s, update
-  250-262 s), peak resident 10.64 GiB, BC KL 2.86 / 2.83. In ship-ticks a second: 608 and
-  768.
 
-## Packed games (queue items Q1/Q2, 2026-12-08; off by default)
+## Packed games (2026-12-08; off by default)
 
 `LearnConfig.size_mix` (pairs of team size and row weight, equal teams, the largest size
 `team_size_maximum`) and `LearnConfig.packing` ("off", "fixed_row", "row_per_size"; both
@@ -732,29 +655,14 @@ row of N = 2 x team_size_maximum ship slots.
   memory row per game) and "none" (a game with no living ship and no field in use keys its own
   ship slots); `globals_in_ships`, no temporal sublayer, GRU,
   longer next-state horizons.
-- **The Q2 recipe** as settings: `{"learn": {"team_size_minimum": 1, "team_size_maximum": 4,
+- **A 1v1, 2v2 and 4v4 mix** as settings: `{"learn": {"team_size_minimum": 1, "team_size_maximum": 4,
   "size_mix": [[1, 1], [2, 1], [4, 2]], "packing": "fixed_row"}, "model": {"game_token":
   "cross"}}` (or "row_per_size"), BC and RL from scratch ("cross" is the default).
 - **Bench**: `data/queue/jobs/015-packing-bench.sh` (plain 4v4, padded 1:1:2, packed
   fixed_row and row_per_size: real agent steps/s collecting and learning, peak memory) writes
   `data/queue/packing-bench.md`.
 
-Tests: `src/bnb/model/tests/test_packing.py` (packed 1v1 and 2v2 rows, each game its own field
-subset, equal the unpacked games given the same subset for every output, the carry and the
-gradients within rounding, across the model options including "cross" and "none", resets at
-different ticks, a row of fewer game tokens, no attention between a row's games, to another
-game's token or to fields outside a game's subset, a row-wide field mask and the critics
-rejected) and `src/bnb/learn/tests/test_packing.py` (the layout, agent steps, the mix checks,
-the unpacked mix's draws, a group's games on subsets of one pool with one learner team and
-offset, subsets by symmetric pairs with counts from minimum to maximum, unused pairs redrawn
-and used ones kept at a re-deal with a fresh subset for the re-dealt game, a finished game
-dealt at once with the others untouched, the packed observation's fields and masks, the
-gather/split round trip, the teacher's row order, per-slot GAE and per-game team values
-equal to per-game, a two-segment collect's static shapes and the micro-batches of both
-layouts, the CPU smoke run of both layouts with game_token "full" and "cross"; slow:
-compiled collect and update for both layouts).
-
-## Horizon event heads (branch `feat/horizon-event-heads`, 2026-12-12; off by default)
+## Horizon event heads (2026-12-12; off by default)
 
 The learner's side of src/bnb/model/NOTES.md "Horizon event heads": the targets, rows, counts,
 loss terms and measures of the five `ModelConfig` options (`angle_column`,
@@ -892,8 +800,6 @@ projections, norms and gelus (5 heads x `head_hidden` 256 features per token, te
 trunk's width), their output layers (widths 93, 189, 42, 18 and 9 take unaligned GEMM
 kernels) and the log-softmaxes. A narrower hidden layer for this group would be the lever
 (a model choice, not made). Peak allocated memory in RL 1.74 to 2.89 GiB.
-
-Tests: `test_horizon_events.py`.
 
 ## Gradient decomposition (2026-11-28)
 
@@ -1134,63 +1040,6 @@ supports keep their ranges, so watch the range monitoring.
   with the dial off) and `aggression/mean_log` (their mean ln a).
 - Evaluation: `net:...:aggression=A` plays every ship of the agent's team at A
   (src/bnb/eval/NOTES.md).
-
-Tests: `tests/test_rewards.py` (every half by event; the pairs zero-sum with a ledger and with
-unequal teams; the halves' sum equals the old two levels on real ticks; the scales; the single
-critic's scaled sum) and `tests/test_aggression.py` (the draws' shares and range in both
-samplings; BC draws nothing; each view carries only its own team's dials; a = 1 changes no
-output; own-team tokens carry their ships' ln a and enemy tokens nothing; the mix; the rollout's record and the target pass with
-it; the dial off records nothing).
-
-## Tests
-
-`test_autosize.py`: the layout from probes of known cost (a layout that fits is kept; less
-memory gives fewer environments and as many more segments, nothing else changed, and no size
-the line puts beyond the budget is tried; the largest micro-batch that fits; no layout is an
-error), the real probes at smoke size, and `bnb.train --auto-size --team-size` end to end.
-
-All run the real game, scripted agent and model at tiny sizes (`tests/setting.py`).
-`test_recipe.py` (the teacher's compact record, its BC loss equal to the whole joint record's
-within float16 rounding, the scripted calls without the teacher and the weight-0 update, soft cross-entropy, BC ignores the advantages, the teacher
-term's decay and gate, averages, checkpoints, optimiser, warm-up, KL monitor, advantage shares),
-`test_train.py` (BC then RL, checkpoints, an exact resume with the league's slots and routes,
-SIGTERM in a subprocess: the update finished, a checkpoint, exit 0, the resume equal to a run
-that never stopped, a second signal exits at once; W&B offline keeps one run id through a resume),
-`test_league.py` (level 2's member draws by share within capacity and the routes, PFSP,
-level 1's slots by share, a new snapshot dealt games on its first ticks and its share within
-one longest game, dealt shares converging to the targets, surplus slots closing, shapes
-static as members join and leave, drain, personas per row, routing, state round trip,
-schedule and retention), `test_learn.py` (also the chunked live-policy step equals one call, the critic's
-support built once), `test_hit_head.py`, `test_observed_rows.py` (the trained rows are the
-visible ships in a fogged rollout, the seen label),
-`test_schedule_free.py` (the three sequences against the paper's recurrences written out,
-the weights inside and outside an update, the skipped step, the state a resume needs, a BC
-update that learns), `test_horizons.py` (each horizon's targets and rows against the recorded
-game with and without fog, across episode ends and the segment's end; the store's counts; the
-coefficient split evenly; every horizon measured and trained; a horizon longer than the
-segment; streamed equal to unstreamed), `test_horizon_events.py` (the optional heads: a
-hand-built run with a death, a ship leaving the view, a bullet then a collision and an
-episode end, by horizon; the events, the enemy-action label under the one-tick delay and
-the counts against the recorded game; each term at its own coefficient and reaching its
-head; a fresh head at its base rate; an update with every option, unpacked and packed;
-nothing recorded or measured with the options off; the heads from `--start`), `test_train.py`'s
-exact resume also with every option on,
-`test_rewards.py` (also the single critic's reward is the levels' weighted sum), `test_store.py`, `test_state_critic.py` (the stored record gives back the
-rollout's values, chunks included; the update trains the critic and the
-value term's trunk gradient is 0; a rollout without the record raises; slow: the compiled
-path), `test_opponent_win_rate_critic.py` (off: nothing collected;
-on: self-play seats 0.5 and league seats their member's rate, read once per segment, the
-values the rollout stored recomputed from the stored rates, float32 per view in the store, the
-loss's value term alone reads it, an update trains the encoder, a fresh encoder collects what
-the plain critic does; slow: the compiled path), `test_diagnostics.py` (explained variance and calibration
-on constructed data, decoding against known targets, factor and teacher measures,
-representation, game sums against the rollout's own rows, league per member, the training
-unchanged with the pass on), `test_wandb_views.py` (every panel's series logged by a smoke
-run), `test_gradients.py` (shares sum to 1 and parts to their
-term, a zero-coefficient term has zero share, the training unchanged with the diagnostic on,
-the weighted terms sum to the loss, the trunk's parameters, BC applies the entropy bonus); slow, `test_compiled.py` (compiled collect and update, loss
-equal to eager, the league tick fullgraph, and static for the whole run: one compile at RL's
-start through loads, closings, several slots per member and a retention drop).
 
 ## Open
 

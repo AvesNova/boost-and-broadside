@@ -304,9 +304,6 @@ other packages: `src/bnb/contract.py`.
 
 ## Numbers
 
-- Compile baseline (`toolbox/benchmarks/compile_baseline.json`, laptop 4070): the
-  tick's `advance` graph 3,306 traced operations; with the rules of 2026-11-28 (circle, armour,
-  sight egg) 3,261 (baseline not updated).
 - Tick (compiled static, E 4096, 4v4, fields and fog, laptop 4070, 2026-11-28): 0.735 ms with
   the circle (the egg's was 0.738 ms), 0.569 ms with the deflector off.
 - The hit test by team size (2026-11-30, `python -m bnb.tool.stepprofile`, eager, the CPU of
@@ -366,46 +363,6 @@ globals' zone radius 3.4 / 4.2 (p1 1.5), the next radius 0.3 (fixed), time left 
 fields 0.65 / 1.94 (radius), 1 (level). 1v1 and 16v16 alike (1v1 angle of
 attack median 0.19). Nothing has most values above 10 or below 0.01; constant columns (gun
 cooldown 0, field band 4, the zone centres 0, the next radius 0.3) are as designed.
-
-## Tests
-
-`test_near_targets.py`: the game under the nearest-ships hit test equals the full test's on
-every tick (20 slots, circle and deflector off), and every ship is tested up to `near_targets`
-slots.
-
-`src/bnb/game/tests`: flight rules, damage (the aspect curve on the sine for both angle pairs, 0
-inside, a half at the sine's midpoint, 1 beyond and behind the beam, both sides; the nose
-armour through the step: 29 deg no damage, 46 deg full, both sides), collisions (the 90-degree crossing at equal speeds 0.5 blame each and
-closing sqrt 2 v, the T-bone, head-on at cruise a full shield each, one score per straight pass
-whatever its phase, one score for a fast pass with both ships turning, none while overlapping
-and again only after separating, full closeness when the cores would meet and a graze between,
-the credit to the other ship including a team-mate and zero sum, no contact for a wide, later
-or dead pass), fields, fog (the card's egg reaches ahead, beside and behind; the egg against its polar
-outline from atan2 on random scenes; cores and team sharing; tracking), ghost-only bullets (`test_ghost_bullets.py`: every ship writes a
-bullet a tick, a dead ship's are ghosts; each bullet reports once, a miss on its last tick; a
-fresh deal's slots never label; a contacted bullet never damages or labels again and flies on
-to its 12th tick), the deflector (`test_deflector.py`: the hump, one turn per pass, the relative
-speed kept, dead centre straight and the deflector-off damage, a bullet from inside the circle
-not turned, ghosts like real bullets, the turned path and contact equal the design sketch's
-trace_through on its circle, the hit width equals the sketch's, the hit model's round trip and
-no recompile),
-the steady-flight table (`test_steady_table.py`), invariants (finite, inert padding, team
-swap), the end by a wipe only (and a test clock's draw), the zone (`test_zone.py`: the radius
-against time and held at -300 m; boundary damage against the current radius; the derived
-longest game 3,934 ticks, a full-depth quiet ship never recharging, two such ships dying
-within two ticks of the bound; the observation's circles, time left, boundary scalar and
-map-edge target; spawns at least 630 m inside and no boundary damage flying straight for 2 s;
-the scripted boundary term on the zone at its look-ahead times; chaser games at 1v1 and 2v2
-always ending by a wipe within the bound), both spawn rules, the training spawn, the one-tick delay, the levels
-(Max the envelope's top line to 0.1% and above every fraction of it, Snap equal to Max above
-corner and at the deep angle below its band, Sustain's energy rate about 0 where a sustained
-turn exists, the stick tables by index), the nose (damping ratio per level, the overshoot order
-Sustain < Max < Snap, the full-spring return), Snap held 60 s staying above 0.95 x stall speed,
-firing below stall paid from the store and blocked on an empty store, only straight keeping the
-shield quiet, Max's turn rate rising with speed to the corner, the tightest sustained turn 10%
-slower than the best rate, and tuning (the derived card meets its targets: its airframe and
-engine and the closed inputs; the documents' solve meets the flight test; plausible solved
-coefficients; the cache's key).
 
 ## Open
 

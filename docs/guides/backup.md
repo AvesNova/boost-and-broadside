@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/tool/hf_backup.py, src/bnb/tool/hf_offload.py]
-reviewed: 2026-12-21
+reviewed: 2026-12-23 01:17
 ---
 
 # Back up and offload checkpoints

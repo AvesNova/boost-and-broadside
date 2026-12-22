@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/eval/store.py, src/bnb/eval/versions.py, src/bnb/eval/runner.py, src/bnb/eval/evaluator.py, src/bnb/eval/rating.py, src/bnb/eval/sd_elo.py, src/bnb/eval/leaderboard.py, src/bnb/eval/planner.py]
-reviewed: 2026-12-22 18:16
+reviewed: 2026-12-23 01:17
 ---
 
 # Evaluation

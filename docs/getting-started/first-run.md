@@ -1,6 +1,6 @@
 ---
 covers: [src/bnb/README.md, src/bnb/conftest.py, src/bnb/view/live.py, src/bnb/train.py]
-reviewed: 2026-12-23 00:07
+reviewed: 2026-12-23 01:17
 ---
 
 # A first run

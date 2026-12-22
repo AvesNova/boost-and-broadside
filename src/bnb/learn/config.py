@@ -190,7 +190,7 @@ class LearnConfig:
     # The seen head (author 2026-11-29; bnb.model.policy SEEN_RATE): nats per
     # own living row (PROVISIONAL, as hit).
     seen_coefficient: float = 0.05
-    # The enemy-action head (branch feat/horizon-event-heads; ModelConfig.enemy_action_head:
+    # The enemy-action head (ModelConfig.enemy_action_head:
     # in the loss only with its head, off by default): nats per visible enemy row of a 42-way
     # categorical, the action that enemy chose on the tick. It predicts no future state, so
     # it is outside the next-state budget. PROVISIONAL (unmeasured: no run behind it; ln 42 =

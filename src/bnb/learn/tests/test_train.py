@@ -173,9 +173,6 @@ def without_timing(lines: list[str], numbers) -> list[str]:
 OPTIONS = (
     "--optimiser",
     "schedule_free_adamw",
-    "--learning-rate-decay",
-    "cosine",
-    "--attention-scales-with-keys",
     "--next-state-horizons",
     "1",
     "2",

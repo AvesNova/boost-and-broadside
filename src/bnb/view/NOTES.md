@@ -355,25 +355,6 @@ for the scripted one), 9,288 B (two networks) or 6,240 B (two scripted sides); p
 crosses to the window, from 8,068 B to 11,576 B, 13,683 B or 9,354 B. The arrays are per ship,
 so the bytes grow with the ship count.
 
-## What v2's play shell had and this one does not
-
-The frame-time benchmark is a toolbox script now (`toolbox/benchmarks/view_frame_times.py`).
-These need game code, not view code:
-
-- **Team deathmatch and frontline modes, and fixed spawn layouts.** The old maps had them;
-  this game has one mode (elimination under the shrinking boundary) and two spawn rules.
-  They live in git history, `d360a367:src/bnb/play/maps.py`. `bnb.view.maps` is the
-  maps' port for what the game has.
-- **The old sides' scripted agents and its CUDA graph.** The chaser, Imugi and its doctrines
-  are the old game's agents (this game's scripted side is `bnb.scripted`), and the graphed
-  GPU step served the old model; a network here steps on the CPU. In git history at
-  `d360a367:src/bnb/play/sides.py`. The rest of the old sides is ported: changing a side,
-  the sampling temperature, the local runs' list and the warning for a network trained on
-  another game (Network sides, above).
-
-The game's one zone is the shrinking boundary (35 m/s from the 4,200 m arena), drawn as the hatched
-veil and the edge line, with the top bar's edge label.
-
 ## Numbers
 
 Offscreen 1920x1080 on the laptop's 4070 (EGL), CPU game: a 4v4 match of about 1,050 ticks
