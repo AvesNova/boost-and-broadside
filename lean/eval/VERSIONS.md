@@ -24,3 +24,4 @@ and record the new source hash.
 | game | 1 | eefff2b8 | no behaviour change: Five reward levels: contract level names split (damage -> damage_dealt/damage_taken, kill_death -> kill/death); policy docstring. No game or inference behaviour change. |
 | inference | 1 | f23315a0 | no behaviour change: Aggression dial input (ModelConfig.aggression_input, off by default; aggression=A agent spec): with it off the outputs are bitwise those of before; contract adds the gain and payment level names |
 | game | 1 | f23315a0 | no behaviour change: Aggression dial input (ModelConfig.aggression_input, off by default; aggression=A agent spec): with it off the outputs are bitwise those of before; contract adds the gain and payment level names |
+| inference | 1 | 2e572716 | no behaviour change: aggression_mode levels option (aggression_level_inputs, off by default; outputs unchanged) |
